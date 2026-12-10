@@ -5,7 +5,7 @@
 //
 //  node tools/reel/reel.mjs render <reel.json> <out.mp4>
 //      → the storyboard checked (a field that breaks the schema is refused with its path), then:
-//        the voices (Kokoro through grimoire-voice's kokoro-say.py --batch, cached per line in
+//        the voices (Kitten through grimoire-voice's kitten-say.py --batch, cached per line in
 //        <user cache>/grimoire/reel/voices), each scene's length, then each chapter as one page (a
 //        stage the camera moves across, its scenes as beats: stage.ts, scenes.ts), the capture of the
 //        frames that move only (Chrome, the engine holding the clock), one segment per chapter
@@ -57,16 +57,16 @@
 //        the owner's notes and keep-or-remove choices saved to notes.json beside the reel.
 //
 //  node tools/reel/reel.mjs check
-//      → the pinned tools (check.ts): Chrome's, FFmpeg's, Node's and Kokoro's versions, against
+//      → the pinned tools (check.ts): Chrome's, FFmpeg's, Node's and Kitten's versions, against
 //        <user cache>/grimoire/reel/tools.json. When one changed, the reference reel renders and each
 //        scene's frames are compared with the stored ones (SSIM, 0.98 or above). The first check stores
 //        the reference. A render runs the same check first. Exit 0 when the tools pass, 1 when not.
 //
-//  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kokoro.
+//  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kitten.
 //  Chrome: REEL_CHROME, else the system's, else Sigma's Chromium; it never downloads one.
 //  The machine is shared: a render or a walk first waits while any lock file named in
 //  REEL_WAIT_LOCKS (a colon-separated list) exists, for REEL_WAIT_TIMEOUT minutes at most (60 by
-//  default), then fails. FFmpeg runs with -threads 4, Kokoro with 4.
+//  default), then fails. FFmpeg runs with -threads 4, Kitten with 4.
 //  Nothing waits forever: each call to Chrome has a deadline, and so does the voice batch (its lines
 //  then render silent). SIGINT or SIGTERM kills Chrome, FFmpeg and Python, removes the work folder,
 //  Chrome's profile and the partial MP4, and exits 130 or 143.
@@ -94,7 +94,7 @@ import { narratedMain } from './narrated.ts'
 import { readRunCost } from './run-folder.ts'
 import { SERVE_USAGE, serveMain } from './serve.ts'
 import type { Reel, Timed } from './types.ts'
-import { KOKORO_ENV, KOKORO_SCRIPT, batchTimeoutMs, findKokoro, lineKey, readCached, runBatch, voiceCacheDir, voiceScenes, wavSeconds } from './voice.ts'
+import { KITTEN_SCRIPT, VOICE_ENV, batchTimeoutMs, findKitten, lineKey, readCached, runBatch, voiceCacheDir, voiceScenes, wavSeconds } from './voice.ts'
 
 export {
   Browser,
@@ -110,8 +110,7 @@ export {
   IN_PLACE_AT,
   ITEM_IN,
   ITEM_STEP,
-  KOKORO_ENV,
-  KOKORO_SCRIPT,
+  KITTEN_SCRIPT,
   LEAD_HOLD,
   LIFT,
   LIFT_AFTER,
@@ -133,6 +132,7 @@ export {
   TYPE_CAP,
   TYPE_STEP,
   VOICE_AT,
+  VOICE_ENV,
   WIPE,
   WORD_RISE,
   batchTimeoutMs,
@@ -145,7 +145,7 @@ export {
   contrastOf,
   ffmetadata,
   findChrome,
-  findKokoro,
+  findKitten,
   framePlan,
   holdChild,
   holdList,
@@ -567,7 +567,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     if (thumbs) renameSync(sheetTemp, sheetPath(out))
     else rmSync(sheetPath(out), { force: true })
 
-    const kokoro = findKokoro(env)
+    const kitten = findKitten(env)
     const silent = scenes.filter((t) => t.silent !== undefined).map((t) => ({ scene: t.path, n: t.n, persona: t.persona?.name ?? null, line: t.scene.say ?? '', why: t.silent ?? '' }))
     const report = {
       schema: 1,
@@ -596,12 +596,12 @@ export async function render(reelFile: string, outArg: string, { env = process.e
         settled: Number((t.settled / fps).toFixed(3)),
         say: t.scene.say ?? null,
         parts: t.parts.map((p) => ({ text: p.text, start: Number(((t.start + t.lead) / fps + VOICE_AT + p.start).toFixed(3)), end: Number(((t.start + t.lead) / fps + VOICE_AT + p.end).toFixed(3)) })),
-        voice: t.scene.say === undefined ? null : t.silent === undefined ? 'kokoro' : 'silent',
+        voice: t.scene.say === undefined ? null : t.silent === undefined ? 'kitten' : 'silent',
         ...(isScreen(t.scene.kind) ? { ring: rings.get(t.n) ?? null } : {}),
       })),
       silent,
       fallbacks,
-      tools: { node: process.version, chrome: chromeVersion, ffmpeg: ffmpegVersion(), kokoro: 'why' in kokoro ? null : kokoro.version },
+      tools: { node: process.version, chrome: chromeVersion, ffmpeg: ffmpegVersion(), kitten: 'why' in kitten ? null : kitten.version },
       voices: { made: voices.made, cached: voices.cached },
       ms: { voice: voiceMs, capture: captureMs, encode: encodeMs, thumbs: thumbsMs, total: sinceMs(t0) },
       bytes: statSync(out).size,

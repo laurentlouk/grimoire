@@ -24,7 +24,8 @@ test('a storyboard that breaks the schema is refused, with the field\'s path', (
     [(r) => delete r.chapters[2].scenes[0].rows[1].mark, 'chapters[2].scenes[0].rows[1].mark: is missing'],
     [(r) => (r.chapters[0].scenes[0].sya = 'typo'), 'chapters[0].scenes[0].sya: is not a field here'],
     [(r) => (r.chapters[1].scenes[1].rows[0].tone = 'pink'), 'chapters[1].scenes[1].rows[0].tone: must be one of red, slate, amber, green, violet, mute'],
-    [(r) => (r.personas[0].voice = 'Adam'), 'personas[0].voice: must be a Kokoro voice id, like af_heart'],
+    [(r) => (r.personas[0].voice = 'Otis'), 'personas[0].voice: must be a Kitten voice, like grace'],
+    [(r) => (r.personas[0].voice = 'am_adam'), 'personas[0].voice: must be a Kitten voice, like grace'],
     [(r) => (r.chapters[0].scenes[0].persona = 'ceo'), 'chapters[0].scenes[0].persona: no persona is called ceo (po, design, arch, lead, qa)'],
     [(r) => delete r.chapters[2].scenes[2].persona, 'chapters[2].scenes[2].say: a line needs a persona to read it'],
     [(r) => (r.height = 400), 'height: must be width × 9/16 (the scenes are laid out at 16:9), so 360 for a width of 640'],
@@ -137,11 +138,11 @@ test('the five personas are the defaults, and a storyboard\'s own persona replac
   const defaults = reel.personasOf({ title: 't', chapters: [] })
   assert.deepEqual(
     defaults.map((p) => `${p.name}:${p.voice}`),
-    ['Ava:af_heart', 'Iris:bf_emma', 'Marc:am_michael', 'Leo:am_fenrir', 'Nora:af_bella'],
+    ['Ava:grace', 'Iris:iris', 'Marc:vincent', 'Leo:danny', 'Nora:diana'],
   )
-  const own = reel.personasOf({ ...fixture(), personas: [...fixture().personas, { id: 'cfo', name: 'Zoe', role: 'Finance', voice: 'bf_alice', color: '#fff' }] })
+  const own = reel.personasOf({ ...fixture(), personas: [...fixture().personas, { id: 'cfo', name: 'Zoe', role: 'Finance', voice: 'martha', color: '#fff' }] })
   assert.deepEqual(
     own.map((p) => `${p.id}:${p.name}:${p.voice}`),
-    ['po:Ava:af_heart', 'design:Iris:bf_emma', 'arch:Marco:am_adam', 'lead:Leo:am_fenrir', 'qa:Nora:af_bella', 'cfo:Zoe:bf_alice'],
+    ['po:Ava:grace', 'design:Iris:iris', 'arch:Marco:otis', 'lead:Leo:danny', 'qa:Nora:diana', 'cfo:Zoe:martha'],
   )
 })

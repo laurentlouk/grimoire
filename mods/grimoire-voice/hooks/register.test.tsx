@@ -4,8 +4,8 @@ import {
   ALWAYS_NOTE,
   alwaysText,
   argument,
-  ASK_KEEP_KOKORO,
   ASK_NO,
+  KOKORO_GONE,
   ASK_YES,
   BAND_OFF,
   bandLine,
@@ -16,7 +16,6 @@ import {
   entryOf,
   FALLBACK_CHARS,
   findKitten,
-  findKokoro,
   findMac,
   heard,
   isListening,
@@ -24,11 +23,9 @@ import {
   isSentence,
   kittenKind,
   kittenVoices,
-  kokoroVoices,
   LISTEN_ID,
   listenerLines,
   listKitten,
-  listKokoro,
   listMac,
   macVoices,
   meterProps,
@@ -86,7 +83,7 @@ import {
 // until the test ends it, rejected as the real one is when its signal aborts), the system prompt's
 // own sections, the toasts, the status line and the transcript's notices; and for the natural voice,
 // $.store (shared by every session), HOME, the voice folder's files, `say -v ?`, the dialog, and the
-// children: the setup (its progress lines, held until the test finishes it) and Kokoro (one per
+// children: the setup (its progress lines, held until the test finishes it) and the natural voice (one per
 // reply, held until the test ends it or the mod cuts it); and for listening, the commands run (the
 // build and its check, `xcode-select -p`), Claude Code's pid, the files written and removed, the
 // prompts plugins submit, and more children: the listener's relay (its output written by the test,
@@ -99,7 +96,7 @@ import {
 // ifVersion land only at it), the files every session shares (mic.json, voice.json, voices/), kept
 // apart from the writes and removals above, and which Claude Code processes have ended (kill -0)
 type Utterance = { text: string; voice?: string; isAborted: boolean; end: () => void }
-// Kokoro's environment: what Python's -I did, by variables (an empty one reads as unset)
+// The natural voice's environment: what Python's -I did, by variables (an empty one reads as unset)
 const ISOLATED = { PYTHONSAFEPATH: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' }
 type Child = { argv: string[]; input?: string; env?: Record<string, string>; isAborted: boolean; end: (code?: number, stderr?: string) => void }
 type Relay = { argv: string[]; isAborted: boolean; isEnded: boolean; write: (text: string) => void; say: (...events: object[]) => void; exit: () => void }
@@ -115,7 +112,7 @@ type Seen = {
   // every key read from $.store, in order (the band's poll reads isBandHidden once a poll)
   gets: string[]
   setups: Child[]
-  kokoro: Child[]
+  natural: Child[]
   // the Mac voice writing a reply's folder, and afplay playing a file of it
   macs: Child[]
   plays: Child[]
@@ -151,7 +148,7 @@ type World = {
   files?: Record<string, string>
   setupLines?: string[]
   setupFails?: 'start' | string
-  kokoroFails?: string
+  naturalFails?: string
   // the listener: not yet built (its check fails), no Command Line Tools, a build that fails with
   // this on its standard error, a build held until the test ends it, a relay that cannot start
   unbuilt?: boolean
@@ -180,7 +177,6 @@ type World = {
 
 const HOME = '/Users/tester'
 const VH = `${HOME}/.claude/grimoire-voice`
-const KOKORO_VOICES = ['af_bella', 'af_heart', 'am_adam', 'am_michael', 'bf_emma', 'bf_isabella', 'bm_george', 'ef_dora', 'jf_alpha', 'zm_yunxi']
 const SAY_LIST = [
   'Albert              en_US    # Hello! My name is Albert.',
   'Alice               it_IT    # Ciao! Mi chiamo Alice.',
@@ -191,9 +187,8 @@ const SAY_LIST = [
   'Samantha            en_US    # Hello! My name is Samantha.',
   'Thomas              fr_FR    # Bonjour, je m\u2019appelle Thomas.',
 ].join('\n')
-const INSTALLED = { [`${VH}/kokoro/installed.json`]: '{}', [`${VH}/kokoro/voices.txt`]: `${KOKORO_VOICES.join('\n')}\n` }
 const KITTEN_VOICES = ['eleanor', 'martha', 'serena', 'iris', 'grace', 'edith', 'diana', 'otis', 'vincent', 'max', 'danny']
-const KITTEN_INSTALLED = { [`${VH}/kitten/installed.json`]: '{}', [`${VH}/kitten/voices.txt`]: `${KITTEN_VOICES.join('\n')}\n` }
+const INSTALLED = { [`${VH}/kitten/installed.json`]: '{}', [`${VH}/kitten/voices.txt`]: `${KITTEN_VOICES.join('\n')}\n` }
 const MIC = `${VH}/state/mic.json`
 const SPEAKER = `${VH}/state/voice.json`
 const VOICES = `${VH}/state/voices`
@@ -220,7 +215,7 @@ const put = (seen: Seen, path: string, text: string | null) => {
 function world(on: any, opts: World = {}): Seen {
   const files = opts.files ?? {}
   const dirs = new Set<string>()
-  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], kokoro: [], macs: [], plays: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], files, dirs, builds: [], aborts: [], shared: [], appended: [], asked: [] }
+  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], natural: [], macs: [], plays: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], files, dirs, builds: [], aborts: [], shared: [], appended: [], asked: [] }
   versions = new Map()
   for (const f of Object.keys(files)) dirs.add(f.slice(0, f.lastIndexOf('/')))
   const drop = (dir: string) => {
@@ -381,8 +376,8 @@ function world(on: any, opts: World = {}): Seen {
     } else if (e.argv[0] === '/usr/bin/afplay') {
       seen.plays.push(child)
     } else {
-      seen.kokoro.push(child)
-      if (opts.kokoroFails) child.end(1, `Traceback (most recent call last):\nkokoro-say: ${opts.kokoroFails}\n`)
+      seen.natural.push(child)
+      if (opts.naturalFails) child.end(1, `Traceback (most recent call last):\nkitten-say: ${opts.naturalFails}\n`)
     }
     const { code, stderr } = await ended
     if (stderr) yield { stream: 'stderr', text: stderr }
@@ -551,21 +546,21 @@ for (const [name, where, want] of [
     await clock.settle()
     expect(seen.said).toEqual([])
     expect((await run($, '')).text).toMatch(want)
-    for (const sub of ['setup', 'voices', 'use bf_emma', 'pause 3', 'band off', 'ask-on-roast']) expect((await run($, sub)).text).toMatch(want)
-    expect((await $.tool.call({ tool: TOOL_NAME, command: 'use', name: 'bf_emma' } as any)).result).toMatch(want)
+    for (const sub of ['setup', 'voices', 'use danny', 'pause 3', 'band off', 'ask-on-roast']) expect((await run($, sub)).text).toMatch(want)
+    expect((await $.tool.call({ tool: TOOL_NAME, command: 'use', name: 'danny' } as any)).result).toMatch(want)
     expect((await roast($)).text).toBe(ROAST_TEXT) // no offer of a voice that cannot run here
-    expect([seen.asks, seen.setups, seen.kokoro, seen.store]).toEqual([[], [], [], {}])
+    expect([seen.asks, seen.setups, seen.natural, seen.store]).toEqual([[], [], [], {}])
     expect((await run($, 'off')).text).toMatch(/already off/)
   })
 }
 
 test(`/${COMMAND} with an argument it does not know says what it does, and what is on`, async ($, on) => {
-  world(on, { store: { kokoroAnswer: 'no' } })
+  world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
   expect((await run($, 'what')).text).toBe(
     `Voice is off in this session. Always on is off. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
       `/${COMMAND} always turns voice on by itself in every new session, and /${COMMAND} always off stops that. ` +
-      `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice, /${COMMAND} setup kokoro Kokoro's voices beside it, and /${COMMAND} setup parakeet the ears that write down your answers. ` +
+      `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice, and /${COMMAND} setup parakeet the ears that write down your answers. ` +
       `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt. ` +
       `/${COMMAND} ask-on-roast brings back the roast's offer of voice after "Don't ask again".`,
   )
@@ -606,33 +601,63 @@ for (const store of [{ kittenAnswer: 'no' }, { kokoroAnswer: 'no' }]) {
   })
 }
 
-test('someone Kokoro reads to is asked once whether to switch to Grace; a no keeps Kokoro', async ($, on) => {
-  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED }, answer: ASK_KEEP_KOKORO })
-  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
-  const r = await run($, 'read')
-  expect(seen.asks).toEqual([
-    {
-      question: `The natural voice is now Grace, from KittenTTS 2 Mini (Apache 2.0), a smaller model than Kokoro. Download it, about 300 MB, into ~/.claude/grimoire-voice/kitten? Kokoro stays installed: /${COMMAND} use af_heart goes back to it.`,
-      header: 'Voice',
-      options: [ASK_YES, ASK_KEEP_KOKORO],
-    },
-  ])
-  expect(r.text).toMatch(/off turns it off\. Kokoro reads replies; \/talk setup offers Grace again\.$/)
-  expect(seen.store).toEqual({ kokoroAnswer: 'yes', engine: 'kokoro', kittenAnswer: 'no' })
-  await run($, 'off')
-  await run($, 'read')
-  expect(seen.asks).toHaveLength(1)
-  expect(seen.setups).toEqual([])
-})
+const KOKORO_GONE_ASK = `grimoire-voice no longer uses Kokoro: the natural voice is now Grace, from KittenTTS 2 Mini (Apache 2.0). Download it, about 300 MB, into ~/.claude/grimoire-voice/kitten? Until it is ready the Mac voice reads replies. Kokoro's folder, ~/.claude/grimoire-voice/kokoro, is no longer used and can be removed.`
 
-test('a dialog closed without an answer keeps nothing: the next time voice turns on, it asks again', async ($, on) => {
-  const seen = world(on, { answer: null })
+for (const kittenAnswer of [undefined, 'no'] as const) {
+  test(`someone Kokoro read to (kittenAnswer ${kittenAnswer}) is asked once, told Kokoro is gone; the Mac voice reads, and a no is kept`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro', voice: 'bf_emma', macVoice: 'Daniel', ...(kittenAnswer ? { kittenAnswer } : {}) }, answer: ASK_NO })
+    await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+    const r = await run($, 'read')
+    expect(seen.asks).toEqual([{ question: KOKORO_GONE_ASK, header: 'Voice', options: [ASK_YES, ASK_NO] }])
+    expect(r.text).toMatch(new RegExp(`off turns it off\\. The Mac voice reads replies; /${COMMAND} setup offers the natural voice again\\.$`))
+    expect(seen.store).toEqual({ kokoroAnswer: 'yes', engine: 'say', voice: 'bf_emma', macVoice: 'Daniel', kittenAnswer: 'no' })
+    await complete($, REPLY)
+    await clock.settle()
+    expect([seen.natural, seen.said.map((u) => u.voice)]).toEqual([[], ['Daniel']]) // Kokoro is never run
+    await run($, 'off')
+    await run($, 'read')
+    expect(seen.asks).toHaveLength(1)
+    expect(seen.setups).toEqual([])
+  })
+}
+
+test('someone Kokoro read to who closes the dialog: nothing kept, and asked again next time', async ($, on) => {
+  const seen = world(on, { store: { engine: 'kokoro' }, answer: null })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await run($, 'read')).text).toMatch(/off turns it off\. Nothing was downloaded\.$/)
-  expect(seen.store).toEqual({})
+  expect(seen.store).toEqual({ engine: 'kokoro' })
   await run($, 'off')
   await run($, 'read')
-  expect(seen.asks).toHaveLength(2)
+  expect(seen.asks).toEqual([
+    { question: KOKORO_GONE_ASK, header: 'Voice', options: [ASK_YES, ASK_NO] },
+    { question: KOKORO_GONE_ASK, header: 'Voice', options: [ASK_YES, ASK_NO] },
+  ])
+})
+
+test('someone Kokoro read to with Kitten already installed: nothing asked, Kitten reads at once, as the voice they picked for it', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { engine: 'kokoro', voice: 'bf_emma', kittenVoice: 'danny' }, files: { ...INSTALLED }, answer: ASK_NO })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'read')).text).toMatch(
+    /off turns it off\. grimoire-voice no longer uses Kokoro: Kitten, installed already, reads replies from now on, as danny\. Kokoro's folder, ~\/\.claude\/grimoire-voice\/kokoro, is no longer used and can be removed\.$/,
+  )
+  expect([seen.asks, seen.setups, seen.store.engine]).toEqual([[], [], 'kitten'])
+  await complete($, REPLY)
+  await clock.settle()
+  expect(seen.natural.map((c) => c.argv.at(-1))).toEqual(['danny'])
+  await run($, 'off')
+  expect((await run($, 'read')).text).not.toMatch(/Kokoro/)
+})
+
+test('someone Kokoro read to who says yes: Grace downloads, the Mac voice reads until then', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { engine: 'kokoro', kittenAnswer: 'no' }, answer: ASK_YES })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'read')).text).toMatch(/The natural voice \(Grace, from Kitten\) is downloading; the Mac voice reads replies until it is ready\.$/)
+  expect([seen.store.engine, seen.store.kittenAnswer]).toEqual(['say', 'yes'])
+  await clock.settle()
+  expect(seen.setups.map((c) => c.argv)).toEqual([['node', expect.stringMatching(/\/engine\/setup\.mjs$/), '--engine', 'kitten', '--home', VH]])
 })
 
 test('a yes installs Kitten: the setup\'s argv, the Mac voice while it runs, then Grace, then the voice picked', async ($, on) => {
@@ -649,12 +674,12 @@ test('a yes installs Kitten: the setup\'s argv, the Mac voice while it runs, the
   await complete($, REPLY)
   await clock.settle()
   expect(seen.said.map((u) => u.text)).toEqual(['The plan has eight slices. I recommend starting with the first. Shall I?'])
-  expect(seen.kokoro).toEqual([])
+  expect(seen.natural).toEqual([])
   expect((await run($, 'setup')).text).toBe('The natural voice is being installed; the status line shows how far.')
   expect(seen.setups).toHaveLength(1)
 
   // done: Kitten reads the next reply, as grace, the reply on its standard input
-  Object.assign(files, KITTEN_INSTALLED)
+  Object.assign(files, INSTALLED)
   seen.setups[0]!.end(0)
   await clock.settle()
   expect(seen.status.at(-1)).toBeUndefined()
@@ -664,7 +689,7 @@ test('a yes installs Kitten: the setup\'s argv, the Mac voice while it runs, the
   await clock.settle()
   // the script right after Python, so Claude Code's security mod reads the rest as its data, and
   // Python isolated by its environment, as -I would
-  expect(seen.kokoro.map((c) => [c.argv, c.input, c.env])).toEqual([[[`${VH}/kitten/.venv/bin/python`, expect.stringMatching(/\/engine\/kitten-say\.py$/), '--home', VH, '--voice', 'grace'], 'Now in the natural voice.', ISOLATED]])
+  expect(seen.natural.map((c) => [c.argv, c.input, c.env])).toEqual([[[`${VH}/kitten/.venv/bin/python`, expect.stringMatching(/\/engine\/kitten-say\.py$/), '--home', VH, '--voice', 'grace'], 'Now in the natural voice.', ISOLATED]])
   expect(seen.said[0]!.isAborted).toBe(true) // the Mac voice's reply was cut by the newer one
   expect(seen.said).toHaveLength(1)
 
@@ -673,17 +698,17 @@ test('a yes installs Kitten: the setup\'s argv, the Mac voice while it runs, the
   await clock.settle()
   expect(used.text).toBe('Voice: danny (male, cheerful podcast host), for every session.')
   expect(seen.store.kittenVoice).toBe('danny')
-  expect(seen.kokoro.map((c) => [c.argv.at(-1), c.input, c.isAborted])).toEqual([['grace', 'Now in the natural voice.', true], ['danny', "Hi, this is Danny. I'll read my replies to you from now on.", false]])
+  expect(seen.natural.map((c) => [c.argv.at(-1), c.input, c.isAborted])).toEqual([['grace', 'Now in the natural voice.', true], ['danny', "Hi, this is Danny. I'll read my replies to you from now on.", false]])
   await complete($, '🔊 Still here.')
   await clock.settle()
-  expect(seen.kokoro.at(-1)!.argv.at(-1)).toBe('danny')
+  expect(seen.natural.at(-1)!.argv.at(-1)).toBe('danny')
   expect((await run($, 'setup')).text).toBe(`The natural voice is installed, reading as danny. /${COMMAND} voices lists the others.`)
   expect(seen.asks).toHaveLength(1)
 
   // a typed prompt cuts the natural voice too, and a cut is no failure: no Mac voice, no toast
   await $.prompt.submit({ text: 'quiet', wait: false, origin: { kind: 'composer' } } as any)
   await clock.settle()
-  expect(seen.kokoro.at(-1)!.isAborted).toBe(true)
+  expect(seen.natural.at(-1)!.isAborted).toBe(true)
   expect(seen.said).toHaveLength(1)
   expect(seen.toasts).toEqual([])
 })
@@ -691,7 +716,7 @@ test('a yes installs Kitten: the setup\'s argv, the Mac voice while it runs, the
 test(`/${COMMAND} setup parakeet: asked before the download; a yes runs the ears' setup, and every listener after it is done gets the ears`, async ($, on) => {
   const clock = mock.clock(on)
   const files: Record<string, string> = {}
-  const seen = world(on, { answer: ASK_YES, files, store: { kokoroAnswer: 'no' }, setupLines: ['Downloading encoder-model.int8.onnx: 40% (249 of 622 MB).'] })
+  const seen = world(on, { answer: ASK_YES, files, store: { kittenAnswer: 'no' }, setupLines: ['Downloading encoder-model.int8.onnx: 40% (249 of 622 MB).'] })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -719,18 +744,18 @@ test(`/${COMMAND} setup parakeet: asked before the download; a yes runs the ears
 })
 
 test(`/${COMMAND} setup parakeet: a no downloads nothing, keeps nothing, and asks again next time`, async ($, on) => {
-  const no = world(on, { answer: EARS_NO, store: { kokoroAnswer: 'no' } })
+  const no = world(on, { answer: EARS_NO, store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await run($, 'setup parakeet')).text).toBe(`Apple's recognizer writes down your answers; /${COMMAND} setup parakeet asks again.`)
   expect((await run($, 'setup parakeet')).text).toBe(`Apple's recognizer writes down your answers; /${COMMAND} setup parakeet asks again.`)
   expect(no.asks).toHaveLength(2)
   expect(no.setups).toEqual([])
-  expect(no.store).toEqual({ kokoroAnswer: 'no' })
+  expect(no.store).toEqual({ kittenAnswer: 'no' })
 })
 
 test(`/${COMMAND} setup parakeet: a failed install says why, and the listener keeps Apple's words`, async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { answer: ASK_YES, store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { answer: ASK_YES, store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, 'setup parakeet')
   await clock.settle()
@@ -758,14 +783,14 @@ test('a failed install says why once, keeps the Mac voice, and /talk setup asks 
   await complete($, REPLY)
   await clock.settle()
   expect(seen.said).toHaveLength(1)
-  expect(seen.kokoro).toEqual([])
+  expect(seen.natural).toEqual([])
   await run($, 'setup')
   expect(seen.asks).toHaveLength(2)
 })
 
 for (const [name, why] of [
-  ['a sum mismatch', 'kokoro-v1.0.onnx does not match its pinned SHA-256: 12 bytes summing to 0123456789ab…, where 325532387 bytes summing to 7d5df8ecf7d4… were expected. It was deleted, and nothing was installed.'],
-  ['a failed download', 'The download of voices-v1.0.bin failed: HTTP 404. Nothing of it was kept.'],
+  ['a sum mismatch', 'kitten_tts_2_mini.onnx does not match its pinned SHA-256: 12 bytes summing to 0123456789ab…, where 82711386 bytes summing to fa821c1cdd8f… were expected. It was deleted, and nothing was installed.'],
+  ['a failed download', 'The download of voices_en.npz failed: HTTP 404. Nothing of it was kept.'],
 ] as const) {
   test(`${name} during the install: the reason in the transcript, the Mac voice after`, async ($, on) => {
     const clock = mock.clock(on)
@@ -778,7 +803,7 @@ for (const [name, why] of [
     expect(seen.logs).toEqual([`grimoire-voice: the natural voice was not installed. ${why} The Mac voice reads replies; /${COMMAND} setup tries again.`])
     await complete($, REPLY)
     await clock.settle()
-    expect([seen.said.length, seen.kokoro.length, seen.store.engine]).toEqual([1, 0, undefined])
+    expect([seen.said.length, seen.natural.length, seen.store.engine]).toEqual([1, 0, undefined])
   })
 }
 
@@ -793,105 +818,57 @@ test('a setup that cannot start says so', async ($, on) => {
   expect(seen.status).toEqual([undefined])
 })
 
-test('a reply Kokoro cannot make is read by the Mac voice, and why is said once', async ($, on) => {
+test('a reply Kitten cannot make is read by the Mac voice, and why is said once', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { engine: 'kokoro', macVoice: 'Daniel', kittenAnswer: 'no' }, files: INSTALLED, kokoroFails: 'no Kokoro voice is called xx_nobody' })
+  const seen = world(on, { store: { engine: 'kitten', macVoice: 'Daniel', kittenAnswer: 'yes' }, files: INSTALLED, naturalFails: 'no Kitten voice is called nobody' })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, 'read')
   expect(seen.asks).toEqual([]) // installed: nothing to ask
   await complete($, REPLY)
   await clock.settle()
-  expect(seen.kokoro).toHaveLength(1)
+  expect(seen.natural).toHaveLength(1)
   expect(seen.said.map((u) => [u.text, u.voice])).toEqual([['The plan has eight slices. I recommend starting with the first. Shall I?', 'Daniel']])
-  expect(seen.toasts).toEqual([`grimoire-voice: Kokoro could not read a reply (kokoro-say: no Kokoro voice is called xx_nobody), so the Mac voice does. Its log: ~/.claude/grimoire-voice/state/kokoro.log.`])
+  expect(seen.toasts).toEqual([`grimoire-voice: Kitten could not read a reply (kitten-say: no Kitten voice is called nobody), so the Mac voice does. Its log: ~/.claude/grimoire-voice/state/kitten.log.`])
   await complete($, '🔊 Again.')
   await clock.settle()
   expect(seen.said.map((u) => u.text)).toEqual(['The plan has eight slices. I recommend starting with the first. Shall I?', 'Again.'])
   expect(seen.toasts).toHaveLength(1)
 })
 
-test('/talk voices: Kokoro\'s grouped by accent and gender, from its voices file', async ($, on) => {
-  world(on, { store: { engine: 'kokoro', voice: 'bf_emma' }, files: INSTALLED })
-  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
-  expect((await run($, 'voices')).text).toBe(
-    [
-      `Kokoro's 10 voices; /${COMMAND} use <name> picks one for every session.`,
-      'American female: af_bella, af_heart',
-      'American male: am_adam, am_michael',
-      'British female: bf_emma (current), bf_isabella',
-      'British male: bm_george',
-      'Other languages: ef_dora, jf_alpha, zm_yunxi',
-    ].join('\n'),
-  )
-  expect((await run($, 'use nobody')).text).toBe(`No Kokoro voice is called nobody. /${COMMAND} voices lists them.`)
-  expect((await run($, 'use')).text).toBe(`Which voice? /${COMMAND} voices lists them, and /${COMMAND} use <name> picks one.`)
-})
-
-test('/talk voices: Kitten\'s by gender, each said in words; /talk use with a voice of the other natural voice switches to it, and back', async ($, on) => {
+test('/talk voices: Kitten\'s by gender, each said in words; /talk use picks one by its name, in any case, and plays a sample', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { engine: 'kitten', kittenAnswer: 'yes' }, files: { ...KITTEN_INSTALLED, ...INSTALLED } })
+  const seen = world(on, { store: { engine: 'kitten', kittenAnswer: 'yes' }, files: { ...INSTALLED } })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
   expect((await run($, 'voices')).text).toBe(
     [
       `Kitten's 11 voices; /${COMMAND} use <name> picks one for every session.`,
       'Female: eleanor (somber historian), martha (weathered radio journalist), serena (gentle yoga instructor), iris (hushed museum guide), grace (soothing nurse, current), edith (soft grandmother), diana (stern military officer)',
       'Male: otis (rumbling blues musician), vincent (hushed museum guide), max (energetic sports announcer), danny (cheerful podcast host)',
-      `Kokoro is installed too: /${COMMAND} use af_heart, or another of its 10 voices, switches to it.`,
     ].join('\n'),
   )
-  expect((await run($, 'use Emma')).text).toBe('Voice: bf_emma (British female), Kokoro reading from now on, for every session.')
+  expect((await run($, 'use Iris')).text).toBe('Voice: iris (female, hushed museum guide), for every session.')
   await clock.settle()
-  expect([seen.store.engine, seen.store.voice]).toEqual(['kokoro', 'bf_emma'])
-  expect(seen.kokoro.at(-1)!.argv.slice(1)).toEqual([expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'bf_emma'])
-  expect((await run($, 'voices')).text).toMatch(new RegExp(`\nKitten is installed too: /${COMMAND} use grace, or another of its 11 voices, switches to it\\.$`))
-  expect((await run($, 'use grace')).text).toBe('Voice: grace (female, soothing nurse), Kitten reading from now on, for every session.')
-  await clock.settle()
-  expect([seen.store.engine, seen.store.kittenVoice]).toEqual(['kitten', 'grace'])
-  expect(seen.kokoro.at(-1)!.argv.slice(1)).toEqual([expect.stringMatching(/\/engine\/kitten-say\.py$/), '--home', VH, '--voice', 'grace'])
-  expect(seen.kokoro.at(-1)!.input).toBe("Hi, this is Grace. I'll read my replies to you from now on.")
-  expect((await run($, 'use nobody')).text).toBe(`No Kitten voice is called nobody. /${COMMAND} voices lists them.`)
+  expect(seen.store.kittenVoice).toBe('iris')
+  expect(seen.natural.at(-1)!.argv.slice(1)).toEqual([expect.stringMatching(/\/engine\/kitten-say\.py$/), '--home', VH, '--voice', 'iris'])
+  expect(seen.natural.at(-1)!.input).toBe("Hi, this is Iris. I'll read my replies to you from now on.")
+  expect((await run($, 'use bf_emma')).text).toBe(`No Kitten voice is called bf_emma. /${COMMAND} voices lists them.`)
+  expect((await run($, 'use')).text).toBe(`Which voice? /${COMMAND} voices lists them, and /${COMMAND} use <name> picks one.`)
 })
 
-test(`/${COMMAND} setup kokoro: Kokoro asked about and installed beside Kitten, then reading; /${COMMAND} setup goes back to Kitten without a download`, async ($, on) => {
-  const clock = mock.clock(on)
-  const files: Record<string, string> = { ...KITTEN_INSTALLED }
-  const seen = world(on, { store: { engine: 'kitten', kittenAnswer: 'yes' }, files, answer: ASK_YES })
+test(`/${COMMAND} voices with Kitten's list missing says where it should be, and how to install it again`, async ($, on) => {
+  world(on, { store: { engine: 'kitten', kittenAnswer: 'yes' } })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
-  expect((await run($, 'setup kokoro')).text).toBe('Kokoro is downloading; Kitten reads replies until it is ready.')
-  expect(seen.asks).toEqual([
-    { question: "Download Kokoro's voices (Apache 2.0), about 430 MB, into ~/.claude/grimoire-voice/kokoro? It reads replies once installed, and grimoire's videos speak with it.", header: 'Voice', options: [ASK_YES, ASK_NO] },
-  ])
-  await clock.settle()
-  expect(seen.setups.map((c) => c.argv)).toEqual([['node', expect.stringMatching(/\/engine\/setup\.mjs$/), '--engine', 'kokoro', '--home', VH]])
-  Object.assign(files, INSTALLED)
-  seen.setups[0]!.end(0)
-  await clock.settle()
-  expect(seen.store.engine).toBe('kokoro')
-  expect(seen.logs).toEqual([`grimoire-voice: Kokoro is installed and reads replies from now on, as af_heart. /${COMMAND} voices lists the others.`])
-  expect((await run($, 'setup kokoro')).text).toBe(`Kokoro is installed, reading as af_heart. /${COMMAND} voices lists the others.`)
+  expect((await run($, 'voices')).text).toBe(`Kitten's list of voices is missing (~/.claude/grimoire-voice/kitten/voices.txt); /${COMMAND} setup installs it again.`)
+})
+
+test(`/${COMMAND} setup kokoro says Kokoro is gone, and asks nothing; /${COMMAND} setup with Kitten installed makes it read again, without a download`, async ($, on) => {
+  const seen = world(on, { store: { engine: 'say', kittenAnswer: 'yes' }, files: { ...INSTALLED }, answer: ASK_YES })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
+  expect((await run($, 'setup kokoro')).text).toBe(KOKORO_GONE)
+  expect(KOKORO_GONE).toBe(`Kokoro is no longer part of grimoire-voice: the natural voice is Kitten, and /${COMMAND} setup installs it.`)
   expect((await run($, 'setup')).text).toBe(`The natural voice is installed, and reads replies from now on, as grace. /${COMMAND} voices lists the others.`)
-  expect(seen.store.engine).toBe('kitten')
-  expect(seen.setups).toHaveLength(1)
-})
-
-test(`/${COMMAND} setup kokoro: a no downloads nothing and keeps nothing`, async ($, on) => {
-  const no = world(on, { store: { engine: 'kitten' }, files: { ...KITTEN_INSTALLED }, answer: ASK_NO })
-  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
-  expect((await run($, 'setup kokoro')).text).toBe(`Nothing was downloaded; /${COMMAND} setup kokoro asks again.`)
-  expect(no.store).toEqual({ engine: 'kitten' })
-  expect(no.setups).toEqual([])
-})
-
-test(`/${COMMAND} setup kokoro: a failed install says why, and Kitten goes on reading`, async ($, on) => {
-  const clock = mock.clock(on)
-  const seen = world(on, { store: { engine: 'kitten' }, files: { ...KITTEN_INSTALLED }, answer: ASK_YES })
-  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
-  await run($, 'setup kokoro')
-  await clock.settle()
-  seen.setups[0]!.end(1, 'The download of voices-v1.0.bin failed: HTTP 404. Nothing of it was kept.\n')
-  await clock.settle()
-  expect(seen.logs).toEqual([`grimoire-voice: Kokoro was not installed. The download of voices-v1.0.bin failed: HTTP 404. Nothing of it was kept. Kitten still reads replies; /${COMMAND} setup kokoro tries again.`])
-  expect(seen.store.engine).toBe('kitten')
+  expect((await run($, 'setup')).text).toBe(`The natural voice is installed, reading as grace. /${COMMAND} voices lists the others.`)
+  expect([seen.asks, seen.setups, seen.store.engine]).toEqual([[], [], 'kitten'])
 })
 
 test('/talk voices and /talk use with the Mac voice: grouped by accent, kept for every session, a sample at once', async ($, on) => {
@@ -921,14 +898,14 @@ test('/talk voices and /talk use with the Mac voice: grouped by accent, kept for
 
 test('Claude picks a voice through the tool, by the same code; the section tells it how', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { engine: 'kokoro' }, files: INSTALLED })
+  const seen = world(on, { store: { engine: 'kitten' }, files: INSTALLED })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect(SECTION).toContain(`call the ${TOOL_NAME} tool`)
-  expect((await $.tool.call({ tool: TOOL_NAME, command: 'voices' } as any)).result).toMatch(/^Kokoro's 10 voices;[^]*British female: bf_emma, bf_isabella/)
-  expect((await $.tool.call({ tool: TOOL_NAME, command: 'use', name: 'Emma' } as any)).result).toBe('Voice: bf_emma (British female), for every session.')
+  expect((await $.tool.call({ tool: TOOL_NAME, command: 'voices' } as any)).result).toMatch(/^Kitten's 11 voices;[^]*Male: otis \(rumbling blues musician\)/)
+  expect((await $.tool.call({ tool: TOOL_NAME, command: 'use', name: 'Danny' } as any)).result).toBe('Voice: danny (male, cheerful podcast host), for every session.')
   await clock.settle()
-  expect(seen.store.voice).toBe('bf_emma')
-  expect(seen.kokoro.map((c) => [c.argv.at(-1), c.input])).toEqual([['bf_emma', "Hi, this is Emma. I'll read my replies to you from now on."]])
+  expect(seen.store.kittenVoice).toBe('danny')
+  expect(seen.natural.map((c) => [c.argv.at(-1), c.input])).toEqual([['danny', "Hi, this is Danny. I'll read my replies to you from now on."]])
 })
 
 // ── answering by voice (D3, D9, D6) ──
@@ -951,11 +928,11 @@ const lastReply = (seen: Seen) => {
   const id = queued(seen).at(-1)![6]!
   return { id, dir: `${STATE}/play/sess-a/${id}` }
 }
-const KOKORO_QUEUE = (dir: string) => [`${VH}/kokoro/.venv/bin/python`, expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart', '--queue', dir]
+const KOKORO_QUEUE = (dir: string) => [`${VH}/kitten/.venv/bin/python`, expect.stringMatching(/\/engine\/kitten-say\.py$/), '--home', VH, '--voice', 'grace', '--queue', dir]
 
 test(`/${COMMAND}: the section, a listener at once, its answer submitted as the user's own words, one for interruption words while Claude works, then one after each reply`, async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   const r = await run($, '')
   await clock.settle()
@@ -1004,7 +981,7 @@ test(`/${COMMAND}: the section, a listener at once, its answer submitted as the 
 
 test('talking over the voice: the listener cuts it and empties its queue, the mod stops the writer, and what was said is the answer', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED } })
+  const seen = world(on, { store: { kittenAnswer: 'yes', engine: 'kitten' }, files: { ...INSTALLED } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1014,22 +991,22 @@ test('talking over the voice: the listener cuts it and empties its queue, the mo
   await complete($, REPLY)
   await clock.settle()
   const { id, dir } = lastReply(seen)
-  // Kokoro writes it, a wav a sentence, into the reply's folder
-  expect(seen.kokoro.map((c) => [c.argv, c.input, c.env])).toEqual([[KOKORO_QUEUE(dir), SAID, ISOLATED]])
+  // Kitten writes it, a wav a line, into the reply's folder
+  expect(seen.natural.map((c) => [c.argv, c.input, c.env])).toEqual([[KOKORO_QUEUE(dir), SAID, ISOLATED]])
   seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id })
   // another reply's word is not this voice's
   seen.listeners[1]!.say({ type: 'speaking', on: false, cut: true, reply: '0000000000001-0001' })
   await clock.settle()
-  expect(seen.kokoro[0]!.isAborted).toBe(false)
+  expect(seen.natural[0]!.isAborted).toBe(false)
   seen.listeners[1]!.say({ type: 'speaking', on: false, cut: true, reply: id })
   await clock.settle()
-  expect(seen.kokoro[0]!.isAborted).toBe(true)
+  expect(seen.natural[0]!.isAborted).toBe(true)
   expect(seen.runs.filter((r) => r[0] === '/bin/rm')).toEqual([['/bin/rm', '-rf', dir]])
   seen.listeners[1]!.say({ type: 'utterance', text: 'Wait, no, the other one.' }, { type: 'end', code: 0 })
   seen.listeners[1]!.exit()
   await clock.settle()
   expect(seen.submitted).toEqual([{ text: 'Wait, no, the other one.', asUser: true }])
-  expect([seen.plays, seen.said, seen.macs]).toEqual([[], [], []]) // nothing played here, no Kokoro failure
+  expect([seen.plays, seen.said, seen.macs]).toEqual([[], [], []]) // nothing played here, no Kitten failure
   expect(seen.toasts).toHaveLength(1) // a cut is not a failure
   expect(seen.logs).toEqual([])
 })
@@ -1038,7 +1015,7 @@ test('talking over the voice: the listener cuts it and empties its queue, the mo
 // as read-only does: no reply's voice is lost.
 test('stopped from its menu mid-reply: the mod plays the rest of the queue in order, as the voice writes it', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED } })
+  const seen = world(on, { store: { kittenAnswer: 'yes', engine: 'kitten' }, files: { ...INSTALLED } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1056,12 +1033,12 @@ test('stopped from its menu mid-reply: the mod plays the rest of the queue in or
   seen.plays[0]!.end()
   await clock.settle()
   expect(seen.removed).toEqual([`${dir}/0002.wav`])
-  // the next sentence comes while it waits; then Kokoro ends, and so does the voice
+  // the next line comes while it waits; then Kitten ends, and so does the voice
   await clock.advance(300)
   delete seen.files[`${dir}/.0003.wav`]
   seen.files[`${dir}/0003.wav`] = ''
   seen.files[`${dir}/end`] = ''
-  seen.kokoro[0]!.end()
+  seen.natural[0]!.end()
   await clock.advance(100)
   expect(seen.plays.map((c) => c.argv[1])).toEqual([`${dir}/0002.wav`, `${dir}/0003.wav`])
   seen.plays[1]!.end()
@@ -1075,7 +1052,7 @@ test('stopped from its menu mid-reply: the mod plays the rest of the queue in or
 // Why is said once a session. Stop in the listener's menu still cuts the voice at once.
 test('a listener without voice processing: the mod plays the reply itself, says why once, and Stop in its menu cuts it', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED } })
+  const seen = world(on, { store: { kittenAnswer: 'yes', engine: 'kitten' }, files: { ...INSTALLED } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1099,7 +1076,7 @@ test('a listener without voice processing: the mod plays the reply itself, says 
   seen.listeners[1]!.say({ type: 'speaking', on: false, cut: true, reply: id }, { type: 'end', code: 3 })
   seen.listeners[1]!.exit()
   await clock.settle()
-  expect([seen.plays[0]!.isAborted, seen.kokoro[0]!.isAborted]).toEqual([true, true])
+  expect([seen.plays[0]!.isAborted, seen.natural[0]!.isAborted]).toEqual([true, true])
   expect(seen.plays).toHaveLength(1)
   expect(seen.logs.at(-1)).toBe(`grimoire-voice: Listening was paused from its menu bar icon. Replies are still read aloud, and /${COMMAND} listens again.`)
   expect(seen.submitted).toEqual([])
@@ -1109,7 +1086,7 @@ test('a listener without voice processing: the mod plays the reply itself, says 
 // flag changes nothing.
 test('a listener with voice processing plays the reply itself: nothing is played here, nothing said', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED } })
+  const seen = world(on, { store: { kittenAnswer: 'yes', engine: 'kitten' }, files: { ...INSTALLED } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1128,14 +1105,14 @@ test('the last sentence, written as the mod lists the folder and the writer ends
   const clock = mock.clock(on)
   let isRaced = false
   const seen: Seen = world(on, {
-    store: { kokoroAnswer: 'yes', engine: 'kokoro' },
+    store: { kittenAnswer: 'yes', engine: 'kitten' },
     files: { ...INSTALLED },
     listed: async (path) => {
       if (isRaced || !seen.removed.includes(`${path}/0002.wav`)) return
       isRaced = true
       seen.files[`${path}/0003.wav`] = ''
       seen.files[`${path}/end`] = ''
-      seen.kokoro[0]!.end()
+      seen.natural[0]!.end()
       await clock.sleep(1)
     },
   })
@@ -1158,20 +1135,20 @@ test('the last sentence, written as the mod lists the folder and the writer ends
   expect(seen.plays).toHaveLength(2)
 })
 
-test('a reply queued with no listener on its way is played here at once; Kokoro failing hands it to the Mac voice, said once', async ($, on) => {
+test('a reply queued with no listener on its way is played here at once; Kitten failing hands it to the Mac voice, said once', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED }, kokoroFails: 'no Kokoro voice is called xx_nobody' })
+  const seen = world(on, { store: { kittenAnswer: 'yes', engine: 'kitten' }, files: { ...INSTALLED }, naturalFails: 'no Kitten voice is called nobody' })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
   seen.listeners[0]!.exit() // it crashed: voice stays on, and nothing listens until the next reply
   await clock.settle()
   // /talk use: the sample is queued, and with no listener to play it, the mod does
-  await run($, 'use emma')
+  await run($, 'use edith')
   await clock.settle()
   const { dir } = lastReply(seen)
-  expect(seen.kokoro.map((c) => [c.argv.at(-3), c.argv.at(-1), c.input])).toEqual([['bf_emma', dir, "Hi, this is Emma. I'll read my replies to you from now on."]])
-  expect(seen.toasts.at(-1)).toBe(`grimoire-voice: Kokoro could not read a reply (kokoro-say: no Kokoro voice is called xx_nobody), so the Mac voice does. Its log: ~/.claude/grimoire-voice/state/kokoro.log.`)
+  expect(seen.natural.map((c) => [c.argv.at(-3), c.argv.at(-1), c.input])).toEqual([['edith', dir, "Hi, this is Edith. I'll read my replies to you from now on."]])
+  expect(seen.toasts.at(-1)).toBe(`grimoire-voice: Kitten could not read a reply (kitten-say: no Kitten voice is called nobody), so the Mac voice does. Its log: ~/.claude/grimoire-voice/state/kitten.log.`)
   expect(seen.macs.map((c) => c.argv.slice(4))).toEqual([[dir, '']])
   expect(seen.files[`${dir}/taken`]).toBe('')
   expect(seen.plays).toEqual([]) // nothing written yet
@@ -1193,7 +1170,7 @@ const PLUGIN = { kind: 'plugin', name: 'other', asUser: false }
 
 test('any prompt that starts a turn stops the listener, typed, another session\'s or a plugin\'s; /talk itself does not', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1215,7 +1192,7 @@ test('any prompt that starts a turn stops the listener, typed, another session\'
 
 test('a prompt that comes once the listener has ended, before its answer is sent, wins: the answer is dropped', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1233,7 +1210,7 @@ test('a prompt that comes once the listener has ended, before its answer is sent
 
 test('a prompt that starts a turn while the listener plays the voice: nothing is sent, the mod plays on beside a listener for interruption words, and a prompt typed over the turn stops it', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1270,7 +1247,7 @@ test('a prompt that starts a turn while the listener plays the voice: nothing is
 
 test('while Claude works, a listener hears interruption words only: one per turn of the main agent, whatever started it, gone with its end; a subagent\'s turn changes nothing', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1303,7 +1280,7 @@ test('while Claude works, a listener hears interruption words only: one per turn
 
 test('an interruption aborts the running turn, once; its words become the next message only once that turn has ended', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1332,7 +1309,7 @@ test('an interruption aborts the running turn, once; its words become the next m
 
 test('"stop" alone: the turn aborted and the voice the mod reads with it, nothing sent; the listener goes on, and what is said next is the next message', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1367,7 +1344,7 @@ test('nothing is aborted when no turn runs, nor when the turn has just ended: it
   const clock = mock.clock(on)
   let $$: any
   const seen = world(on, {
-    store: { kokoroAnswer: 'no' },
+    store: { kittenAnswer: 'no' },
     // the turn ends with its answer as the abort reaches the engine, which refuses it
     abort: async (turnId) => {
       await complete($$, REPLY, { turnId })
@@ -1401,7 +1378,7 @@ test('nothing is aborted when no turn runs, nor when the turn has just ended: it
 
 test('an abort refused while the turn still runs: said, the words dropped, and a new listener watches the turn', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, abort: () => 'Refused by a policy.' })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, abort: () => 'Refused by a policy.' })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1421,7 +1398,7 @@ test('an abort refused while the turn still runs: said, the words dropped, and a
 
 test('a typed prompt wins over the words of an interruption; otherwise, typed over the running turn or delivered into it, a prompt keeps the listener that watches it', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1459,7 +1436,7 @@ test('a typed prompt wins over the words of an interruption; otherwise, typed ov
 
 test(`Esc stops the listener while Claude works; /${COMMAND} read and /${COMMAND} off stop everything, an interruption under way too; /${COMMAND} mid-turn listens for interruption words at once`, async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1502,7 +1479,7 @@ for (const [name, during, after] of [
 ] as const) {
   test(`${name} during the first build: nothing listens once it is built`, async ($, on) => {
     const clock = mock.clock(on)
-    const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true, holdBuild: true })
+    const seen = world(on, { store: { kittenAnswer: 'no' }, unbuilt: true, holdBuild: true })
     await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
     await run($, '')
     await clock.settle()
@@ -1518,7 +1495,7 @@ for (const [name, during, after] of [
 
 test('a reply that ends during the first build is listened after once the listener is built, by one listener', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true, holdBuild: true })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, unbuilt: true, holdBuild: true })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1535,7 +1512,7 @@ test('a reply that ends during the first build is listened after once the listen
 
 test(`/${COMMAND} read, then /${COMMAND} again, during the first build: one build, then one listener`, async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true, holdBuild: true })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, unbuilt: true, holdBuild: true })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1551,7 +1528,7 @@ test(`/${COMMAND} read, then /${COMMAND} again, during the first build: one buil
 
 test('without the Command Line Tools, voice turns on read-only and names xcode-select --install', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true, noTools: true })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, unbuilt: true, noTools: true })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   const r = await run($, '')
   await clock.settle()
@@ -1569,7 +1546,7 @@ test('without the Command Line Tools, voice turns on read-only and names xcode-s
 
 test('the first time, the listener is built into the voice folder, then it listens', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, unbuilt: true })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   const r = await run($, '')
   await clock.settle()
@@ -1582,7 +1559,7 @@ test('the first time, the listener is built into the voice folder, then it liste
 
 test('a build that fails says why in the transcript, and voice stays on, read-only', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true, buildFails: "error: cannot find 'SFSpeechRecognizer' in scope" })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, unbuilt: true, buildFails: "error: cannot find 'SFSpeechRecognizer' in scope" })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1602,7 +1579,7 @@ for (const [name, events, why] of [
 ] as const) {
   test(`${name}: listening turns off with its reason, the replies are still spoken, and /${COMMAND} listens again`, async ($, on) => {
     const clock = mock.clock(on)
-    const seen = world(on, { store: { kokoroAnswer: 'no' } })
+    const seen = world(on, { store: { kittenAnswer: 'no' } })
     await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
     await run($, '')
     await clock.settle()
@@ -1622,7 +1599,7 @@ for (const [name, events, why] of [
 
 test('a relay that cannot start turns listening off with the reason', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, relayFails: 'spawn /bin/sh EACCES' })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, relayFails: 'spawn /bin/sh EACCES' })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1633,7 +1610,7 @@ test('a relay that cannot start turns listening off with the reason', async ($, 
 
 test(`/${COMMAND} read stops listening and keeps the voice, which the mod then plays; /${COMMAND} off stops both`, async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1677,7 +1654,7 @@ test(`/${COMMAND} read stops listening and keeps the voice, which the mod then p
 })
 
 test(`turned on read-only from off, /${COMMAND} read says so and tells Claude once`, async ($, on) => {
-  world(on, { store: { kokoroAnswer: 'no' } })
+  world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect(await run($, 'read')).toMatchObject({ text: READ_ON, context: [SECTION] })
   const talk = await run($, '')
@@ -1718,7 +1695,7 @@ test('the section tells Claude that an answer cut off mid-sentence gets only "go
 
 test(`/${COMMAND} pause: both pauses said, set for every session, and passed to the next listener`, async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await run($, 'pause')).text).toBe(
     `Your answer is sent after a 2.5 s pause, or 5 s when the sentence is left open ("like", "because", "the"). /${COMMAND} pause <seconds> [<seconds left open>] changes them for every session.`,
@@ -1752,7 +1729,7 @@ async function drawn($: any, surface: string): Promise<string> {
 test('the band: Starting while the listener opens, then what it says, on every surface; gone once it has ended', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const files: Record<string, string> = {}
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, files })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect(await drawn($, 'terminal')).toBe('engine') // voice off: no band
   await run($, '')
@@ -1783,7 +1760,7 @@ test('the band: Starting while the listener opens, then what it says, on every s
 test('the band: the Mac voice reading a reply is Speaking, read-only too; paused and failed as the listener says', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const files: Record<string, string> = {}
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, files })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, 'read')
   await complete($, REPLY)
@@ -1806,7 +1783,7 @@ test('the band: the Mac voice reading a reply is Speaking, read-only too; paused
 
 test('the band: Speaking while the listener says it plays the reply, Starting before and after', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -1825,7 +1802,7 @@ test('the band: Speaking while the listener says it plays the reply, Starting be
 test('the band while Claude works: Starting, then Listening for stop and how to interrupt, the microphone on; Listening once an interruption has stopped Claude', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const files: Record<string, string> = {}
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, files })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.advance(1000)
@@ -1848,7 +1825,7 @@ test('the band while Claude works: Starting, then Listening for stop and how to 
 test(`the band: hidden for every session with /${COMMAND} band off, shown again with /${COMMAND} band on, and never while voice is off`, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const files: Record<string, string> = {}
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, files })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await run($, 'band')).text).toBe(`The band above the prompt is shown while voice is on: Starting, Listening, Hearing you, Listening for stop (while Claude works), Claude is speaking, Mic in another session. /${COMMAND} band off hides it.`)
   await run($, '')
@@ -1877,7 +1854,7 @@ test(`the band: hidden for every session with /${COMMAND} band off, shown again 
 // The band's poll costs a dispatch a poll: it runs only while voice is on here and the band shown.
 test(`the band is polled only while voice is on and the band shown: /${COMMAND} starts it, /${COMMAND} off and /${COMMAND} band off end it`, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   const polls = () => seen.gets.filter((k) => k === 'isBandHidden').length
   const during = async (ms: number) => {
     const before = polls()
@@ -1914,7 +1891,7 @@ test(`the band is polled only while voice is on and the band shown: /${COMMAND} 
 
 test('one poll per session: a second session.start replaces the chain, and the session\'s end stops it', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   const polls = () => seen.gets.filter((k) => k === 'isBandHidden').length
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, 'read')
@@ -1979,7 +1956,7 @@ test('the pauses: stored values in range, the open one never shorter', async () 
 
 test('"Voice on" in the roast\'s dialog: this very roast gains the section and the spoken-question lines; its turn brings a listener for interruption words, its reply one for the answer', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: ROAST_TALK })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   const r = await roast($)
   expect(seen.asks).toEqual([ROAST_DIALOG])
@@ -2015,7 +1992,7 @@ test('"Voice on" in the roast\'s dialog: this very roast gains the section and t
 
 test('"Voice on" the first time: the listener is built during the roast\'s turn, listens for interruption words once built, then for the answer to its reply', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK, unbuilt: true, holdBuild: true })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: ROAST_TALK, unbuilt: true, holdBuild: true })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await roast($)).text).toBe(roastPrompt(ROAST_TEXT, true))
   expect(seen.logs).toEqual([`grimoire-voice: ${TALK_ON} The listener is built on this Mac first, once.`])
@@ -2035,7 +2012,7 @@ test('"Voice on" the first time: the listener is built during the roast\'s turn,
 
 test('"Voice on" in the dialog of a roast Claude starts itself (the Skill tool), mid-turn: a listener for interruption words at once', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: ROAST_TALK })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await start($, 't1') // voice off: nothing listens
   await clock.settle()
@@ -2046,7 +2023,7 @@ test('"Voice on" in the dialog of a roast Claude starts itself (the Skill tool),
 
 test('"Read-only voice": the lines, the replies read aloud, and nothing listens', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_READ })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: ROAST_READ })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await roast($)).text).toBe(roastPrompt(ROAST_TEXT, true))
   expect(seen.logs).toEqual([`grimoire-voice: ${READ_ON}`])
@@ -2065,11 +2042,11 @@ for (const [name, answer] of [
 ] as const) {
   test(`${name}: the roast's prompt untouched, voice off, nothing kept, and the next roast asks again`, async ($, on) => {
     const clock = mock.clock(on)
-    const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: answer })
+    const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: answer })
     await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
     expect((await roast($)).text).toBe(ROAST_TEXT)
     expect(await mode($)).toBe('off')
-    expect([seen.store, seen.logs]).toEqual([{ kokoroAnswer: 'no' }, []])
+    expect([seen.store, seen.logs]).toEqual([{ kittenAnswer: 'no' }, []])
     await complete($, REPLY)
     await clock.settle()
     expect([seen.said, seen.listeners]).toEqual([[], []])
@@ -2079,7 +2056,7 @@ for (const [name, answer] of [
 }
 
 test('"Don\'t ask again": kept for every session, no dialog after it, and /talk ask-on-roast brings it back', async ($, on) => {
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_NEVER })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: ROAST_NEVER })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await run($, 'ask-on-roast')).text).toBe(roastOfferText(false))
   expect((await roast($)).text).toBe(ROAST_TEXT)
@@ -2096,7 +2073,7 @@ test('"Don\'t ask again": kept for every session, no dialog after it, and /talk 
 })
 
 test('after "Don\'t ask again" in another session, a roast asks nothing', async ($, on) => {
-  const seen = world(on, { store: { kokoroAnswer: 'no', isRoastOfferOff: true }, roastAnswer: ROAST_TALK })
+  const seen = world(on, { store: { kittenAnswer: 'no', isRoastOfferOff: true }, roastAnswer: ROAST_TALK })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await roast($)).text).toBe(ROAST_TEXT)
   expect([seen.asks, seen.logs, await mode($)]).toEqual([[], [], 'off'])
@@ -2104,7 +2081,7 @@ test('after "Don\'t ask again" in another session, a roast asks nothing', async 
 
 test('while voice is on, no dialog: the roast gains the lines alone; off again, the next roast asks', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_NOT_NOW })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: ROAST_NOT_NOW })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   for (const sub of ['', 'read']) {
     await run($, sub)
@@ -2121,7 +2098,7 @@ test('while voice is on, no dialog: the roast gains the lines alone; off again, 
 })
 
 test('a second roast in the same session asks again, unless voice is on', async ($, on) => {
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_NOT_NOW })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: ROAST_NOT_NOW })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await roast($)
   await roast($)
@@ -2132,7 +2109,7 @@ test('a second roast in the same session asks again, unless voice is on', async 
 })
 
 test('only grimoire\'s roast: another skill, another plugin\'s roast and a person\'s own roast are untouched, while voice is off or on', async ($, on) => {
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, roastAnswer: ROAST_TALK })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   const others = [
     { skill: 'grimoire:to-plan', text: 'Synthesize the plan.', path: '/plugins/grimoire/skills/to-plan/SKILL.md' },
@@ -2221,12 +2198,7 @@ test('whyNot: the Mac, here', async () => {
   expect(whyNot({ platform: 'macos', isHosted: true })).toMatch(/another machine/)
 })
 
-test('voice lists: parsed, grouped and found by short names', async () => {
-  expect(kokoroVoices('af_heart\n\nbf_emma \nnot a voice\nAF_X\n')).toEqual(['af_heart', 'bf_emma'])
-  expect(listKokoro(['af_heart', 'bm_lewis'], 'af_heart')).toBe('American female: af_heart (current)\nBritish male: bm_lewis')
-  expect(findKokoro(['af_heart', 'bf_emma'], ' Emma ')).toBe('bf_emma')
-  expect(findKokoro(['af_heart', 'bf_emma'], 'BF_EMMA')).toBe('bf_emma')
-  expect(findKokoro(['af_heart'], 'nobody')).toBeUndefined()
+test('voice lists: parsed, grouped and found by their names', async () => {
   expect(kittenVoices('grace\n\nDanny\naf_heart \n max \n')).toEqual(['grace', 'max'])
   expect(listKitten(['grace', 'otis', 'nova'], 'otis')).toBe('Female: grace (soothing nurse)\nMale: otis (rumbling blues musician, current)\nOther: nova (a voice)')
   expect(findKitten(['grace', 'max'], ' Grace ')).toBe('grace')
@@ -2257,7 +2229,7 @@ const desktop = { cwd: '/proj', surface: 'desktop', isInteractive: true } as any
 
 test('a finished reply takes the microphone from another session once that one has been quiet a moment, and listens once its listener has stopped', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   bHolds(seen)
   const r = await run($, '')
@@ -2290,7 +2262,7 @@ test('a finished reply takes the microphone from another session once that one h
 
 test('a finished reply waits while the person answers the session holding the microphone, its voice too, and takes it once the answer is sent', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   bHolds(seen, true)
   await run($, '')
@@ -2310,7 +2282,7 @@ test('the person starting to answer the session holding the microphone just as a
   const clock = mock.clock(on, { now: NOW })
   let isRaced = false
   const seen: Seen = world(on, {
-    store: { kokoroAnswer: 'no' },
+    store: { kittenAnswer: 'no' },
     racing: (path) => {
       if (path !== SPEAKER || isRaced) return
       isRaced = true
@@ -2327,7 +2299,7 @@ test('the person starting to answer the session holding the microphone just as a
 
 test('voices play one at a time, in the order their replies finished: after another session\'s voice, then after its voice queued before this one', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   await run($, 'read')
   bPlays(seen)
@@ -2357,7 +2329,7 @@ test('two sessions\' voices taking their turn at once: one plays, the other wait
   const clock = mock.clock(on, { now: NOW })
   let isRaced = false
   const seen: Seen = world(on, {
-    store: { kokoroAnswer: 'no' },
+    store: { kittenAnswer: 'no' },
     racing: (path) => {
       if (path !== SPEAKER || isRaced) return
       isRaced = true
@@ -2378,7 +2350,7 @@ test('two sessions taking the microphone at once: one wins, and the other starts
   const clock = mock.clock(on, { now: NOW })
   let isRacing = true
   const seen: Seen = world(on, {
-    store: { kokoroAnswer: 'no' },
+    store: { kittenAnswer: 'no' },
     racing: (path) => {
       if (path !== MIC || !isRacing) return
       isRacing = false
@@ -2403,7 +2375,7 @@ test('two sessions taking the microphone at once: one wins, and the other starts
 
 test(`/${COMMAND} read while a finished reply waits its turn: read aloud when it comes, and no microphone taken`, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   bHolds(seen, true)
   await run($, '')
@@ -2417,7 +2389,7 @@ test(`/${COMMAND} read while a finished reply waits its turn: read aloud when it
 
 test('a session gone holds nothing: its microphone is taken at once, and neither its voice nor its queued voices hold anyone back; nor does a voice playing longer than any reply', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' }, dead: [B.pid] })
+  const seen = world(on, { store: { kittenAnswer: 'no' }, dead: [B.pid] })
   await $.session.start(desktop)
   bHolds(seen, true) // hearing, but its Claude Code has ended
   put(seen, bQueued(NOW - 10), '')
@@ -2436,7 +2408,7 @@ test('a session gone holds nothing: its microphone is taken at once, and neither
 
 test('a turn in a session without the microphone starts no listener: a turn never takes it, so Esc, not the voice, stops that one', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   bHolds(seen)
   await run($, '')
@@ -2451,7 +2423,7 @@ test('a turn in a session without the microphone starts no listener: a turn neve
 
 test(`/${COMMAND} read, /${COMMAND} off and the session's end let go of the microphone; another session's is never touched`, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   const holder = async () => {
     await clock.settle()
@@ -2477,7 +2449,7 @@ test(`/${COMMAND} read, /${COMMAND} off and the session's end let go of the micr
 
 test('a session that lost the microphone stops its listener at the next look, and words heard before it looked are shown, never sent', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   await run($, '')
   await clock.settle()
@@ -2502,7 +2474,7 @@ test('a session that lost the microphone stops its listener at the next look, an
 
 test('an interruption heard once another session holds the microphone aborts nothing', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   await run($, '')
   await clock.settle()
@@ -2517,7 +2489,7 @@ test('an interruption heard once another session holds the microphone aborts not
 
 test('mic.json says when the person is heard here: an answer from its first word until it is sent, an interruption until its turn has ended', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   await run($, '')
   await clock.settle()
@@ -2554,7 +2526,7 @@ test('mic.json says when the person is heard here: an answer from its first word
 
 test('a voice talked over lets go of voice.json only once mic.json says the person is heard', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   await run($, '')
   await complete($, REPLY)
@@ -2572,7 +2544,7 @@ test('a voice talked over lets go of voice.json only once mic.json says the pers
 
 test('the session holding the microphone stops its listener while another session\'s voice plays, unless the person is answering, and listens again after', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   await run($, '')
   await clock.settle()
@@ -2600,7 +2572,7 @@ test('the session holding the microphone stops its listener while another sessio
 
 test('a voice played while another session holds the microphone waits for that session\'s listener to stop for it, and gives way to the person answering', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start(desktop)
   bHolds(seen)
   await run($, 'read')
@@ -2649,7 +2621,7 @@ test('several sessions\' files, as plain functions: who holds what, the queue\'s
 // ── always on (D1) ──
 
 test(`/${COMMAND} always and /${COMMAND} always off: kept for every session, this one left as it is`, async ($, on) => {
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kittenAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
   expect((await run($, 'always')).text).toBe(alwaysText(true, true))
   expect(seen.store.isAlwaysOn).toBe(true)
@@ -2665,7 +2637,7 @@ test(`/${COMMAND} always and /${COMMAND} always off: kept for every session, thi
 
 test('always on, under the REPL: voice on at the start, listening, said in the transcript; once only, so /talk off holds through a reload and a client attaching', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no', isAlwaysOn: true } })
+  const seen = world(on, { store: { kittenAnswer: 'no', isAlwaysOn: true } })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
   await clock.settle()
   expect(await mode($)).toBe('on, speaking and listening')
@@ -2683,7 +2655,7 @@ test('always on, under the REPL: voice on at the start, listening, said in the t
 
 test('always on never opens the microphone in a -p run or the SDK; in the desktop app it turns on once the app attaches, a resumed session told in a note', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no', isAlwaysOn: true }, turns: 3 })
+  const seen = world(on, { store: { kittenAnswer: 'no', isAlwaysOn: true }, turns: 3 })
   await $.session.start({ cwd: '/proj', surface: null, isInteractive: false } as any)
   await clock.settle()
   expect([await mode($), seen.listeners, seen.files[MIC]]).toEqual(['off', [], undefined])
@@ -2696,7 +2668,7 @@ test('always on never opens the microphone in a -p run or the SDK; in the deskto
 
 test('always on where voice cannot run: off, and why is said once', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  const seen = world(on, { store: { kokoroAnswer: 'no', isAlwaysOn: true }, platform: 'linux' })
+  const seen = world(on, { store: { kittenAnswer: 'no', isAlwaysOn: true }, platform: 'linux' })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
   await $.session.attach({ surface: 'mobile', clientId: 'phone' } as any)
   await clock.settle()

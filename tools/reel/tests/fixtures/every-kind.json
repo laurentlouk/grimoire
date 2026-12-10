@@ -4,7 +4,7 @@
  "width": 640,
  "height": 360,
  "personas": [
-  { "id": "arch", "name": "Marco", "role": "Architect", "voice": "am_adam", "color": "#7ab8d6" }
+  { "id": "arch", "name": "Marco", "role": "Architect", "voice": "otis", "color": "#7ab8d6" }
  ],
  "chapters": [
   {

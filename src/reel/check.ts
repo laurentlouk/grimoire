@@ -1,5 +1,5 @@
 // reel · the pinned tools (spec D16). A video is only as steady as the tools under it: Chrome
-// updates itself, and an FFmpeg, Node or Kokoro update can change a video with no error at all.
+// updates itself, and an FFmpeg, Node or Kitten update can change a video with no error at all.
 //
 // `reel check` records their versions in <user cache>/grimoire/reel/tools.json. The first check
 // renders the reference reel (tools/reel/reference.json: every scene kind, silent, quick) and stores
@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { ToolMissing, findChrome, userCacheBase } from './chrome.ts'
 import { dropPath, holdChild, holdPath, stopping } from './held.ts'
 import type { Reel } from './types.ts'
-import { findKokoro } from './voice.ts'
+import { findKitten } from './voice.ts'
 
 /** The lowest SSIM a scene of the reference may have against the stored one (spec D16). */
 export const SSIM_FLOOR = 0.98
@@ -47,9 +47,9 @@ const PIN_THREADS = '4' // FFmpeg's threads: the machine is shared
 const STORED_MP4 = 'reference.mp4'
 const FAILED_MP4 = 'reference.failed.mp4'
 
-/** The versions a render depends on. Kokoro's is null when it is not installed. */
-export type ToolVersions = { chrome: string; ffmpeg: string; node: string; kokoro: string | null }
-export const TOOL_NAMES = ['chrome', 'ffmpeg', 'node', 'kokoro'] as const
+/** The versions a render depends on. Kitten's is null when it is not installed. */
+export type ToolVersions = { chrome: string; ffmpeg: string; node: string; kitten: string | null }
+export const TOOL_NAMES = ['chrome', 'ffmpeg', 'node', 'kitten'] as const
 type ToolName = (typeof TOOL_NAMES)[number]
 /** A scene of a reference render: where it starts and how long it lasts, in frames. */
 export type ReferenceScene = { scene: string; kind: string; start: number; frames: number }
@@ -100,11 +100,11 @@ export function ffmpegRelease(env: NodeJS.ProcessEnv): string {
 
 /**
  * The versions a render depends on: Chrome (as the render finds it), FFmpeg (on PATH), the Node that
- * runs the engine, and Kokoro (its installed.json's packages). Both Chrome and FFmpeg are looked for
+ * runs the engine, and Kitten (its installed.json's packages). Both Chrome and FFmpeg are looked for
  * before either fails: a ToolMissing names every one that is missing, so one install round fixes them.
  */
 export function toolVersions(env: NodeJS.ProcessEnv, { node = process.version }: { node?: string } = {}): ToolVersions {
-  const kokoro = findKokoro(env)
+  const kitten = findKitten(env)
   const missing: string[] = []
   const found = <T>(read: () => T): T | null => {
     try {
@@ -118,7 +118,7 @@ export function toolVersions(env: NodeJS.ProcessEnv, { node = process.version }:
   const chrome = found(() => findChrome(env).path)
   const ffmpeg = found(() => ffmpegRelease(env))
   if (chrome === null || ffmpeg === null) throw new ToolMissing(missing.join('; '))
-  return { chrome: chromeVersion(chrome, env), ffmpeg, node, kokoro: 'why' in kokoro ? null : kokoro.version }
+  return { chrome: chromeVersion(chrome, env), ffmpeg, node, kitten: 'why' in kitten ? null : kitten.version }
 }
 
 /** What names the engine: a hash of the built engine and of the reference reel. Another grimoire gives another id. */
@@ -268,7 +268,7 @@ export function readPinned(env: NodeJS.ProcessEnv): PinnedTools | null {
   try {
     const pinned = JSON.parse(readFileSync(toolsFile(env), 'utf8')) as PinnedTools
     const tools = pinned?.tools as Record<string, unknown> | undefined
-    const ok = pinned?.schema === 1 && typeof pinned.engine === 'string' && Array.isArray(pinned.reference?.scenes) && tools !== undefined && TOOL_NAMES.every((t) => typeof tools[t] === 'string' || (t === 'kokoro' && tools[t] === null))
+    const ok = pinned?.schema === 1 && typeof pinned.engine === 'string' && Array.isArray(pinned.reference?.scenes) && tools !== undefined && TOOL_NAMES.every((t) => typeof tools[t] === 'string' || (t === 'kitten' && tools[t] === null))
     return ok ? pinned : null
   } catch {
     return null
@@ -292,6 +292,25 @@ export const changesLine = (changes: readonly ToolChange[]): string => changes.m
 const versionsLine = (tools: ToolVersions): string => TOOL_NAMES.map((t) => `${t} ${versionOf(tools[t])}`).join(', ')
 
 /**
+ * Why tools.json holds no record: there is none, it cannot be read, or an older grimoire wrote it
+ * with other tools (Kokoro's, before Kitten). The reference is then stored again, compared with nothing.
+ */
+function noRecord(env: NodeJS.ProcessEnv): string {
+  const file = toolsFile(env)
+  if (!existsSync(file)) return 'no tools are recorded yet'
+  try {
+    const tools = (JSON.parse(readFileSync(file, 'utf8')) as { tools?: unknown } | null)?.tools
+    if (tools !== null && typeof tools === 'object' && !Array.isArray(tools)) {
+      const names = Object.keys(tools).sort()
+      if (names.join() !== [...TOOL_NAMES].sort().join()) return `${file} was recorded by an older grimoire, with other tools (${names.join(', ')})`
+    }
+  } catch {
+    // not JSON: unreadable
+  }
+  return `${file} cannot be read`
+}
+
+/**
  * The check. Reads the tools' versions (cheap) and compares them with tools.json. Only when a
  * version, the engine or the stored reference changed, it waits on the machine and renders the
  * reference: to store it (the first check, a new engine, a missing reference), or to compare it
@@ -310,7 +329,7 @@ export async function checkTools({ env, log, render, wait, versions, engine, ref
 
   const compare = pinned !== null && hasReference && changes.length > 0
   const why =
-    !pinned ? (existsSync(toolsFile(env)) ? `${toolsFile(env)} cannot be read` : 'no tools are recorded yet')
+    !pinned ? noRecord(env)
     : !hasReference ? `the stored reference is missing (${stored})`
     : changes.length > 0 ? changesLine(changes)
     : 'grimoire\'s engine changed, and the tools did not'

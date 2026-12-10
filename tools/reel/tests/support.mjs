@@ -1,5 +1,5 @@
 // grimoire · what reel's tests share: the built engine, the tools a test needs (Chrome, FFmpeg,
-// Python, Kokoro) and whether they are here, a fake voice environment, a user cache whose tools are
+// Python, Kitten) and whether they are here, a fake voice environment, a user cache whose tools are
 // already checked, a run of the CLI, and temp folders removed once the test file has run.
 // `npm run reel:verify` sets REEL_VERIFY=1: then a test that would skip for a missing tool fails.
 import { spawn, spawnSync } from 'node:child_process'
@@ -16,7 +16,7 @@ export const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const ROOT = path.resolve(HERE, '..', '..', '..')
 export const REEL = path.join(ROOT, 'tools', 'reel', 'reel.mjs')
 export const FIXTURES = path.join(HERE, 'fixtures')
-export const KOKORO_SCRIPT = path.join(ROOT, 'mods', 'grimoire-voice', 'engine', 'kokoro-say.py')
+export const KITTEN_SCRIPT = path.join(ROOT, 'mods', 'grimoire-voice', 'engine', 'kitten-say.py')
 
 /** Set by `npm run reel:verify` (scripts/reel-verify.mjs): nothing may skip. */
 export const VERIFYING = process.env.REEL_VERIFY === '1'
@@ -41,9 +41,9 @@ export const CHROME = (() => {
   }
 })()
 export const HAS_PYTHON3 = runs('python3', ['--version'])
-/** The real voice environment, when Kokoro is installed on this machine. */
+/** The real voice environment, when Kitten is installed on this machine. */
 export const VOICE_HOME = process.env.GRIMOIRE_VOICE_HOME || path.join(homedir(), '.claude', 'grimoire-voice')
-export const HAS_KOKORO = existsSync(path.join(VOICE_HOME, 'kokoro', 'installed.json')) && existsSync(path.join(VOICE_HOME, 'kokoro', '.venv', 'bin', 'python'))
+export const HAS_KITTEN = existsSync(path.join(VOICE_HOME, 'kitten', 'installed.json')) && existsSync(path.join(VOICE_HOME, 'kitten', '.venv', 'bin', 'python'))
 
 const made = []
 /** A temp folder of the test file's own, removed with everything in it once its tests have run. */
@@ -56,14 +56,14 @@ after(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
-/** A voice folder whose Python is the fake (fixtures/fake-python.mjs), with Kokoro's installed.json. */
+/** A voice folder whose Python is the fake (fixtures/fake-python.mjs), with Kitten's installed.json. */
 export function fakeVoiceHome() {
   const home = temp('voice')
-  const bin = path.join(home, 'kokoro', '.venv', 'bin')
+  const bin = path.join(home, 'kitten', '.venv', 'bin')
   mkdirSync(bin, { recursive: true })
   copyFileSync(path.join(FIXTURES, 'fake-python.mjs'), path.join(bin, 'python'))
   chmodSync(path.join(bin, 'python'), 0o755)
-  writeFileSync(path.join(home, 'kokoro', 'installed.json'), JSON.stringify({ python: '3.13', packages: ['kokoro-onnx==fake'] }))
+  writeFileSync(path.join(home, 'kitten', 'installed.json'), JSON.stringify({ python: '3.13', packages: ['onnxruntime==fake'] }))
   return home
 }
 

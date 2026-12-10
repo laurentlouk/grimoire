@@ -1,6 +1,7 @@
 """kitten-say: read a text aloud with KittenTTS 2 Mini.
 
     kitten-say.py [--home DIR] [--voice grace] [--speed 1.0] [--threads 4] [--out reply.wav | --queue DIR] [TEXT_FILE]
+    kitten-say.py [--home DIR] [--threads 4] --batch JOBS.json
     kitten-say.py [--home DIR] --check
     kitten-say.py [--home DIR] --phonemes [TEXT_FILE]
 
@@ -13,9 +14,20 @@ it (tests, comparisons). --queue writes it into DIR instead, one wav per line (0
 each written under a dot name and then renamed, so a reader never sees half a file), then an empty
 `end`: the listener plays them while listening is on, so that the Mac's echo cancellation, which only
 removes what the listening app plays itself, removes Claude's voice from the microphone. A DIR removed
-meanwhile (the voice was cut) ends it quietly. --check proves the install: it loads everything, says
-one word, spells one unknown word, and prints the voices, one per line. --phonemes prints what the
-model would be given for each sentence, and says nothing.
+meanwhile (the voice was cut) ends it quietly; a reply with nothing to say writes `end` alone. --check
+proves the install: it loads everything, says one word, spells one unknown word, and prints one JSON
+line, {"ok": true, "voices": [...]}. --phonemes prints what the model would be given for each
+sentence, and says nothing.
+
+--batch reads lines for grimoire's video engine (tools/reel): JOBS.json is a list of
+{"text", "voice", "speed", "gap", "out"}. Each line becomes one wav at "out", its sentences "gap"
+seconds apart (0.22 when the job gives none), and "out" + ".json", the list of its sentences as
+written, with when each starts and ends ({"text", "start", "end"}, in seconds): the video's captions.
+Both are written under a temporary name, then renamed. A job whose two files already exist is
+skipped: the engine names them by a hash of the model, voice, speed, gap and text, so they are a
+cache. It prints one JSON line per job, in order: {"out", "sec", "parts"} (with "cached": true when
+skipped), or {"out", "error"} when that line failed; the other lines still go on. It exits 1 when a
+line failed.
 
 How a sentence becomes sound:
   0. Links, times, versions, units, decimals and a few symbols are written out in words, and a colon
@@ -57,6 +69,8 @@ RATE = 24000
 GAP = 0.15  # seconds of silence between two sentences, as the model's lines were joined in training
 MAX_PHONEMES = 350  # the longest line the model was trained on, nearly: a longer sentence is cut at a space
 END = 10  # the id that ends every line the model was trained on
+LONG = 16  # a run of this many digits is not read out digit by digit or as a number
+BATCH_GAP = 0.22  # seconds between two sentences of a batch line, when its job gives no "gap"
 LOG_CAP = 512 * 1024  # past this, the log keeps its newest half
 log_path = None
 
@@ -106,17 +120,45 @@ UNITS = {
     "hz": "hertz", "khz": "kilohertz", "mhz": "megahertz", "ghz": "gigahertz",
 }
 SYMBOLS = {"&": " and ", "+": " plus ", "=": " equals ", "~": " about ", "°": " degrees ", "@": " at "}
-# A full stop after these does not end the sentence.
-TITLES = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|vs|No|Inc|Ltd)|(?:^|\s)[A-Z])\.$")
+# A full stop after these does not end the sentence: a title, or an initial that opens the sentence
+# or follows another ("J. R. Smith"). A capital after a word ends one: "Pick A. Or pick B." is two.
+TITLES = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|vs|No|Inc|Ltd)|(?:^|(?:^|\s)[A-Z]\.\s)[A-Z])\.$")
+# Nor after these, when the next word starts in lowercase: "e.g. this", "at 9 a.m. tomorrow".
+SHORT = re.compile(r"\b(?:e\.g|i\.e|etc|[ap]\.m)\.$", re.I)
 
 
 def number(digits):
-    """A number as words, digits after its point one by one: 2.5 is "two point five"."""
+    """A number as words, digits after its point one by one: 2.5 is "two point five". Past
+    LONG digits after the point, the first few are said, then "and so on"."""
     from num2words import num2words
 
     whole, _, part = digits.replace(",", "").partition(".")
     said = num2words(int(whole or 0))
-    return f"{said} point {' '.join(num2words(int(d)) for d in part)}" if part else said
+    if not part:
+        return said
+    more = ", and so on" if len(part) >= LONG else ""
+    return f"{said} point {' '.join(num2words(int(d)) for d in part[: 6 if more else None])}{more}"
+
+
+def long_number(m):
+    """A number no one reads out, said as such, apart from the letters it touches."""
+    text, at, end = m.string, m.start(), m.end()
+    left = " " if at > 0 and text[at - 1].isalpha() else ""
+    right = " " if end < len(text) and text[end].isalpha() else ""
+    return f"{left}a long number{right}"
+
+
+def kept(rule):
+    """A rule's replacement, or "a long number" when its number is too large to say in words: left
+    as written, it would reach the lexicon, which fails on it."""
+
+    def replace(m):
+        try:
+            return rule(m)
+        except (OverflowError, ValueError, ArithmeticError):
+            return long_number(m)
+
+    return replace
 
 
 def spoken(text):
@@ -127,9 +169,16 @@ def spoken(text):
     s = s.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     s = re.sub(r"https?://\S+|www\.\S+", " a link ", s)
     s = re.sub(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b", " an email address ", s)
+    # A number of LONG digits or more, in thousands or not, is an identifier or a count no one reads
+    # out: it is said as such. A decimal's long fraction is not one: the decimal rule says its first digits.
+    s = re.sub(
+        r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)*",
+        lambda m: long_number(m) if len(m[1].replace(",", "")) >= LONG else m[0],
+        s,
+    )
     s = re.sub(r"\be\.\s?g\.", "for example,", s, flags=re.I)
     s = re.sub(r"\bi\.\s?e\.", "that is,", s, flags=re.I)
-    s = re.sub(r"\betc\.(?=\s*[,;:])", "etcetera", s, flags=re.I)
+    s = re.sub(r"\betc\.(?=\s*[,;:]|\s+(?-i:[a-z]))", "etcetera", s, flags=re.I)
     s = re.sub(r"\betc\.", "etcetera.", s, flags=re.I)
 
     def clock(m):
@@ -141,17 +190,17 @@ def spoken(text):
 
     # "9:05", "9:05 am", "9 a.m.": the dot of "a.m." is kept when it also ends the sentence.
     half = r"\s*([ap])\.?m\b(?:\.(?!\s+(?-i:[A-Z])|\s*$))?"
-    s = re.sub(rf"\b(\d{{1,2}}):(\d{{2}})(?:{half})?", clock, s, flags=re.I)
-    s = re.sub(rf"\b(\d{{1,2}}){half}", lambda m: f"{num2words(int(m[1]))} {m[2].upper()}M" if int(m[1]) <= 12 else m[0], s, flags=re.I)
-    s = re.sub(r"\bv?(\d+)\.(\d+)\.(\d+)\b", lambda m: " point ".join(num2words(int(g)) for g in m.groups()), s)
+    s = re.sub(rf"\b(\d{{1,2}}):(\d{{2}})(?:{half})?", kept(clock), s, flags=re.I)
+    s = re.sub(rf"\b(\d{{1,2}}){half}", kept(lambda m: f"{num2words(int(m[1]))} {m[2].upper()}M" if int(m[1]) <= 12 else m[0]), s, flags=re.I)
+    s = re.sub(r"\bv?(\d+)\.(\d+)\.(\d+)\b", kept(lambda m: " point ".join(num2words(int(g)) for g in m.groups())), s)
     units = "|".join(sorted(UNITS, key=len, reverse=True))
 
     def unit(m):
         word = UNITS[m[2].lower()]
         return f"{number(m[1])} {word[:-1] if m[1] in ('1', '1.0') and word.endswith('s') else word}"
 
-    s = re.sub(rf"\b(\d[\d,]*(?:\.\d+)?)\s?({units})\b", unit, s, flags=re.I)
-    s = re.sub(r"(?<![\d.])(\d+\.\d+)(?![\d.])", lambda m: number(m[1]), s)
+    s = re.sub(rf"\b(\d[\d,]*(?:\.\d+)?)\s?({units})\b", kept(unit), s, flags=re.I)
+    s = re.sub(r"(?<![\d.,])((?:\d{1,3}(?:,\d{3})+|\d+)\.\d+)(?![\d.])", kept(lambda m: number(m[1])), s)
     for a, b in SYMBOLS.items():
         s = s.replace(a, b)
     # A colon left over is the pause of a comma.
@@ -162,9 +211,10 @@ def spoken(text):
 
 
 def sentences(text):
+    """A text's sentences. tools/reel splits a silent line's captions the same way (src/reel/timing.ts)."""
     parts = []
     for p in re.split(r"(?<=[.!?…])\s+", " ".join(text.split())):
-        if parts and TITLES.search(parts[-1]):
+        if parts and (TITLES.search(parts[-1]) or (SHORT.search(parts[-1]) and p[:1].islower())):
             parts[-1] += f" {p}"
         else:
             parts.append(p)
@@ -443,12 +493,24 @@ def read_text(a):
         return f.read()
 
 
+def end_queue(folder):
+    """The queue's `end`: the listener stops waiting for lines. A folder removed (the voice was cut) is left so."""
+    try:
+        with open(os.path.join(folder, "end"), "w"):
+            pass
+    except FileNotFoundError:
+        if os.path.isdir(folder):
+            raise
+
+
 def speak(a, models):
     import numpy as np
 
     start = time.time()
     parts = sentences(spoken(read_text(a)))
     if not parts:
+        if a.queue:
+            end_queue(a.queue)
         return
     voice = Voice(models, a.threads)
     if a.voice not in voice.packs:
@@ -457,6 +519,8 @@ def speak(a, models):
 
     lines = voice.lines(parts)
     if not lines:
+        if a.queue:
+            end_queue(a.queue)
         return
 
     def make(i, line):
@@ -472,8 +536,7 @@ def speak(a, models):
                 part = os.path.join(a.queue, f".{i + 1:04d}.wav")
                 write_wav(part, np.concatenate([samples, np.zeros(int(RATE * GAP), np.float32)]))
                 os.replace(part, os.path.join(a.queue, f"{i + 1:04d}.wav"))
-            with open(os.path.join(a.queue, "end"), "w"):
-                pass
+            end_queue(a.queue)
         except FileNotFoundError:
             if os.path.isdir(a.queue):
                 raise
@@ -491,11 +554,16 @@ def speak(a, models):
         return
 
     tmp = tempfile.mkdtemp(prefix="kitten-say-")
-    playing = [None]
+    # The afplay playing, and whether one is starting: a stop that comes while it starts is kept,
+    # and acted on once the player knows it, so no line plays on after the stop.
+    playing = {"proc": None, "starting": False, "stopped": False}
 
     def stop(*_):
-        if playing[0] is not None:
-            playing[0].terminate()
+        playing["stopped"] = True
+        if playing["starting"]:
+            return
+        if playing["proc"] is not None:
+            playing["proc"].terminate()
         shutil.rmtree(tmp, ignore_errors=True)
         os._exit(0)
 
@@ -522,15 +590,19 @@ def speak(a, models):
             if first:
                 log(f"  first sound after {time.time() - start:.2f}s")
                 first = False
-            playing[0] = subprocess.Popen(["/usr/bin/afplay", path])
-            playing[0].wait()
-            playing[0] = None
+            playing["starting"] = True
+            playing["proc"] = subprocess.Popen(["/usr/bin/afplay", path])
+            playing["starting"] = False
+            if playing["stopped"]:
+                stop()
+            playing["proc"].wait()
+            playing["proc"] = None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check(a, models):
-    """Loads everything and makes one sentence: the environment and the files work. Prints the voices."""
+    """Loads everything and makes one sentence: the environment and the files work. Prints the voices, as one JSON line."""
     start = time.time()
     voice = Voice(models, a.threads)
     if len(voice.sound(voice.reader("Ready.")[0], "grace" if "grace" in voice.packs else voice.names()[0])) == 0:
@@ -539,7 +611,106 @@ def check(a, models):
     if not voice.reader.g2p.fallback.say("Zorbleflax"):
         raise ValueError("the speller said nothing")
     log(f"check: passed in {time.time() - start:.2f}s")
-    print("\n".join(voice.names()))
+    print(json.dumps({"ok": True, "voices": voice.names()}))
+
+
+def write_atomic(path, write):
+    """Writes path under a temporary name with write(tmp), then renames it, so a reader never sees half a file."""
+    tmp = os.path.join(os.path.dirname(path) or ".", f".{os.path.basename(path)}.{os.getpid()}.part")
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def read_made(out):
+    """A line already made: its wav's length and its sentences. Raises when either cannot be read."""
+    with wave.open(out, "rb") as w:
+        sec = w.getnframes() / w.getframerate()
+    with open(out + ".json", encoding="utf-8") as f:
+        parts = json.load(f)
+    if not isinstance(parts, list) or not all(isinstance(p, dict) and isinstance(p.get("text"), str) for p in parts):
+        raise ValueError("its sentences are not a list of {text, start, end}")
+    return round(sec, 3), parts
+
+
+def batch(a, models):
+    """--batch JOBS.json: one wav and its sentence timings per job. Returns how many lines failed.
+    A job already made is answered from its files alone: nothing is imported for it. One whose files
+    cannot be read is made again."""
+    with open(a.batch, encoding="utf-8") as f:
+        jobs = json.load(f)
+    if not isinstance(jobs, list) or not all(
+        isinstance(j, dict) and isinstance(j.get("text"), str) and isinstance(j.get("voice"), str) and isinstance(j.get("out"), str) for j in jobs
+    ):
+        raise ValueError("--batch takes a JSON list of {text, voice, speed, gap, out}")
+    start = time.time()
+    voice, broken, failed = None, None, 0
+    for j in jobs:
+        out = j["out"]
+        try:
+            if os.path.exists(out) and os.path.exists(out + ".json"):
+                try:
+                    sec, parts = read_made(out)
+                except (OSError, EOFError, ValueError, wave.Error) as err:
+                    log(f"batch: {out}: made before, but unreadable ({err!r}): made again")
+                else:
+                    print(json.dumps({"out": out, "sec": sec, "parts": parts, "cached": True}), flush=True)
+                    continue
+            if broken is not None:
+                raise broken
+            if voice is None:
+                try:
+                    voice = Voice(models, a.threads)
+                    log(f"batch: model loaded in {time.time() - start:.2f}s")
+                except Exception as err:  # every line that needs the model fails with it
+                    broken = err
+                    raise
+            import numpy as np
+
+            name, speed, gap = j["voice"].lower(), float(j.get("speed", 1.0)), float(j.get("gap", BATCH_GAP))
+            if name not in voice.packs:
+                raise ValueError(f"no Kitten voice is called {j['voice']}")
+            written = sentences(j["text"])
+            if not written:
+                raise ValueError("the line has no words")
+            # Each sentence as written is a caption; its sound is made from it as it is said, at its
+            # first sound, its own lines a short pause apart when it is longer than one.
+            t, chunks, parts, at = time.time(), [], [], 0.0
+            for i, sentence in enumerate(written):
+                lines = voice.reader(spoken(sentence))
+                if not lines:
+                    raise ValueError(f"nothing to say in: {sentence[:60]}")
+                pieces = []
+                for k, line in enumerate(lines):
+                    if k:
+                        pieces.append(np.zeros(int(RATE * GAP), np.float32))
+                    pieces.append(voice.sound(line, name, speed, keep_start=False))
+                samples = np.concatenate(pieces)
+                if i:
+                    chunks.append(np.zeros(int(RATE * gap), np.float32))
+                    at += int(RATE * gap) / RATE
+                parts.append({"text": sentence, "start": round(at, 3), "end": round(at + len(samples) / RATE, 3)})
+                at += len(samples) / RATE
+                chunks.append(samples)
+            os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+            write_atomic(out, lambda tmp: write_wav(tmp, np.concatenate(chunks)))
+
+            def write_parts(tmp):
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(parts, f)
+
+            write_atomic(out + ".json", write_parts)
+            log(f"  {at:4.1f}s of speech made in {time.time() - t:.2f}s: {j['text'][:60]}")
+            print(json.dumps({"out": out, "sec": round(at, 3), "parts": parts}), flush=True)
+        except Exception as err:
+            failed += 1
+            log(f"batch: {out}: failed: {err!r}")
+            print(json.dumps({"out": out, "error": str(err) or repr(err)}), flush=True)
+    log(f"batch: {len(jobs)} line(s) in {time.time() - start:.2f}s, {failed} failed")
+    return failed
 
 
 def phonemes(a, models):
@@ -559,6 +730,7 @@ def main():
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--out")
     group.add_argument("--queue")
+    group.add_argument("--batch")
     group.add_argument("--check", action="store_true")
     group.add_argument("--phonemes", action="store_true")
     ap.add_argument("file", nargs="?")
@@ -567,12 +739,14 @@ def main():
     os.umask(0o077)  # its log and files hold what Claude said: readable by the user alone
     log_path = os.path.join(a.home, "state", "kitten.log")
     models = os.path.join(a.home, "kitten", "models")
-    run = check if a.check else phonemes if a.phonemes else speak
+    run = check if a.check else phonemes if a.phonemes else batch if a.batch else speak
     try:
-        run(a, models)
+        failed = run(a, models)
     except Exception as err:
         log(f"{a.voice}: failed: {err!r}")
         print(f"kitten-say: {err}", file=sys.stderr)
+        sys.exit(1)
+    if a.batch and failed:
         sys.exit(1)
 
 

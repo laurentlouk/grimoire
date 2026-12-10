@@ -737,8 +737,8 @@ and a missing field takes its default.
     grimoire's. The accent and the tones on the background are shown in the contrasts, with no floor.
     Every fallback is named in `look.json` and again in the render's report.
 - `personas` (`[]`) changes the five voices of the videos: Ava, Iris, Marc, Leo and Nora.
-  - Each entry is `{id, name, role, voice, color, speed?}`: `voice` is a Kokoro voice id
-    (`af_heart`), `speed` from 0.5 to 2.
+  - Each entry is `{id, name, role, voice, color, speed?}`: `voice` is a Kitten voice
+    (`grace`; `/talk voices` lists the 11), `speed` from 0.5 to 2.
   - An entry replaces the default of the same `id` (`po`, `design`, `arch`, `lead`, `qa`), or
     adds a persona.
   - The step that writes a storyboard copies the list into its `personas`, which the engine

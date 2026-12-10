@@ -22,7 +22,7 @@ test('`reel check`: the first run stores the reference, the next renders nothing
   assert.equal(first.code, 0, first.stderr)
   // stdout: the verdict alone; the reference's own render prints nothing there
   assert.equal(first.stdout.split('\n').filter(Boolean).length, 1, first.stdout)
-  assert.match(first.stdout, /^reel check: the reference is stored \(no tools are recorded yet\), with chrome .*, ffmpeg \S+, node v[\d.]+, kokoro kokoro-onnx==fake: recorded in /m)
+  assert.match(first.stdout, /^reel check: the reference is stored \(no tools are recorded yet\), with chrome .*, ffmpeg \S+, node v[\d.]+, kitten onnxruntime==fake: recorded in /m)
   const pinned = reel.readPinned(env)
   assert.equal(pinned.tools.ffmpeg, realFfmpeg())
   assert.equal(pinned.reference.scenes.length, SCENES)
