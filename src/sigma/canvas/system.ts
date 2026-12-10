@@ -34,7 +34,7 @@ export type SystemComponent = {
    * files from `../../`), the values that markup reads, the asset rules it needs, and its height.
    */
   variants: { name: string; storyId: string; lines: string[]; values: Record<string, unknown>; assetRules: string[]; height: number }[]
-  /** The boxes it draws when it is mounted with no frame: its first drawn story's, with no reference; null when none is drawn. */
+  /** The boxes it draws when it is mounted with no frame: its reference story's (the one named Default, else the first drawn), with no reference; null when none is drawn. */
   frame: FrameItem[] | null
   /** What the story that gave `frame` renders, as the code-improvement report compares it (improve.ts `renderedLookOf`); null when none is drawn. */
   look: string | null
@@ -199,7 +199,7 @@ function bundleJs(input: SystemInput): string {
 (function () {
   var script = document.currentScript;
   var base = script && script.src ? new URL('../', script.src).href : '../../';
-  // Each component's boxes when it is mounted with no frame: its first story's, styles only.
+  // Each component's boxes when it is mounted with no frame: its Default story's, else its first's, styles only.
   var frames = ${scriptJson(frames)};
   function h() {
     return window.React.createElement.apply(null, arguments);

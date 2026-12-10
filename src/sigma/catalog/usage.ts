@@ -15,33 +15,124 @@ export type ImportOptions = {
 /** The alias symbol an import binds, resolved to the symbol it stands for. */
 const resolved = (project: Project, symbol: TS.Symbol): TS.Symbol => (symbol.flags & ts.SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol)
 
+/** True for a wrapper that changes nothing a value is: parentheses, `as`, `satisfies`, a non-null `!`. */
+const isWrapper = (node: TS.Node): boolean =>
+  ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)
+
+/** The outermost expression that is `node` in wrappers (`(X as T)!` for `X`). */
+const unwrapped = (node: TS.Node): TS.Node => {
+  let at = node
+  while (isWrapper(at.parent)) at = at.parent
+  return at
+}
+
 /**
  * True when the identifier is what an export passes on, as it is: an export specifier (`export { X }`)
- * or the whole expression of `export default X`. A read inside a larger expression
- * (`export default memo(X)`, `export default () => <X />`) is a use.
+ * or the whole expression of `export default X`, wrappers aside (`export default (X as T)`). A read
+ * inside a larger expression (`export default memo(X)`, `export default () => <X />`) is a use.
  */
 const passedOn = (identifier: TS.Identifier): boolean => {
-  let node: TS.Node = identifier
-  while (ts.isParenthesizedExpression(node.parent)) node = node.parent
+  const node = unwrapped(identifier)
   const parent = node.parent
   return ts.isExportSpecifier(parent) || (ts.isExportAssignment(parent) && parent.expression === node)
 }
 
+/** The names a binding pattern takes out of an object; null when it keeps the rest (`...rest`) or is no object pattern. */
+const pickedNames = (pattern: TS.BindingName): string[] | null => {
+  if (!ts.isObjectBindingPattern(pattern)) return null
+  const names: string[] = []
+  for (const element of pattern.elements) {
+    if (element.dotDotDotToken !== undefined) return null
+    const key = element.propertyName ?? element.name
+    if (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key)) return null
+    names.push(key.text)
+  }
+  return names
+}
+
 /**
- * The symbols a call loads when it is `import('<literal>')` or `require('<literal>')`: every value the
- * module exports, resolved as a static import is. None for any other call, or a path that is not a
- * literal or does not resolve to a file of the project.
+ * What is read of a module value (the awaited `import()`, or the `require()` call): the names a
+ * destructuring takes (`const { X } = …`) or the member read (`(…).X`); null when it is used
+ * otherwise, and so all of it may be.
+ */
+const namesReadOf = (value: TS.Node): string[] | null => {
+  const node = unwrapped(value)
+  const parent = node.parent
+  if (ts.isVariableDeclaration(parent) && parent.initializer === node) return pickedNames(parent.name)
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node) return [parent.name.text]
+  if (ts.isElementAccessExpression(parent) && parent.expression === node && ts.isStringLiteralLike(parent.argumentExpression)) return [parent.argumentExpression.text]
+  return null
+}
+
+/** What a `.then` reader takes of the module: its destructured parameter, or the members read of its parameter; null otherwise. */
+const namesThenReads = (reader: TS.Expression | undefined): string[] | null => {
+  if (reader === undefined || !(ts.isArrowFunction(reader) || ts.isFunctionExpression(reader))) return null
+  const parameter = reader.parameters[0]
+  if (parameter === undefined) return []
+  if (!ts.isIdentifier(parameter.name)) return pickedNames(parameter.name)
+  // `(module) => module.X`: each read of the parameter a member; any other read may use all of it.
+  const name = parameter.name.text
+  const names: string[] = []
+  let whole = false
+  const visit = (node: TS.Node): void => {
+    if (ts.isIdentifier(node) && node.text === name) {
+      const read = namesReadOf(node)
+      if (read === null) whole = true
+      else names.push(...read)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(reader.body)
+  return whole ? null : names
+}
+
+/** True when `call` is the whole body of a loader handed to `lazy(…)` / `React.lazy(…)`, which reads the module's default export. */
+const isLazyLoader = (call: TS.CallExpression): boolean => {
+  const body = unwrapped(call)
+  const loader = body.parent
+  if (!ts.isArrowFunction(loader) || loader.body !== body) return false
+  const lazy = loader.parent
+  if (!ts.isCallExpression(lazy) || lazy.arguments[0] !== loader) return false
+  const callee = lazy.expression
+  return (ts.isIdentifier(callee) && callee.text === 'lazy') || (ts.isPropertyAccessExpression(callee) && callee.name.text === 'lazy')
+}
+
+/** The names an `import()` call's module is read for; null when all of it may be. */
+const namesImportReads = (call: TS.CallExpression): string[] | null => {
+  if (isLazyLoader(call)) return ['default']
+  const node = unwrapped(call)
+  const parent = node.parent
+  if (ts.isAwaitExpression(parent)) return namesReadOf(parent)
+  const then = parent.parent
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === 'then' && ts.isCallExpression(then) && then.expression === parent) return namesThenReads(then.arguments[0])
+  return null
+}
+
+/** True when `require` here is a binding the project declares itself (a local function, a parameter): it loads no module. */
+const isOwnRequire = (project: Project, callee: TS.Identifier): boolean =>
+  (project.checker.getSymbolAtLocation(callee)?.declarations ?? []).some(
+    (declaration) => !declaration.getSourceFile().isDeclarationFile && (ts.getCombinedModifierFlags(declaration as TS.Declaration) & ts.ModifierFlags.Ambient) === 0,
+  )
+
+/**
+ * The symbols a call loads when it is `import('<literal>')` or `require('<literal>')`, resolved as a
+ * static import is: what is read of the module when that is known (a destructuring, a member, a
+ * `.then` reader; React.lazy's loader reads its default export), else every value it exports. None
+ * for any other call, a path that is not a literal or resolves to no file of the project, and a
+ * `require` the project declares itself.
  */
 export const dynamicImportTargets = (project: Project, call: TS.CallExpression): TS.Symbol[] => {
-  const isLoad = call.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(call.expression) && call.expression.text === 'require')
+  const isImport = call.expression.kind === ts.SyntaxKind.ImportKeyword
+  const isRequire = ts.isIdentifier(call.expression) && call.expression.text === 'require' && !isOwnRequire(project, call.expression)
   const literal = call.arguments[0]
-  if (!isLoad || call.arguments.length !== 1 || literal === undefined || !ts.isStringLiteralLike(literal)) return []
-  const from = call.getSourceFile().fileName
-  const found = ts.resolveModuleName(literal.text, from, project.program.getCompilerOptions(), ts.sys).resolvedModule
-  const module = found === undefined ? undefined : project.program.getSourceFile(found.resolvedFileName)
+  if (!(isImport || isRequire) || call.arguments.length !== 1 || literal === undefined || !ts.isStringLiteralLike(literal)) return []
+  const file = project.resolveModule(literal.text, call.getSourceFile().fileName)
+  const module = file === null ? undefined : project.program.getSourceFile(file)
   const symbol = module === undefined ? undefined : project.checker.getSymbolAtLocation(module)
   if (symbol === undefined) return []
+  const read = isImport ? namesImportReads(call) : namesReadOf(call)
   return project.checker.getExportsOfModule(symbol).flatMap((exported) => {
+    if (read !== null && !read.includes(exported.name)) return []
     const target = resolved(project, exported)
     return target.flags & ts.SymbolFlags.Value ? [target] : []
   })
@@ -50,8 +141,9 @@ export const dynamicImportTargets = (project: Project, call: TS.CallExpression):
 /**
  * The symbols a file imports (value imports only), resolved through barrels to where they are declared.
  * A namespace import (`import * as Ui`) imports each member the file reads through it (`Ui.Button`,
- * `<Ui.Button />`). `import('<literal>')` (as in `React.lazy`) and `require('<literal>')` import every
- * value the module exports. A path that is not a literal, and `export { X } from`, import nothing.
+ * `<Ui.Button />`). `import('<literal>')` (as in `React.lazy`) and `require('<literal>')` import what
+ * is read of the module (`dynamicImportTargets`). A path that is not a literal, and
+ * `export { X } from`, import nothing.
  */
 export const valueImports = (project: Project, file: string, options: ImportOptions = {}): Set<TS.Symbol> => {
   const source = project.source(file)

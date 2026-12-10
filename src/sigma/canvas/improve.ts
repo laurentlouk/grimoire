@@ -64,10 +64,11 @@ const stylesABox = (frame: readonly FrameItem[]): boolean =>
 
 /**
  * What a placed node renders, its words and references aside: its styles, hosts, images and the
- * components it starts. At the instance's root (`root`), what places it in the story is aside too.
+ * components it starts. At the instance's root (`root`), what places it in the story is aside too,
+ * except a native host's size, which is what it draws (markup.ts keeps it too).
  */
 const shapeOf = (node: PlacedNode, startsAfter: number, designName: (id: string) => string, root = false): unknown => ({
-  css: root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property)) : node.css,
+  css: root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (node.native !== undefined && (property === 'width' || property === 'height'))) : node.css,
   instances: (node.instances ?? []).slice(startsAfter).map(designName),
   text: node.text !== undefined,
   native: node.native ?? null,

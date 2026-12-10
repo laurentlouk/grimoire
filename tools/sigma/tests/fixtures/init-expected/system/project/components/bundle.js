@@ -2,7 +2,7 @@
 (function () {
   var script = document.currentScript;
   var base = script && script.src ? new URL('../', script.src).href : '../../';
-  // Each component's boxes when it is mounted with no frame: its first story's, styles only.
+  // Each component's boxes when it is mounted with no frame: its Default story's, else its first's, styles only.
   var frames = {"Pill":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"border-box","paddingLeft":"8px","paddingRight":"8px","backgroundColor":"#ffcc00","borderRadius":"9999px","position":"relative","flexGrow":"1"},"c":[1]}]};
   function h() {
     return window.React.createElement.apply(null, arguments);

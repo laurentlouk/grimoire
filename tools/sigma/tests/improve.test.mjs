@@ -161,6 +161,10 @@ test('look-alikes render the same tree, from the Default story, wherever it is p
   await init(hub, initCapture(dir, app, [], { trees, titles: titlesOf(trees), failed: [] }))
   assert.deepEqual(improvementsOf(readmeOf(hub, null)), [NOTE, LAYER, '- **Look-alike:** Chip, Pip and Tag draw the same tree: likely duplicates.', UNUSED])
   for (const name of ['Nub', 'Plain', 'Simple', 'Ring', 'Halo', 'Dot']) assert.equal(improvementsOf(readmeOf(hub, name)), null, name)
+  // The Default story also gives Tag's default drawing (mounted with no frame), not its first story, Disabled.
+  const bundle = readFileSync(path.join(systemOf(hub), 'components', 'bundle.js'), 'utf8')
+  const frames = JSON.parse(bundle.slice(bundle.indexOf('var frames = ') + 'var frames = '.length, bundle.indexOf(';\n', bundle.indexOf('var frames = '))))
+  assert.deepEqual([frames.Tag[0].s.borderRadius, frames.Tag[0].s.backgroundColor], ['4px', undefined])
 })
 
 test('a use is an import read: through a barrel, the alias, a namespace, `import()` or `require()` of a literal, or inside a default export; a file that only exports an import again uses nothing, and a component only unused ones import is unused too', { skip: NEEDS_DEPS }, async () => {
@@ -182,8 +186,9 @@ test('a use is an import read: through a barrel, the alias, a namespace, `import
       'components/atoms/spare/spare.tsx': 'import { Lone } from "../lone";\n\nexport const Spare = ({ label }: { label: string }) => <Lone label={label} />;\n',
       // A kit that passes Hush on: nobody imports the kit, so nothing uses Hush.
       'utils/kit.ts': 'import { Hush } from "../components/atoms/hush";\n\nexport { Hush };\n',
-      // Loaded on demand (as React.lazy does), and through require(): Lazy, Deep under it, and Req are used.
-      'utils/lazy.ts': 'const lazy = (load: () => Promise<unknown>) => load;\n\nexport const LazyPanel = lazy(() => import("../components/atoms/lazy"));\n',
+      // Loaded on demand as React.lazy does (its default export), and through require(): Lazy, Deep under it, and Req are used.
+      'components/atoms/lazy/lazy.tsx': 'import { Deep } from "../deep";\n\nexport const Lazy = ({ label }: { label: string }) => <Deep label={label} />;\n\nexport default Lazy;\n',
+      'utils/lazy.ts': 'const React = { lazy: (load: () => Promise<unknown>) => load };\n\nexport const LazyPanel = React.lazy(() => import("../components/atoms/lazy/lazy"));\n',
       'utils/req.ts': 'declare const require: (name: string) => unknown;\n\nexport const loaded = require("../components/atoms/req");\n',
       // Read inside a default export: a use. Exported as the default, alone: passed on, as Hush is.
       'utils/panel.tsx': 'import { Shiny } from "../components/atoms/shiny";\n\nexport default () => <Shiny label="s" />;\n',
@@ -242,4 +247,62 @@ test('a route page is never unused: the framework loads it, by its level or by i
     ['unused', ['Ping']],
     ['unused', ['Pong']],
   ])
+})
+
+test('a dynamic import uses what is read of the module: a destructuring, a member, a `.then` reader; React.lazy its default; a `require` the file declares itself loads nothing', { skip: NEEDS_DEPS }, async () => {
+  const parts = ['Fern', 'Moss', 'Reed', 'Kelp', 'Sedge', 'Weed']
+  const app = oneOfEachApp({
+    components: [...parts, 'Pine'].map((name) => ['atoms', name, '<div>{label}</div>', '']),
+    files: {
+      // A barrel of six: each loader below reads one of them, and nothing reads Weed.
+      'utils/parts.ts': parts.map((name) => `export { ${name} } from "../components/atoms/${name.toLowerCase()}";`).join('\n') + '\n',
+      'utils/await.ts': 'export const load = async () => {\n  const { Fern } = await import("./parts");\n  return Fern;\n};\n',
+      'utils/member.ts': 'export const load = async () => (await import("./parts")).Sedge;\n',
+      'utils/then.ts': 'export const load = () => import("./parts").then((module) => module.Moss);\n',
+      'utils/then-pick.ts': 'export const load = () => import("./parts").then(({ Reed }) => Reed);\n',
+      'utils/require-pick.ts': 'declare const require: (name: string) => { Kelp: unknown };\n\nexport const { Kelp } = require("./parts");\n',
+      // A require of the file's own: no module is loaded.
+      'utils/own-require.ts': 'const require = (name: string) => name;\n\nexport const own = require("../components/atoms/pine");\n',
+    },
+  })
+  const { hub, dir } = initHub(app)
+  await init(hub, initCapture(dir, app, [], { trees: TREES, titles: titlesOf(TREES), failed: [] }))
+  assert.deepEqual(improvementsOf(readmeOf(hub, null)), [
+    NOTE,
+    LAYER,
+    LOOK_ALIKE,
+    `- **Unused:** nothing imports Pine, stories and tests aside; ${NOT_A_USE}`,
+    UNUSED,
+    `- **Unused:** nothing imports Weed, stories and tests aside; ${NOT_A_USE}`,
+  ])
+})
+
+test('a type wrapper around the default export is still a pass-on: `as`, `satisfies` and `!`', { skip: NEEDS_DEPS }, async () => {
+  const app = oneOfEachApp({
+    components: ['Ash', 'Oak', 'Elm'].map((name) => ['atoms', name, '<div>{label}</div>', '']),
+    files: {
+      'utils/as-kit.ts': 'import { Ash } from "../components/atoms/ash";\n\nexport default (Ash as unknown);\n',
+      'utils/satisfies-kit.ts': 'import { Oak } from "../components/atoms/oak";\n\nexport default Oak satisfies unknown;\n',
+      'utils/bang-kit.ts': 'import { Elm } from "../components/atoms/elm";\n\nexport default Elm!;\n',
+    },
+  })
+  const { hub, dir } = initHub(app)
+  await init(hub, initCapture(dir, app, [], { trees: TREES, titles: titlesOf(TREES), failed: [] }))
+  assert.deepEqual(improvementsOf(readmeOf(hub, null)), [
+    NOTE,
+    LAYER,
+    LOOK_ALIKE,
+    ...['Ash', 'Elm', 'Oak'].map((name) => `- **Unused:** nothing imports ${name}, stories and tests aside; ${NOT_A_USE}`),
+    UNUSED,
+  ])
+})
+
+test('what a component renders sets its place in the story aside, but a native host drawn at its root keeps its size', { skip: NEEDS_DEPS }, () => {
+  const placed = (css, native) => ({ node: { css, ...(native === undefined ? {} : { native }), instances: ['components/atoms/knob.tsx#Knob'] }, at: 0 })
+  const look = (css, native) => sigma.renderedLookOf(placed(css, native), (id) => id)
+  // A box: where it sits and how wide the story makes it are aside.
+  assert.equal(look([['padding', '4px'], ['margin-top', '12px'], ['width', '60px']]), look([['padding', '4px']]))
+  // A native control: its size is what it draws.
+  assert.notEqual(look([['width', '40px'], ['height', '20px'], ['margin-top', '12px']], 'RCTSwitch'), look([['width', '60px'], ['height', '30px']], 'RCTSwitch'))
+  assert.equal(look([['width', '40px'], ['height', '20px'], ['margin-top', '12px']], 'RCTSwitch'), look([['width', '40px'], ['height', '20px']], 'RCTSwitch'))
 })

@@ -485,7 +485,7 @@ test("the bundle draws a component's own boxes from its frame and places the x-i
       el('added'),
     ],
   })
-  // With no frame, a component draws its first story's boxes: the Pill's yellow box around its content.
+  // With no frame, a component draws its Default story's boxes, else its first's: the Pill's yellow box around its content.
   const fresh = window.Mobile.Pill({ children: [el('label')] })
   assert.deepEqual(fresh.children.map((child) => [child.props.style?.backgroundColor, child.children]), [['#ffcc00', [el('label')]]])
 })

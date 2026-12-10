@@ -132,11 +132,15 @@ const openProject = (
     : readdirSync(root)
         .filter((name) => name.endsWith('.d.ts'))
         .map((name) => path.join(root, name))
+  const options = { ...compilerOptions(root, importAlias), ...(storiesOnly ? { noResolve: true, noLib: true } : {}) }
+  const host = ts.createCompilerHost(options)
   const program = ts.createProgram({
     rootNames: [...files.map((file) => path.join(root, file)), ...declarations],
-    options: { ...compilerOptions(root, importAlias), ...(storiesOnly ? { noResolve: true, noLib: true } : {}) },
+    options,
+    host,
   })
   const checker = program.getTypeChecker()
+  const cache = ts.createModuleResolutionCache(root, (name) => host.getCanonicalFileName(name), options)
   return {
     root,
     files,
@@ -148,6 +152,7 @@ const openProject = (
       return source
     },
     relative: (source) => path.relative(root, source.fileName).split(path.sep).join('/'),
+    resolveModule: (name, from) => ts.resolveModuleName(name, from, options, host, cache).resolvedModule?.resolvedFileName ?? null,
   }
 }
 
@@ -2826,33 +2831,124 @@ const registers = (registration, route) => {
 /** The alias symbol an import binds, resolved to the symbol it stands for. */
 const resolved = (project, symbol) => (symbol.flags & ts.SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol)
 
+/** True for a wrapper that changes nothing a value is: parentheses, `as`, `satisfies`, a non-null `!`. */
+const isWrapper = (node) =>
+  ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)
+
+/** The outermost expression that is `node` in wrappers (`(X as T)!` for `X`). */
+const unwrapped = (node) => {
+  let at = node
+  while (isWrapper(at.parent)) at = at.parent
+  return at
+}
+
 /**
  * True when the identifier is what an export passes on, as it is: an export specifier (`export { X }`)
- * or the whole expression of `export default X`. A read inside a larger expression
- * (`export default memo(X)`, `export default () => <X />`) is a use.
+ * or the whole expression of `export default X`, wrappers aside (`export default (X as T)`). A read
+ * inside a larger expression (`export default memo(X)`, `export default () => <X />`) is a use.
  */
 const passedOn = (identifier) => {
-  let node = identifier
-  while (ts.isParenthesizedExpression(node.parent)) node = node.parent
+  const node = unwrapped(identifier)
   const parent = node.parent
   return ts.isExportSpecifier(parent) || (ts.isExportAssignment(parent) && parent.expression === node)
 }
 
+/** The names a binding pattern takes out of an object; null when it keeps the rest (`...rest`) or is no object pattern. */
+const pickedNames = (pattern) => {
+  if (!ts.isObjectBindingPattern(pattern)) return null
+  const names = []
+  for (const element of pattern.elements) {
+    if (element.dotDotDotToken !== undefined) return null
+    const key = element.propertyName ?? element.name
+    if (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key)) return null
+    names.push(key.text)
+  }
+  return names
+}
+
 /**
- * The symbols a call loads when it is `import('<literal>')` or `require('<literal>')`: every value the
- * module exports, resolved as a static import is. None for any other call, or a path that is not a
- * literal or does not resolve to a file of the project.
+ * What is read of a module value (the awaited `import()`, or the `require()` call): the names a
+ * destructuring takes (`const { X } = …`) or the member read (`(…).X`); null when it is used
+ * otherwise, and so all of it may be.
+ */
+const namesReadOf = (value) => {
+  const node = unwrapped(value)
+  const parent = node.parent
+  if (ts.isVariableDeclaration(parent) && parent.initializer === node) return pickedNames(parent.name)
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node) return [parent.name.text]
+  if (ts.isElementAccessExpression(parent) && parent.expression === node && ts.isStringLiteralLike(parent.argumentExpression)) return [parent.argumentExpression.text]
+  return null
+}
+
+/** What a `.then` reader takes of the module: its destructured parameter, or the members read of its parameter; null otherwise. */
+const namesThenReads = (reader) => {
+  if (reader === undefined || !(ts.isArrowFunction(reader) || ts.isFunctionExpression(reader))) return null
+  const parameter = reader.parameters[0]
+  if (parameter === undefined) return []
+  if (!ts.isIdentifier(parameter.name)) return pickedNames(parameter.name)
+  // `(module) => module.X`: each read of the parameter a member; any other read may use all of it.
+  const name = parameter.name.text
+  const names = []
+  let whole = false
+  const visit = (node) => {
+    if (ts.isIdentifier(node) && node.text === name) {
+      const read = namesReadOf(node)
+      if (read === null) whole = true
+      else names.push(...read)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(reader.body)
+  return whole ? null : names
+}
+
+/** True when `call` is the whole body of a loader handed to `lazy(…)` / `React.lazy(…)`, which reads the module's default export. */
+const isLazyLoader = (call) => {
+  const body = unwrapped(call)
+  const loader = body.parent
+  if (!ts.isArrowFunction(loader) || loader.body !== body) return false
+  const lazy = loader.parent
+  if (!ts.isCallExpression(lazy) || lazy.arguments[0] !== loader) return false
+  const callee = lazy.expression
+  return (ts.isIdentifier(callee) && callee.text === 'lazy') || (ts.isPropertyAccessExpression(callee) && callee.name.text === 'lazy')
+}
+
+/** The names an `import()` call's module is read for; null when all of it may be. */
+const namesImportReads = (call) => {
+  if (isLazyLoader(call)) return ['default']
+  const node = unwrapped(call)
+  const parent = node.parent
+  if (ts.isAwaitExpression(parent)) return namesReadOf(parent)
+  const then = parent.parent
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === 'then' && ts.isCallExpression(then) && then.expression === parent) return namesThenReads(then.arguments[0])
+  return null
+}
+
+/** True when `require` here is a binding the project declares itself (a local function, a parameter): it loads no module. */
+const isOwnRequire = (project, callee) =>
+  (project.checker.getSymbolAtLocation(callee)?.declarations ?? []).some(
+    (declaration) => !declaration.getSourceFile().isDeclarationFile && (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Ambient) === 0,
+  )
+
+/**
+ * The symbols a call loads when it is `import('<literal>')` or `require('<literal>')`, resolved as a
+ * static import is: what is read of the module when that is known (a destructuring, a member, a
+ * `.then` reader; React.lazy's loader reads its default export), else every value it exports. None
+ * for any other call, a path that is not a literal or resolves to no file of the project, and a
+ * `require` the project declares itself.
  */
 const dynamicImportTargets = (project, call) => {
-  const isLoad = call.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(call.expression) && call.expression.text === 'require')
+  const isImport = call.expression.kind === ts.SyntaxKind.ImportKeyword
+  const isRequire = ts.isIdentifier(call.expression) && call.expression.text === 'require' && !isOwnRequire(project, call.expression)
   const literal = call.arguments[0]
-  if (!isLoad || call.arguments.length !== 1 || literal === undefined || !ts.isStringLiteralLike(literal)) return []
-  const from = call.getSourceFile().fileName
-  const found = ts.resolveModuleName(literal.text, from, project.program.getCompilerOptions(), ts.sys).resolvedModule
-  const module = found === undefined ? undefined : project.program.getSourceFile(found.resolvedFileName)
+  if (!(isImport || isRequire) || call.arguments.length !== 1 || literal === undefined || !ts.isStringLiteralLike(literal)) return []
+  const file = project.resolveModule(literal.text, call.getSourceFile().fileName)
+  const module = file === null ? undefined : project.program.getSourceFile(file)
   const symbol = module === undefined ? undefined : project.checker.getSymbolAtLocation(module)
   if (symbol === undefined) return []
+  const read = isImport ? namesImportReads(call) : namesReadOf(call)
   return project.checker.getExportsOfModule(symbol).flatMap((exported) => {
+    if (read !== null && !read.includes(exported.name)) return []
     const target = resolved(project, exported)
     return target.flags & ts.SymbolFlags.Value ? [target] : []
   })
@@ -2861,8 +2957,9 @@ const dynamicImportTargets = (project, call) => {
 /**
  * The symbols a file imports (value imports only), resolved through barrels to where they are declared.
  * A namespace import (`import * as Ui`) imports each member the file reads through it (`Ui.Button`,
- * `<Ui.Button />`). `import('<literal>')` (as in `React.lazy`) and `require('<literal>')` import every
- * value the module exports. A path that is not a literal, and `export { X } from`, import nothing.
+ * `<Ui.Button />`). `import('<literal>')` (as in `React.lazy`) and `require('<literal>')` import what
+ * is read of the module (`dynamicImportTargets`). A path that is not a literal, and
+ * `export { X } from`, import nothing.
  */
 const valueImports = (project, file, options = {}) => {
   const source = project.source(file)
@@ -12450,10 +12547,11 @@ const stylesABox = (frame) =>
 
 /**
  * What a placed node renders, its words and references aside: its styles, hosts, images and the
- * components it starts. At the instance's root (`root`), what places it in the story is aside too.
+ * components it starts. At the instance's root (`root`), what places it in the story is aside too,
+ * except a native host's size, which is what it draws (markup.ts keeps it too).
  */
 const shapeOf = (node, startsAfter, designName, root = false) => ({
-  css: root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property)) : node.css,
+  css: root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (node.native !== undefined && (property === 'width' || property === 'height'))) : node.css,
   instances: (node.instances ?? []).slice(startsAfter).map(designName),
   text: node.text !== undefined,
   native: node.native ?? null,
@@ -13215,7 +13313,7 @@ function bundleJs(input) {
 (function () {
   var script = document.currentScript;
   var base = script && script.src ? new URL('../', script.src).href : '../../';
-  // Each component's boxes when it is mounted with no frame: its first story's, styles only.
+  // Each component's boxes when it is mounted with no frame: its Default story's, else its first's, styles only.
   var frames = ${scriptJson(frames)};
   function h() {
     return window.React.createElement.apply(null, arguments);
@@ -16087,7 +16185,7 @@ export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, shared
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
 export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }
 // The code-improvement report (spec D9): what the Design System flags.
-export { codeImprovements }
+export { codeImprovements, renderedLookOf }
 export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
 
@@ -16790,4 +16888,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 689aed20f4b71fc04f163e763fde50709ea607f7801450f59607d160ea867d1b · body 9d366a77f08540830987bca5d13fd2dee16972819e5712299a31abd9c084a4c3 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 cae710e6ed0a645ab4beda79b13c0fde27eaf2930466dfd92af6642d5de28f7c · body de9ee12772b736f93d3c0928c2b388f837b560bf78d8d7063b828755709dfe01 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
