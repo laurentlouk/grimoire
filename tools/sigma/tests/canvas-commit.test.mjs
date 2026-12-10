@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
 import { failingCapture, fakeGh, git, hubOver, readJson } from './gate-support.mjs'
-import { AT, TREES, bytesUnder, init, initApp, initCapture, redraw } from './canvas-support.mjs'
+import { AT, DRAWN_HOME, TREES, bytesUnder, drawHome, init, initApp, initCapture, redraw } from './canvas-support.mjs'
 
 const HOME = 'app/home.tsx'
 const ARTBOARD = 'screens/project/screens-home--default.dc.html'
@@ -54,11 +54,13 @@ function hubRepo(hub) {
   git(hub, 'commit', '-qm', 'hub')
 }
 
-/** main initialised (its canvas written), its board built and its baseline recorded; the hub in git unless `inGit` is false. */
+/** main initialised (its canvas written, the home screen drawn by the model pass), its board built and its baseline recorded; the hub in git unless `inGit` is false. */
 async function canvasHub({ inGit = true } = {}) {
   const app = initApp()
   const { hub, dir, out } = hubOver(app)
   await init(hub, initCapture(dir, app, []), { fetch: noFetch })
+  drawHome(hub)
+  sigma.runInitCleanup({ hub, app: null })
   await sigma.runHubBuild({ hub })
   await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => new Date(AT), fetch: noFetch })
   if (inGit) hubRepo(hub)
@@ -105,11 +107,12 @@ const differing = (design, was) => {
   return [...new Set([...is.keys(), ...was.keys()])].filter((file) => !is.get(file)?.equals(was.get(file) ?? Buffer.alloc(0))).sort()
 }
 
-/** What a change of the home screen's text writes: its artboard, and sigma.json's tree hash for it. */
+/** What a change of the home screen's text writes: its artboard, to draw again, and sigma.json's tree hash for it. */
 const HOME_FILES = [ARTBOARD, 'sigma.json']
 const inHub = (files) => files.map((file) => `sigma/design/mobile/${file}`)
+const TO_DRAW = 'data-sigma-draw="to draw"'
 
-test('a refresh after a merge rewrites exactly the artboards whose tree changed, from main, and makes one hub commit naming the app commit', { skip: NEEDS_DEPS }, async () => {
+test('a refresh after a merge rewrites exactly the artboards whose tree changed, from main, to draw again with a brief, and makes one hub commit naming the app commit', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, out, design, main } = await canvasHub()
   const from = git(app, 'rev-parse', 'HEAD')
   warmHome(app, 'merged: warmer home')
@@ -118,9 +121,13 @@ test('a refresh after a merge rewrites exactly the artboards whose tree changed,
   const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: captureAtHead(dir, app, WARMER) }) })
   assert.equal(report.status, 'done', report.message)
   assert.deepEqual(report.apps, [{ name: 'mobile', refreshed: path.join(out, 'baseline', 'mobile'), from, to, mode: 'recapture', captured: ['screens-home--default'], gone: [] }])
-  assert.deepEqual(report.canvas, [{ name: 'mobile', changed: ['screens-home--default'], written: HOME_FILES, removed: [] }])
+  assert.deepEqual(report.canvas, [{ name: 'mobile', changed: ['screens-home--default'], written: HOME_FILES, removed: [], toDraw: ['screens-home--default'] }])
   assert.deepEqual(differing(design, main), HOME_FILES)
-  assert.equal(readFileSync(path.join(design, ARTBOARD), 'utf8').includes('>home 13</div>'), true)
+  // What the model drew is of the old tree: the artboard is to draw again, its brief of main's new tree.
+  assert.equal(readFileSync(path.join(design, ARTBOARD), 'utf8').includes(TO_DRAW), true)
+  // The brief is in the capture folder the refresh drew from: main's baseline.
+  const brief = readJson(path.join(out, 'baseline', 'mobile', 'draw', 'screens-home--default.brief.json'))
+  assert.equal(JSON.stringify(brief.tree).includes('"home 13"'), true)
   const message = `sigma: canvas of mobile at ${to.slice(0, 7)} (main)`
   assert.deepEqual(report.commit, { committed: git(hub, 'rev-parse', 'HEAD'), message, files: inHub(HOME_FILES) })
   assert.equal(commitCount(hub), before + 1)
@@ -153,12 +160,12 @@ test('a refresh that changes no tree writes nothing and makes no commit: main al
   const { app, hub, design, main } = await canvasHub()
   const head = git(hub, 'rev-parse', 'HEAD')
   const current = await sigma.runBaselineRefresh({ hub, ...refreshOptions({}) })
-  assert.deepEqual([current.status, current.canvas, current.commit], ['done', [{ name: 'mobile', changed: [], written: [], removed: [] }], null])
+  assert.deepEqual([current.status, current.canvas, current.commit], ['done', [{ name: 'mobile', changed: [], written: [], removed: [], toDraw: [] }], null])
   writeFileSync(path.join(app, 'README.md'), '# app\n')
   git(app, 'add', '-A')
   git(app, 'commit', '-qm', 'docs')
   const docs = await sigma.runBaselineRefresh({ hub, ...refreshOptions({}) })
-  assert.deepEqual([docs.status, docs.apps[0].mode, docs.canvas, docs.commit], ['done', 'recapture', [{ name: 'mobile', changed: [], written: [], removed: [] }], null])
+  assert.deepEqual([docs.status, docs.apps[0].mode, docs.canvas, docs.commit], ['done', 'recapture', [{ name: 'mobile', changed: [], written: [], removed: [], toDraw: [] }], null])
   assert.deepEqual(differing(design, main), [])
   assert.equal(git(hub, 'rev-parse', 'HEAD'), head)
 })
@@ -178,7 +185,7 @@ test('sigma canvas --pr says how many states the gate capture changes, writes no
   const message = `sigma: canvas of mobile at ${head} (home-warmer)`
   const [status, stdout, stderr] = canvasCli(hub, '--pr', 'home-warmer', '--write', '--commit')
   const sha = git(hub, 'rev-parse', 'HEAD')
-  assert.deepEqual([status, stdout, stderr], [0, `${said}mobile: wrote 2 files and removed 0 in sigma/design/mobile/\ncommitted ${sha.slice(0, 7)} in ${hub}: ${message}\n`, ''])
+  assert.deepEqual([status, stdout, stderr], [0, `${said}mobile: wrote 2 files and removed 0 in sigma/design/mobile/; to draw by the model pass: screens-home--default\ncommitted ${sha.slice(0, 7)} in ${hub}: ${message}\n`, ''])
   assert.equal(commitCount(hub), before + 1)
   assert.deepEqual(lastCommit(hub), { subject: message, files: inHub(HOME_FILES) })
   assert.deepEqual(differing(design, main), HOME_FILES)
@@ -190,7 +197,7 @@ test('sigma canvas --pr says how many states the gate capture changes, writes no
   assert.deepEqual(canvasCli(hub, '--pr', 'home-warmer'), [1, `mobile: no gate capture of home-warmer at ${git(app, 'rev-parse', 'HEAD').slice(0, 7)}: run sigma gate on it first\n`, ''])
 })
 
-test('a PR committed with yes, then closed unmerged: the refresh draws its artboards back to main’s bytes, commits that, and deletes the closed branch’s pictures', { skip: NEEDS_DEPS }, async () => {
+test('a PR committed with yes, then closed unmerged: the refresh writes its artboards back to main’s bytes, what the model drew included, commits that, and deletes the closed branch’s pictures', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, design, main } = await canvasHub()
   git(app, 'checkout', '-qb', 'home-warmer')
   warmHome(app)
@@ -204,8 +211,10 @@ test('a PR committed with yes, then closed unmerged: the refresh draws its artbo
   const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({}) })
   assert.equal(report.status, 'done', report.message)
   assert.deepEqual(report.apps, [{ name: 'mobile', current: path.join(hub, 'sigma', 'captures', 'baseline', 'mobile'), commit: git(app, 'rev-parse', 'HEAD') }])
-  assert.deepEqual(report.canvas, [{ name: 'mobile', changed: ['screens-home--default'], written: HOME_FILES, removed: [] }])
+  // main's tree is the one the model drew: the bytes come back from the hub's history, not to draw.
+  assert.deepEqual(report.canvas, [{ name: 'mobile', changed: ['screens-home--default'], written: HOME_FILES, removed: [], toDraw: [] }])
   assert.deepEqual(differing(design, main), [])
+  assert.equal(readFileSync(path.join(design, ARTBOARD), 'utf8').includes(DRAWN_HOME), true)
   const message = `sigma: canvas of mobile at ${git(app, 'rev-parse', 'HEAD').slice(0, 7)} (main)`
   assert.deepEqual(lastCommit(hub), { subject: message, files: inHub(HOME_FILES) })
   assert.deepEqual(report.pictures, [{ name: 'mobile', deleted: ['home-warmer'] }])
@@ -238,7 +247,7 @@ test('a hub with other staged changes: sigma canvas refuses and writes nothing; 
   assert.equal(git(hub, 'diff', '--cached', '--name-only'), 'notes.md')
 })
 
-test('a hub not in git: the canvas is written and not committed, saying so', { skip: NEEDS_DEPS }, async () => {
+test('a hub not in git: the canvas is written and not committed, saying so; with no history, a tree that comes back is to draw again', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, design, main } = await canvasHub({ inGit: false })
   git(app, 'checkout', '-qb', 'home-warmer')
   warmHome(app)
@@ -246,14 +255,15 @@ test('a hub not in git: the canvas is written and not committed, saying so', { s
   const head = git(app, 'rev-parse', 'HEAD').slice(0, 7)
   assert.deepEqual(canvasCli(hub, '--pr', 'home-warmer', '--write', '--commit'), [
     0,
-    `mobile: home-warmer at ${head}, as the gate captured it: the canvas changes on 1 screen: screens-home--default\nmobile: wrote 2 files and removed 0 in sigma/design/mobile/\nnot committed: ${hub} is not in a git repository: the canvas is written, not committed\n`,
+    `mobile: home-warmer at ${head}, as the gate captured it: the canvas changes on 1 screen: screens-home--default\nmobile: wrote 2 files and removed 0 in sigma/design/mobile/; to draw by the model pass: screens-home--default\nnot committed: ${hub} is not in a git repository: the canvas is written, not committed\n`,
     '',
   ])
   assert.deepEqual(differing(design, main), HOME_FILES)
   git(app, 'checkout', '-q', 'main')
   const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({}) })
-  assert.deepEqual([report.status, report.canvas[0].written, report.commit], ['done', HOME_FILES, { uncommitted: `${hub} is not in a git repository: the canvas is written, not committed` }])
-  assert.deepEqual(differing(design, main), [])
+  // No hub history holds what the model drew of main's tree: the artboard stays to draw, sigma.json is main's.
+  assert.deepEqual([report.status, report.canvas[0].written, report.canvas[0].toDraw, report.commit], ['done', ['sigma.json'], ['screens-home--default'], { uncommitted: `${hub} is not in a git repository: the canvas is written, not committed` }])
+  assert.deepEqual(differing(design, main), [ARTBOARD])
 })
 
 test('sigma canvas: a bad call prints the usage; an app with no canvas, or a repo not on the PR’s head, is skipped with why', { skip: NEEDS_DEPS }, async () => {

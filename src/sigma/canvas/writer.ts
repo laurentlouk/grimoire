@@ -5,7 +5,9 @@
 //  Pure: it reads nothing and writes nothing (`sigma init`, init.ts, does). For one app and one
 //  platform it returns, relative to the app's design folder (`sigma/design/<app>/`):
 //    system/project/…   the Design System (system.ts)
-//    screens/project/…  the Design canvas (screens.ts), with the system installed
+//    screens/project/…  the Design canvas (screens.ts), with the system installed: each screen
+//                       artboard to draw by a model, from the brief returned beside the files
+//                       (brief.ts), or kept as it was when its states' trees did not change
 //    sigma.json         per state: its artboard (a screen) or its component and variant, the hash
 //                       of its tree, and the file:line of what draws it
 //  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts).
@@ -25,10 +27,11 @@ import { PLATFORMS, byCodePoint, type CollectedTree, type ManifestStory, type Tr
 import { codeImprovements, renderedLookOf } from './improve.ts'
 import { CanvasMarkup } from './markup.ts'
 import { drawTree, frameWithoutRefs, instancesOf, type DrawContext, type FrameItem } from './nodes.ts'
+import { TO_DRAW_MARK, briefOf, type DrawBrief } from './brief.ts'
 import { screensFiles, type ScreenState } from './screens.ts'
 import { canvasFaceOf, type CanvasFontFace } from './style.ts'
 import { systemFiles, type SystemComponent } from './system.ts'
-import type { CanvasFile, CanvasInput, CanvasOutput, CanvasState, CdnMissing } from './types.ts'
+import type { CanvasDrawing, CanvasFile, CanvasInput, CanvasOutput, CanvasState, CdnMissing } from './types.ts'
 
 /** `mobile-app` → `MobileApp`: the bundle's global, a JS identifier. */
 export const namespaceOf = (app: string): string => {
@@ -205,7 +208,6 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   // The screens: one state per captured screen story or route state.
   const screenStates: ScreenState[] = []
   const missingScreens: { title: string; folder: string; why: string }[] = []
-  const screenNotes = new Map<string, string[]>()
   for (const screen of catalog.screens.screens) {
     const section = path.posix.dirname(screen.file)
     for (const variant of screen.variants) {
@@ -215,9 +217,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
         missingScreens.push({ title, folder: section, why: dcWhyMissing(storyOf(variant.storyId), platform) })
         continue
       }
-      const before = notes.length
-      screenStates.push({ id: variant.storyId, title, folder: section, node: drawTree(tree.root, contextOf(variant.storyId, tree)), width: tree.window.width, height: tree.window.height })
-      screenNotes.set(variant.storyId, [...new Set(notes.slice(before))])
+      screenStates.push({ id: variant.storyId, title, folder: section, width: tree.window.width, height: tree.window.height })
     }
   }
 
@@ -229,15 +229,59 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   if (bundle !== undefined && bundle.bytes.length > 6 * 1024 * 1024) throw new Error(`the system's bundle would be ${bundle.bytes.length} bytes, past the 6 MB a bundle holds`)
   const installed = new Set(['tokens.json', 'tokens.css', 'components/bundle.js'])
   const install = system.filter((file) => installed.has(file.path) || file.path.startsWith('fonts/') || ((file.path.startsWith('assets/Images/') || file.path.startsWith('assets/cdn/')) && !file.path.endsWith('.md')))
-  const screens = screensFiles(
-    { title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits },
-    designName,
-  )
-  for (const state of screenStates) {
-    const tree = input.trees.get(state.id) as CollectedTree
-    const screen = catalog.screens.screens.find((entry) => entry.variants.some((variant) => variant.storyId === state.id))
-    states.push({ id: state.id, kind: 'screen', artboard: `screens/project/${screens.artboards.get(state.id) ?? ''}`, source: screen === undefined ? null : input.sources.get(screen.file) ?? null, treeHash: hashOf(tree), notes: screenNotes.get(state.id) ?? [] })
+  // An artboard keeps what it holds when it draws the same states as before, none of whose trees
+  // changed; failing that, it gets back what a model drew of those same trees in the hub's history.
+  const screenHashes = new Map(screenStates.map((state) => [state.id, hashOf(input.trees.get(state.id) as CollectedTree)]))
+  const drawnAs = (drawing: CanvasDrawing, file: string, ids: readonly string[]): Buffer | null => {
+    const same = ids.every((id) => {
+      const was = drawing.states.get(id)
+      return was !== undefined && was.treeHash === screenHashes.get(id) && was.artboard === `screens/project/${file}`
+    })
+    const sharing = [...drawing.states].filter(([, was]) => was.artboard === `screens/project/${file}`).length
+    return same && sharing === ids.length ? drawing.artboard(file) : null
   }
+  const keep = (file: string, ids: readonly string[]): Buffer | null => {
+    const now = input.previous === undefined ? null : drawnAs(input.previous, file, ids)
+    if (now !== null || input.earlier === undefined) return now
+    for (const drawing of input.earlier()) {
+      const bytes = drawnAs(drawing, file, ids)
+      if (bytes !== null && !bytes.includes(TO_DRAW_MARK)) return bytes
+    }
+    return null
+  }
+  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep })
+  for (const state of screenStates) {
+    const screen = catalog.screens.screens.find((entry) => entry.variants.some((variant) => variant.storyId === state.id))
+    states.push({ id: state.id, kind: 'screen', artboard: `screens/project/${screens.artboards.get(state.id) ?? ''}`, source: screen === undefined ? null : input.sources.get(screen.file) ?? null, treeHash: screenHashes.get(state.id) ?? '', notes: [] })
+  }
+  // A brief for each frame to draw: its tree with references and sources, and the system as the artboard links it.
+  const base = `ds/${folder}/`
+  const briefFonts = systemFonts.map((font) => ({ family: font.family, weight: font.weight, italic: font.italic, file: `${base}${font.file}` }))
+  const briefImages = [...images.map((image) => `${base}assets/Images/${image.name}`), ...cdn.map((image) => `${base}assets/cdn/${image.name}`)]
+  const briefs: DrawBrief[] = screens.toDraw.map((id) => {
+    const state = screenStates.find((entry) => entry.id === id) as ScreenState
+    return briefOf({
+      app: input.app,
+      platform,
+      state: id,
+      title: state.title,
+      artboard: `screens/project/${screens.artboards.get(id) ?? ''}`,
+      tree: input.trees.get(id) as CollectedTree,
+      base,
+      fonts: briefFonts,
+      images: briefImages,
+      declared: input.declared,
+      excerpts: input.excerpts,
+      cdn: (address) => {
+        const file = cdnPaths.get(address)
+        return file === undefined ? { why: cdnWhy.get(address) ?? 'not read' } : { file }
+      },
+      asset: (name) => {
+        const held = input.assets.get(name)
+        return held === null || held === undefined ? null : `assets/Images/${name}`
+      },
+    })
+  })
 
   // A captured state neither a component's nor a screen's is drawn nowhere: said so.
   const drawnIds = new Set(states.map((state) => state.id))
@@ -284,7 +328,9 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       sheets: screens.sheets,
       notes: [...new Set([...screens.notes, ...notes])],
       cdn: { files: cdn.length, bytes: cdn.reduce((sum, image) => sum + image.bytes.length, 0), missing: missingImages },
+      toDraw: screens.toDraw,
     },
+    briefs,
   }
 }
 

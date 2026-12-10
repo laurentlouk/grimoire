@@ -1,6 +1,7 @@
 // grimoire · what the canvas tests share (init, the recapture's rewrite, the refresh and "commit the
 // canvas?"): the fixture app with a font and a texture, the trees a fake capture takes of it, `sigma
-// init` run in process, a fake asset CDN, and a fake recapture that redraws what `--only` matches.
+// init` run in process, a fake asset CDN, a fake recapture that redraws what `--only` matches, and
+// the model pass on the home screen.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -159,4 +160,15 @@ export const redraw = (dir, calls, trees) => async (args) => {
   const counts = { captured: redrawn.length, failed: failedAgain.length, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   json(path.join(dir, 'manifest.json'), { ...manifest, platforms: { ios: { ...manifest.platforms.ios, counts } }, stories: [...redrawn, ...failedAgain] })
   return 0
+}
+
+/** What a model draws for the home screen: its frame, no longer to draw. */
+export const DRAWN_HOME = '<div data-sigma-state="screens-home--default" data-sigma-ref="sigma://mobile/ios/screens-home--default#Home:RCTView" style="width: 390px; height: 844px; background-color: #ffffff">home 12</div>'
+
+/** The model pass on the home screen: its artboard's frame replaced by a drawing. */
+export function drawHome(hub) {
+  const file = path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'screens-home--default.dc.html')
+  const html = readFileSync(file, 'utf8')
+  assert.equal(html.includes('<div data-sigma-state="screens-home--default" data-sigma-draw="to draw"'), true)
+  writeFileSync(file, html.replace(/<div data-sigma-state="screens-home--default"[^\n]*/, DRAWN_HOME))
 }

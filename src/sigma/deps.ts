@@ -71,7 +71,7 @@ export function installSigmaDeps(log: (line: string) => void = () => {}): string
 export type PlaywrightApi = {
   chromium: {
     executablePath(): string
-    launch(options: { headless: boolean; args?: string[] }): Promise<PlaywrightBrowser>
+    launch(options: { headless: boolean; args?: string[]; channel?: 'chrome' }): Promise<PlaywrightBrowser>
   }
 }
 
@@ -95,7 +95,7 @@ export type PlaywrightPage = {
   url(): string
   evaluate<T>(script: string): Promise<T>
   addStyleTag(options: { content: string }): Promise<unknown>
-  screenshot(options: { fullPage: boolean; animations: 'disabled'; caret: 'hide'; scale: 'device'; type: 'png' }): Promise<Buffer>
+  screenshot(options: { fullPage: boolean; animations: 'disabled'; caret: 'hide'; scale: 'device'; type: 'png'; clip?: { x: number; y: number; width: number; height: number } }): Promise<Buffer>
   on(event: 'pageerror', handler: (error: Error) => void): void
   close(): Promise<void>
 }

@@ -10,6 +10,7 @@
 //    sigma.json         grimoire's sidecar: per state, its artboard, its tree hash and its source
 
 import type { Catalog } from '../catalog/types.ts'
+import type { DrawBrief } from './brief.ts'
 import type { CollectedTree, ManifestStory, NativePlatform } from '../types.ts'
 
 /** The caps of the two types (spec D8): a canvas holds 40 pages and 512 files, a Design System 4,080 files. */
@@ -52,8 +53,25 @@ export type CanvasInput = {
   cdnImages: ReadonlyMap<string, CdnImage | string>
   /** Where each component (by catalog id) and each screen (by route file) is declared: `file:line`. */
   sources: ReadonlyMap<string, string>
+  /** Where the app declares each owner a screen's tree names (`file:line`), null when it declares none: the briefs' sources. */
+  declared: ReadonlyMap<string, string | null>
+  /** The source around each of those declarations, from its line on (brief.ts `excerptOf`). */
+  excerpts: ReadonlyMap<string, string>
+  /**
+   * What the app's design folder holds now, when it was written from this platform. An artboard
+   * whose states' trees did not change keeps its bytes, so what a model drew stays.
+   */
+  previous?: CanvasDrawing
+  /**
+   * What the folder held in the hub's history, newest first, read only when `previous` cannot keep
+   * an artboard: a tree that comes back (a PR closed unmerged) gets back what a model drew of it.
+   */
+  earlier?: () => Iterable<CanvasDrawing>
   limits: CanvasLimits
 }
+
+/** A canvas as written once: each state's tree hash and artboard, and an artboard's bytes. */
+export type CanvasDrawing = { states: ReadonlyMap<string, { treeHash: string; artboard: string | null }>; artboard: (file: string) => Buffer | null }
 
 /** One file to write, its path relative to the app's design folder (`system/project/tokens.json`). */
 export type CanvasFile = { path: string; bytes: Buffer }
@@ -75,9 +93,11 @@ export type CanvasReport = {
   notes: string[]
   /** The asset CDN's images copied into the system (one file per content), and those drawn as picture slots, with why. */
   cdn: { files: number; bytes: number; missing: CdnMissing[] }
+  /** The screen states whose frame is still to draw by a model, each with a brief (brief.ts). */
+  toDraw: string[]
 }
 
 /** An asset CDN image not copied: its address, why, and the states that show it. */
 export type CdnMissing = { address: string; why: string; states: string[] }
 
-export type CanvasOutput = { files: CanvasFile[]; report: CanvasReport }
+export type CanvasOutput = { files: CanvasFile[]; report: CanvasReport; briefs: DrawBrief[] }

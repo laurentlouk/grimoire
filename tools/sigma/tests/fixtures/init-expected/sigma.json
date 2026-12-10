@@ -31,10 +31,7 @@
       "artboard": "screens/project/screens-home--default.dc.html",
       "source": "app/home.tsx:4",
       "treeHash": "@HOME_HASH@",
-      "notes": [
-        "Feed: size set by code (width 100, height 100)",
-        "Feed: size set by code (height 200)"
-      ]
+      "notes": []
     }
   ],
   "uncaptured": [

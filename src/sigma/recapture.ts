@@ -549,7 +549,7 @@ export async function runRecapture(options: {
       } catch (error) {
         canvas = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
       }
-      log(`${app.name}: canvas: ${'skipped' in canvas ? canvas.skipped : `${canvas.changed.length === 0 ? 'no state changed' : `changed: ${canvas.changed.join(', ')}`}; ${canvas.written.length} files written, ${canvas.removed.length} removed`}`)
+      log(`${app.name}: canvas: ${'skipped' in canvas ? canvas.skipped : `${canvas.changed.length === 0 ? 'no state changed' : `changed: ${canvas.changed.join(', ')}`}; ${canvas.written.length} files written, ${canvas.removed.length} removed${canvas.toDraw.length === 0 ? '' : `; to draw by the model pass: ${canvas.toDraw.join(', ')}`}`}`)
     }
     reports.push({ ...report, captured: true, exit: done.exit, record: file, ...(canvas === null ? {} : { canvas }) })
   }

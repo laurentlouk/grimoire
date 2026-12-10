@@ -13,7 +13,8 @@ import { readBuildConfig } from '../config.ts'
 import { readCaptureManifest, readTreeOf } from '../generator/site.ts'
 import type { HubApp } from '../hub.ts'
 import { findDeclarations } from '../sources.ts'
-import type { CollectedTree, ManifestStory, NativePlatform } from '../types.ts'
+import type { CollectedTree, ManifestStory, NativePlatform, TreeNode } from '../types.ts'
+import { excerptOf } from './brief.ts'
 import type { CdnFetch } from './cdn.ts'
 import { treeHashInputs } from './hash.ts'
 import type { CanvasInput, CanvasLimits } from './types.ts'
@@ -56,6 +57,26 @@ export async function canvasInputOf(app: HubApp, input: { platform: NativePlatfo
     const file = path.join(app.root, screen.file)
     sources.set(screen.file, `${screen.file}:${existsSync(file) ? initDefaultLine(readFileSync(file, 'utf8')) : 1}`)
   }
+  // The briefs' sources: where the app declares each owner a screen's tree names, and the code there.
+  const screenIds = new Set(catalog.screens.screens.flatMap((screen) => screen.variants.map((variant) => variant.storyId)))
+  const owners = new Set<string>()
+  const visit = (node: TreeNode): void => {
+    for (const owner of node.owners) owners.add(owner)
+    node.children.forEach(visit)
+  }
+  for (const [id, tree] of trees) if (screenIds.has(id)) visit(tree.root)
+  const found = findDeclarations(app.root, owners, { prefer: new Map(catalog.components.map((entry) => [entry.name, entry.file])), skipAtRoot: config.skipAtRoot })
+  const declaredAt = new Map<string, string | null>()
+  const excerpts = new Map<string, string>()
+  for (const [name, at] of found) {
+    declaredAt.set(name, at === null ? null : `${at.file}:${at.line}`)
+    if (at === null || excerpts.has(`${at.file}:${at.line}`)) continue
+    try {
+      excerpts.set(`${at.file}:${at.line}`, excerptOf(readFileSync(path.join(app.root, at.file), 'utf8'), at.line))
+    } catch {
+      // A file that cannot be read gives the brief its file:line alone.
+    }
+  }
   return {
     app: app.name,
     platform: input.platform,
@@ -70,6 +91,19 @@ export async function canvasInputOf(app: HubApp, input: { platform: NativePlatfo
     fonts,
     cdnImages,
     sources,
+    declared: declaredAt,
+    excerpts,
     limits: input.limits,
   }
+}
+
+/** Each captured state's screenshot in the capture folder, by state id, when the folder still holds it. */
+export function screenshotsOf(captureDir: string, stories: readonly ManifestStory[]): Map<string, string> {
+  const shots = new Map<string, string>()
+  for (const story of stories) {
+    if (story.status !== 'captured' || story.image === null || !/^[A-Za-z0-9_-]+$/.test(story.image.hash)) continue
+    const file = path.join(captureDir, 'images', `${story.image.hash}.png`)
+    if (existsSync(file)) shots.set(story.id, file)
+  }
+  return shots
 }

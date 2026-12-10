@@ -239,12 +239,11 @@ test('a reference copied from a canvas element resolves to the component that dr
   const design = path.join(hub, 'sigma', 'design', 'mobile')
   const home = 'sigma://mobile/ios/screens-home--default#'
   const artboard = readFileSync(path.join(design, 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
-  // Each element of the screen carries its reference: the elements as markup, the boxes a component draws in the script's values.
-  assert.deepEqual(refsIn(artboard), {
-    // An instance's reference is on its wrapper only, never again on the box or text it starts with.
-    attributes: [`${home}Home:RCTView`, `${home}Home:RCTView/Feed:RCTView`, `${home}Home:RCTView/RCTSwitch`, `${home}Home:RCTView/Pill:RCTView`, `${home}Home:RCTView/Pill:RCTView/Text:RCTText`],
-    values: [`${home}Home:RCTView/Feed:RCTView/RCTImageView`],
-  })
+  // The screen is to draw: its frame carries no reference yet, and its brief carries every element's, for the model to keep.
+  assert.deepEqual(refsIn(artboard), { attributes: [], values: [] })
+  const flat = (entry) => [entry, ...entry.children.flatMap(flat)]
+  const briefRefs = flat(JSON.parse(readFileSync(path.join(dir, 'draw', 'screens-home--default.brief.json'), 'utf8')).tree).map((entry) => entry.ref)
+  assert.deepEqual(briefRefs, [`${home}Home:RCTView`, `${home}Home:RCTView/Feed:RCTView`, `${home}Home:RCTView/Feed:RCTView/RCTImageView`, `${home}Home:RCTView/RCTSwitch`, `${home}Home:RCTView/Pill:RCTView`, `${home}Home:RCTView/Pill:RCTView/Text:RCTText`])
   // A component's preview in the Design System carries its story's references.
   const preview = readFileSync(path.join(design, 'system', 'project', 'components', 'Pill', 'preview.html'), 'utf8')
   assert.deepEqual([...new Set([...preview.matchAll(/ data-sigma-ref="([^"]*)"/g), ...preview.matchAll(/"r":"([^"]*)"/g)].map((match) => match[1]))].sort(), ['sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView', 'sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView/Text:RCTText'])
@@ -263,9 +262,8 @@ test('a reference copied from a canvas element resolves to the component that dr
     assert.deepEqual([text.component, text.element.text, text.canvas], [{ name: 'Text', at: 'components/atoms/text/text.tsx:8', catalogId: null }, 'home 12', canvas])
     const pill = await resolve(`${home}Home:RCTView/Pill:RCTView`)
     assert.deepEqual([pill.component, pill.element.type, pill.canvas], [{ name: 'Pill', at: 'components/atoms/pill/pill.tsx:14', catalogId: null }, 'RCTView', canvas])
-    // Every reference the artboard carries resolves to an element of the captured tree.
-    const all = refsIn(artboard)
-    for (const ref of [...all.attributes, ...all.values]) assert.equal((await resolve(ref)).element.path, ref.slice(home.length))
+    // Every reference the brief gives the model resolves to an element of the captured tree.
+    for (const ref of briefRefs) assert.equal((await resolve(ref)).element.path, ref.slice(home.length))
     // A component's story resolves to the system's preview of that component.
     const story = await resolve('sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView')
     assert.deepEqual([story.component.name, story.canvas, story.canvasNote], ['Pill', { folder: design, file: 'system/project/components/Pill/preview.html', component: 'Pill', variant: 'Time' }, null])
