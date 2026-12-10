@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.114.0 — The videos show the drawings, today then the change, and the review page shows each card's picture
+## 0.113.0 — The videos show the drawings, today then the change, and the review page shows each card's picture
 
 The data, flow and architecture drawings of a change review reached the plan page and the recap only. The videos now show them as two still beats each, and the review page shows each card's picture (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D8 and D10; issue #234, slice 4 of #230).
 
