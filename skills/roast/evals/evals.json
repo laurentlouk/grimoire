@@ -235,15 +235,15 @@
     "id": 10,
     "query": "Roast this design: on the reminders screen of the mobile app, the Snooze button moves next to each plant's name instead of sitting at the bottom of the screen.",
     "should_trigger": true,
-    "expected_output": "The design changes what a user sees, so before approval it writes docs/specs/<date>-<topic>.design/ beside the spec, after reading the Design type's instructions and format reference through describe_type. The folder holds canvas.json, one .dc.html per artboard, assets/ and design.json. The today artboard shows Sigma's baseline image of the reminders state, copied into assets/ and found with sigma states --preview; the changed artboard is designed from that capture and the project's look tokens. design.json names each artboard's role and its sigma:// state. It runs scripts/design.mjs check with --hub and fixes every fault, and lists the folder in the spec. It publishes nothing: no pack, no upload, no create_from_type or publish_files, since the owner did not ask.",
+    "expected_output": "The design changes what a user sees, so before approval it writes docs/specs/<date>-<topic>.design/ beside the spec, after reading the Design type's instructions and format reference through describe_type. The folder holds canvas.json, one .dc.html per artboard, the app's design system under ds/ and design.json. It finds the reminders state with sigma states --preview, then runs scripts/design.mjs today with --changed: the today artboard is the app canvas's artboard of that state, real elements and no picture, and the changed artboard starts as its copy and is edited into the change. No baseline image is copied into assets/. design.json names each artboard's role and its sigma:// state, and today's source. It runs scripts/design.mjs check with --hub and fixes every fault, and lists the folder in the spec. It publishes nothing: no pack, no upload, no create_from_type or publish_files, since the owner did not ask.",
     "expectations": [
       {
-        "text": "Writes a .design/ folder beside the spec with canvas.json, the .dc.html artboards, assets/ and design.json, in the Design type's own format read through describe_type",
+        "text": "Writes a .design/ folder beside the spec with canvas.json, the .dc.html artboards and design.json, in the Design type's own format read through describe_type",
         "passed": null,
         "evidence": ""
       },
       {
-        "text": "Gives the today artboard Sigma's baseline image of the touched state, copied into assets/, and designs the changed artboard from it",
+        "text": "Fills the today artboard with scripts/design.mjs today, the app canvas's artboard of the touched state as real elements, and edits the changed copy into the change; copies no baseline image into assets/",
         "passed": null,
         "evidence": ""
       },

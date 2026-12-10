@@ -7,6 +7,8 @@
 //      index, and one `<Name>.dc.html` per artboard (folders allowed), plus any support file;
 //    - `assets/`, the pictures and fonts the artboards name by a relative path (`assets/x.png`, or
 //      `../assets/x.png` from an artboard in a folder). On the canvas they are uploads, `/_blob/<id>`;
+//    - `ds/<folder>/`, a design system installed as the type installs one: its files, published as
+//      files, and a `designSystems` record in the index. `design.mjs today` installs the app's;
 //    - `design.json`, grimoire's sidecar: what each artboard stands for, and the canvas it was synced
 //      with (D2, D3).
 //  The shapes come from the Design type's own reference (describe_type: its instructions and
@@ -17,7 +19,13 @@ import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { join, posix } from 'node:path'
 
 export type Role = 'today' | 'new' | 'changed'
-export type BoardMeta = { role: Role; state: string | null; route: string | null }
+/**
+ * Where a today artboard was copied from: the app canvas's artboard (its path from the hub) and the
+ * state's tree hash in sigma.json then (docs/specs/2026-12-10-sigma-canvas-design.md, D7). `check --hub`
+ * says when the app canvas's hash moved on.
+ */
+export type TodaySource = { artboard: string; treeHash: string }
+export type BoardMeta = { role: Role; state: string | null; route: string | null; source?: TodaySource }
 /** The canvas a folder was last synced with: its slug, its version, and each canvas file's sha256 then (git's form). */
 export type CanvasRecord = { slug: string; version: string; synced: Record<string, string> }
 /**
@@ -30,6 +38,8 @@ export type CanvasIndex = { v: number; boards: Record<string, Record<string, unk
 export const INDEX_FILE = 'canvas.json'
 export const SIDECAR_FILE = 'design.json'
 export const ASSETS_DIR = 'assets'
+/** Where a design system is installed on the canvas: `ds/<folder>/`, its files published as files. */
+export const DS_DIR = 'ds'
 /** Where an upload lives on the canvas: `/_blob/<id>`. */
 export const BLOB_PREFIX = '/_blob/'
 /** Files a pack rewrites and a check scans: the rest is copied as bytes. */
@@ -137,6 +147,8 @@ export const STATE_REF = /^sigma:\/\/([^/#\s]+)\/(ios|android|web)\/([^/#\s]+)$/
 /** A blob id, as design.json keeps one. */
 export const BLOB_ID = /^[A-Za-z0-9_.-]+$/
 const SHA256 = /^[0-9a-f]{64}$/
+/** The end of the fault of a today artboard with no source: `design.mjs today` fills it, so it reads past it. */
+export const UNSOURCED = 'a today artboard is copied from the app canvas: fill it with design.mjs today'
 
 /** design.json checked against D2's shape; `boards` are the index's artboards, null when the index is broken. */
 export function readSidecar(raw: unknown, boards: ReadonlySet<string> | null): { sidecar: Sidecar | null; faults: string[] } {
@@ -177,6 +189,13 @@ export function readSidecar(raw: unknown, boards: ReadonlySet<string> | null): {
     if (state !== null && !(typeof state === 'string' && STATE_REF.test(state))) faults.push(fault(`${where}: state must be sigma://<app>/<platform>/<state> or null`))
     if (route !== null && !(typeof route === 'string' && route.startsWith('/'))) faults.push(fault(`${where}: route must be a path that starts with / or null`))
     if (meta['role'] === 'today' && state === null) faults.push(fault(`${where}: a today artboard names the state it shows`))
+    const source = meta['source']
+    if (source === undefined) {
+      if (meta['role'] === 'today') faults.push(fault(`${where}: ${UNSOURCED}`))
+    } else if (meta['role'] !== 'today') faults.push(fault(`${where}: only a today artboard has a source`))
+    else if (!isRecord(source) || typeof source['artboard'] !== 'string' || !source['artboard'].endsWith('.dc.html') || typeof source['treeHash'] !== 'string' || source['treeHash'] === '') {
+      faults.push(fault(`${where}: source must be { artboard: <the app canvas's .dc.html, from the hub>, treeHash }`))
+    }
   }
   return { sidecar: faults.length === 0 ? (raw as Sidecar) : null, faults }
 }
@@ -187,18 +206,22 @@ export const sidecarText = (sidecar: Sidecar): string => `${JSON.stringify(sidec
 // ── references ──
 //
 //  A reference is a token between quotes or in url(…), with no space in it: `src="assets/x.png"`,
-//  `url(assets/x.png)`, `fetch('assets/x.json')`. Only a token that names an asset or a blob is ever
-//  rewritten, so every other byte of a file is kept.
+//  `url(assets/x.png)`, `fetch('assets/x.json')`, and a link into an installed system,
+//  `href="ds/<folder>/tokens.css"`. Only a token that names an asset or a blob is ever rewritten, so
+//  every other byte of a file is kept.
 
 export type Ref = { raw: string; start: number; line: number }
 const TOKEN = /(["'(])\s*([^"'()\s]+?)\s*(?=["')])/g
 
-/** Each token of `text` that names `assets/` or a blob, with its offset and line. */
+/** A path that starts in an installed system's folder: `ds/…`, `./ds/…`, `../ds/…`. */
+const INTO_DS = new RegExp(`^(?:\\./)?(?:\\.\\./)*${DS_DIR}/`)
+
+/** Each token of `text` that names `assets/`, `ds/` or a blob, with its offset and line. */
 export function references(text: string): Ref[] {
   const refs: Ref[] = []
   for (const match of text.matchAll(TOKEN)) {
     const raw = match[2] ?? ''
-    if (!raw.includes(`${ASSETS_DIR}/`) && !raw.startsWith(BLOB_PREFIX)) continue
+    if (!raw.includes(`${ASSETS_DIR}/`) && !raw.startsWith(BLOB_PREFIX) && !INTO_DS.test(raw)) continue
     if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('//')) continue
     const start = (match.index ?? 0) + match[0].indexOf(raw, 1)
     refs.push({ raw, start, line: text.slice(0, start).split('\n').length })

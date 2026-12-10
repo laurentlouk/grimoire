@@ -5,7 +5,7 @@
 //
 //   node scripts/design.mjs check <folder> [--hub <hub>] [--json]
 //       the index and the artboards, design.json, every asset, the copy free of credentials; with --hub, a warning
-//       per state the app's Sigma catalog does not hold. Exit 0 ok, 1 faults.
+//       per state the app canvas (else its Sigma catalog) does not hold, and per today copy gone stale. Exit 0 ok, 1 faults.
 //   node scripts/design.mjs pack <folder> <out> [--blobs <map.json>] [--live <version>]
 //       check, then the copy to publish at <out>/project/, each asset with a blob named /_blob/<id>, and the assets
 //       with no blob yet (or changed since its upload) to upload. --blobs { "assets/<file>": "<id>" } records the
@@ -13,27 +13,34 @@
 //       --live: the canvas's version now; refused (exit 3) when it moved past design.json's and git changed too.
 //   node scripts/design.mjs record <folder> --slug <slug> --version <version>
 //       after a publish: the canvas, its version and each file's hash, in design.json.
+//   node scripts/design.mjs today <folder> --hub <hub> --app <app> --state <id> [--as <Name.dc.html>] [--changed <Name.dc.html>]
+//       today's artboard of a state, copied from the app canvas `sigma init` wrote (spec 2026-12-10 D7):
+//       the artboard as real elements, the app's system installed under ds/<folder>/ with its record, and
+//       design.json's source (the artboard and its tree hash). --changed starts the changed artboard as a
+//       second copy. No app canvas, or no such state: says so, writes nothing. Creates the folder if new.
 //   node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs]
 //       the canvas's files, as read_file gave them, back into the folder: each /_blob/<id> as its file (design.json,
 //       else --blobs { "<id>": "assets/<file>" }, else assets/<id>), the new ones listed to download. Writes only
 //       what the canvas changed, a file it removed deleted. A file git and the canvas both changed: refused (exit 3),
 //       unless --theirs after the owner saw both.
-// pack, record and unpack print JSON. Exit 2: a usage error. Plain Node, no dependencies.
+// pack, record, today and unpack print JSON. Exit 2: a usage error. Plain Node, no dependencies.
 
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkFolder } from './check.ts'
 import { DesignError, pack, record, unpack } from './pack.ts'
+import { today } from './today.ts'
 
 const USAGE = [
   'usage: node scripts/design.mjs check <folder> [--hub <hub>] [--json]',
   '       node scripts/design.mjs pack <folder> <out> [--blobs <map.json>] [--live <version>]',
   '       node scripts/design.mjs record <folder> --slug <slug> --version <version>',
+  '       node scripts/design.mjs today <folder> --hub <hub> --app <app> --state <id> [--as <Name.dc.html>] [--changed <Name.dc.html>]',
   '       node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs]',
 ].join('\n')
 
 type Parsed = { positional: string[]; values: Map<string, string>; switches: Set<string> }
-const VALUED = new Set(['--hub', '--blobs', '--live', '--slug', '--version'])
+const VALUED = new Set(['--hub', '--blobs', '--live', '--slug', '--version', '--app', '--state', '--as', '--changed'])
 const SWITCHES = new Set(['--json', '--theirs'])
 
 /** The arguments, or a usage error: a flag's value never starts with "-". */
@@ -87,6 +94,13 @@ export function main(argv: readonly string[]): number {
       const version = args.values.get('--version')
       if (slug === undefined || version === undefined) throw new DesignError('record needs --slug and --version', 2)
       print(record(first ?? '', slug, version))
+      return 0
+    }
+    if (command === 'today') {
+      allowed(1, ['--hub', '--app', '--state', '--as', '--changed'])
+      const [hub, app, state] = ['--hub', '--app', '--state'].map((flag) => args.values.get(flag))
+      if (hub === undefined || app === undefined || state === undefined) throw new DesignError('today needs --hub, --app and --state', 2)
+      print(today(first ?? '', { hub, app, state, as: args.values.get('--as') ?? null, changed: args.values.get('--changed') ?? null }))
       return 0
     }
     if (command === 'unpack') {

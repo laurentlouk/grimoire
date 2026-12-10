@@ -53,7 +53,7 @@ Both JSON files follow `skills/prototype/decisions.schema.json`. `scripts/protot
 A variant whose intent changes what a user sees gets its own design: `docs/prototypes/<id>/a.design/`, and `b.design/` for B. Each is written as the roast skill's "Design the screens" says, with these differences:
 
 - `design.json`'s `spec` is the variant's own spec: `docs/prototypes/<id>/a-design.md` or `b-design.md`.
-- Both share the same `today` artboards. B's `new` and `changed` artboards differ from A's only where B differs.
+- Both share the same `today` artboards: run `design.mjs today` in each folder. B's `new` and `changed` artboards differ from A's only where B differs.
 - Run `node <plugin root>/scripts/design.mjs check` on each folder before the build. Fix every fault.
 - Publish nothing. The skill asks the owner nothing, so a canvas is published only when the owner asks for it afterwards, or the factory's session does.
 

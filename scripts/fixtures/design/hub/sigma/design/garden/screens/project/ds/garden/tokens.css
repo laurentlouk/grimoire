@@ -1,0 +1,15 @@
+/* garden components — generated from tokens.json */
+:root, [data-theme="light"] {
+  --color-2f5d2a: #2f5d2a;
+  --color-1f2a1c: #1f2a1c;
+  --color-f6f7f2: #f6f7f2;
+  --white: #ffffff;
+}
+:root {
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --radius-22: 22px;
+  --font-system: system-ui, sans-serif;
+}
+.text-16-400 { font-family: var(--font-system); font-size: 16px; font-weight: 400; }

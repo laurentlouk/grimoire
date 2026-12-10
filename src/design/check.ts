@@ -8,28 +8,34 @@
 //    - design.json against D2's shape, its boards on the canvas, its mapped assets present;
 //    - each reference to an asset resolves inside the folder, to a file that exists, written the one
 //      way pack and unpack map (`assets/x.png`, `../assets/x.png`); no `/_blob/` address in git;
+//    - a reference into an installed design system (`ds/<folder>/…`, published as files, never uploads)
+//      names a file of it; a frame's picture, which the system's bundle draws from its own folder,
+//      may name it from there (`assets/Images/x.png` for `ds/<folder>/assets/Images/x.png`);
 //    - the copy carries no credential of the shapes the run records mask
 //      (docs/specs/2026-12-06-secrets-in-run-records-design.md, D4): the build loop's
 //      `grimoire:credential-shapes` block, read from workflows/orchestrate-loop.js.
-//  Warnings (exit 0), with --hub: a state design.json names that the app's Sigma catalog does not
-//  hold, or holds on another platform only (spec: "a design names a state that no longer exists").
+//  Warnings (exit 0), with --hub (spec: "a design names a state that no longer exists"):
+//    - a state design.json names that the app canvas's sigma.json does not hold, or holds on another
+//      platform; an app with no canvas yet is read from its Sigma catalog instead;
+//    - a today artboard whose state's tree hash in sigma.json is no longer the one it was copied at, or
+//      whose app has no canvas (docs/specs/2026-12-10-sigma-canvas-design.md, D7).
 
-import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  ASSETS_DIR, BLOB_PREFIX, INDEX_FILE, SIDECAR_FILE, STATE_REF, assetFiles, canonicalRef, canvasFiles, isRecord, isTextFile,
+  ASSETS_DIR, BLOB_PREFIX, DS_DIR, INDEX_FILE, SIDECAR_FILE, STATE_REF, assetFiles, canonicalRef, canvasFiles, isRecord, isTextFile,
   readIndex, readSidecar, references, resolveRef, showsOnCanvas, splitRef,
 } from './canvas.ts'
 import type { CanvasIndex, Sidecar } from './canvas.ts'
+import { appCanvas, sigmaBlock } from './hub.ts'
+import type { AppCanvas } from './hub.ts'
 
 export type CheckResult = { folder: string; faults: string[]; warnings: string[] }
 
 /** The built file's folder: scripts/, beside project-config.mjs, below workflows/. */
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url))
 const ENGINE_FILE = join(SCRIPTS_DIR, '..', 'workflows', 'orchestrate-loop.js')
-const PROJECT_CONFIG = join(SCRIPTS_DIR, 'project-config.mjs')
 
 type Shape = [RegExp, boolean]
 let shapes: Shape[] | null = null
@@ -97,13 +103,18 @@ export function readDesign(folder: string): { index: CanvasIndex | null; sidecar
 function copyFaults(folder: string): string[] {
   const faults: string[] = []
   const assets = new Set(assetFiles(folder))
-  for (const file of canvasFiles(folder).filter(isTextFile)) {
+  const files = canvasFiles(folder)
+  const installed = new Set(files.filter((file) => file.startsWith(`${DS_DIR}/`)))
+  const systems = [...new Set([...installed].map((file) => file.split('/')[1] ?? ''))].sort()
+  for (const file of files.filter(isTextFile)) {
     const text = readFileSync(join(folder, file), 'utf8')
     for (const ref of references(text)) {
       const where = `${file}:${ref.line}`
       if (ref.raw.startsWith(BLOB_PREFIX)) { faults.push(`${where}: ${ref.raw} in git: pull with unpack, which writes it back as a file`); continue }
       const { path } = splitRef(ref.raw)
       const target = resolveRef(file, path)
+      if (target.startsWith(`${DS_DIR}/`)) { if (!installed.has(target)) faults.push(`${where}: ${ref.raw} is missing`); continue }
+      if (target.startsWith(`${ASSETS_DIR}/`) && !assets.has(target) && systems.some((system) => installed.has(`${DS_DIR}/${system}/${target}`))) continue
       if (target.startsWith('..') || !target.startsWith(`${ASSETS_DIR}/`)) { faults.push(`${where}: ${ref.raw} is outside the design folder`); continue }
       if (!assets.has(target)) { faults.push(`${where}: ${ref.raw} is missing`); continue }
       const canonical = canonicalRef(file, target)
@@ -117,13 +128,11 @@ function copyFaults(folder: string): string[] {
 type CatalogStates = Map<string, Set<string>>
 /** The states of an app's Sigma catalog (each story id, and the platforms it was captured on), or why there are none. */
 function catalogOf(hub: string, app: string): CatalogStates | string {
-  const run = spawnSync(process.execPath, [PROJECT_CONFIG, '--root', hub], { encoding: 'utf8' })
-  if (run.status !== 0) return `the hub's grimoire.config.json does not read: ${run.stderr.trim()}`
-  const config: unknown = JSON.parse(run.stdout)
-  const block = isRecord(config) ? config['sigma'] : undefined
-  const apps = isRecord(block) && Array.isArray(block['apps']) ? block['apps'] : []
+  const block = sigmaBlock(hub)
+  if (typeof block === 'string') return block
+  const apps = Array.isArray(block['apps']) ? block['apps'] : []
   const entry = apps.find((candidate): candidate is Record<string, unknown> => isRecord(candidate) && candidate['name'] === app)
-  if (entry === undefined || !isRecord(block)) return `the hub's sigma block has no app ${app}`
+  if (entry === undefined) return `the hub's sigma block has no app ${app}`
   // where the app's captures land, as sigma's hub.ts reads it: the capture config's outDir, else <out>/<name>
   const out = resolve(hub, typeof block['out'] === 'string' ? block['out'] : 'sigma/captures')
   let captureDir = join(out, app)
@@ -148,20 +157,37 @@ function catalogOf(hub: string, app: string): CatalogStates | string {
   return states
 }
 
-/** A warning per state design.json names that the hub's catalog does not hold. */
+/**
+ * A warning per state design.json names that the app canvas does not hold (its catalog, for an app
+ * with no canvas yet), and per today copy the app canvas moved past.
+ */
 function hubWarnings(sidecar: Sidecar, hub: string): string[] {
   const warnings: string[] = []
   const catalogs = new Map<string, CatalogStates | string>()
+  const canvases = new Map<string, AppCanvas | string>()
   for (const board of Object.keys(sidecar.boards).sort()) {
-    const state = sidecar.boards[board]?.state ?? null
+    const meta = sidecar.boards[board]
+    const state = meta?.state ?? null
     const ref = state === null ? null : STATE_REF.exec(state)
     if (state === null || ref === null) continue
     const [, appRaw = '', platform = '', idRaw = ''] = ref
     const app = decodeURIComponent(appRaw)
     const id = decodeURIComponent(idRaw)
+    const where = `${SIDECAR_FILE}: boards[${JSON.stringify(board)}]: ${state}`
+    if (!canvases.has(app)) canvases.set(app, appCanvas(hub, app))
+    const canvas = canvases.get(app) ?? ''
+    // a today artboard is a copy of the app canvas's artboard: it goes stale when the state's tree changes
+    const source = meta?.role === 'today' ? meta.source : undefined
+    if (typeof canvas === 'object') {
+      const now = canvas.states.find((candidate) => candidate.id === id)
+      if (now === undefined) warnings.push(`${where} is not on the app canvas of ${app}`)
+      else if (canvas.platform !== platform) warnings.push(`${where} is not captured on ${platform}`)
+      else if (source !== undefined && now.treeHash !== source.treeHash) warnings.push(`${where}: today is stale, the state's tree changed on the app canvas since the copy: run design.mjs today again`)
+      continue
+    }
+    if (source !== undefined) warnings.push(`${where}: ${canvas}`)
     if (!catalogs.has(app)) catalogs.set(app, catalogOf(hub, app))
     const catalog = catalogs.get(app)
-    const where = `${SIDECAR_FILE}: boards[${JSON.stringify(board)}]: ${state}`
     if (typeof catalog === 'string') warnings.push(`${where}: ${catalog}`)
     else if (catalog === undefined || !catalog.has(id)) warnings.push(`${where} is not in the catalog of ${app}`)
     else if (catalog.get(id)?.size !== 0 && !catalog.get(id)?.has(platform)) warnings.push(`${where} is not captured on ${platform}`)

@@ -204,33 +204,37 @@ When the design changes what a user sees (a screen, a state, a step on screen), 
 | --- | --- |
 | `canvas.json` | The canvas's index, in the Design type's own shape. |
 | `<Name>.dc.html` | One artboard per screen, in the type's own format. |
-| `assets/` | The pictures and fonts the artboards name, as `assets/<file>`. |
+| `assets/` | The pictures and fonts the new artboards name, as `assets/<file>`. |
+| `ds/<folder>/` | The app's design system, installed by `design.mjs today` as the type installs one. |
 | `design.json` | grimoire's sidecar: each artboard's role, its state or route, the uploads, the canvas. |
 
 Before writing an artboard, read the type's own rules: `list_types` finds the Design type, and `describe_type` gives its instructions, then its `artifact-type/reference/format.md`. Write the files as they say, at the folder's root: the canvas's `project/` folder is left out in git.
 
-1. **Today.** For each screen the change touches, a `today` artboard shows Sigma's baseline image of that state.
+1. **Today.** For each screen the change touches, a `today` artboard is the app canvas's artboard of that state. It is the markup `sigma init` wrote: real elements and live text, never a picture.
    - Find the states with `sigma states --hub <hub> --preview --files <the files the design changes, comma-separated>`.
-   - Copy each state's image from main's baseline, `<sigma out>/baseline/<app>/images/<hash>.png`, into `assets/`. The hash is the state's `imageHash` in the catalog.
-   - Name it in the artboard as `assets/<file>`.
-   - With no baseline, or no Sigma, there is no `today` artboard. A note on the canvas says why.
-2. **New and changed.** Design each `new` or `changed` artboard from today's capture and the project's look tokens: Sigma's catalog, or the design system the project names. A phone screen is 390×844.
-3. **`design.json`.** Write it in this shape:
+   - Fill each one: `node <plugin root>/scripts/design.mjs today <folder> --hub <hub> --app <app> --state <id> --changed Main.dc.html`.
+   - It copies the state's artboard and installs the app's design system under `ds/<folder>/`, with its record in `canvas.json`. It records the copy's source and the state's tree hash in `design.json`. It creates the folder when it is new.
+   - `--changed` starts the changed artboard as a second copy of today. Name the first one `Main.dc.html`. For a second state, name its copy after the screen.
+   - Never edit a `today` artboard by hand. When `check --hub` says it is stale, run `today` again.
+   - When `today` says to run `sigma init`, the app has no canvas yet. Run it as the sigma skill says, or draw no `today` artboard and say why in a note on the canvas.
+   - With no Sigma in the project, there is no `today` artboard. A note on the canvas says why.
+2. **New and changed.** Edit each `changed` copy into the change. Draw each `new` artboard with the app's installed system: the same `ds/<folder>/` links as today's artboard, and its components mounted with `<x-import>`. A phone screen is 390×844.
+3. **`design.json`.** `today` writes the `today` and `changed` entries. Add `spec` and each `new` artboard by hand, in this shape:
 
    ```json
    { "schema": 1, "spec": "docs/specs/YYYY-MM-DD-topic-design.md", "canvas": null, "assets": {},
-     "boards": { "Main.dc.html": { "role": "changed", "state": "sigma://<app>/<platform>/<state>", "route": "/settings" } } }
+     "boards": { "Settings.dc.html": { "role": "new", "state": null, "route": "/settings" } } }
    ```
 
    - `role` is `today`, `new` or `changed`.
-   - A `today` artboard names the state it shows. A new screen has no state yet: it names its route.
-   - `canvas`, `assets` and `assetHashes` are filled by `pack`, `record` and `unpack`, never by hand.
-4. **Check it.** Run `node <plugin root>/scripts/design.mjs check <folder> --hub <hub>`, and fix every fault. A warning names a state the catalog does not hold: correct the name, or say why in the spec.
+   - A `today` artboard names the state it shows, and its `source`. A new screen has no state yet: it names its route.
+   - `canvas`, `assets`, `assetHashes` and `source` are filled by `today`, `pack`, `record` and `unpack`, never by hand.
+4. **Check it.** Run `node <plugin root>/scripts/design.mjs check <folder> --hub <hub>`, and fix every fault. A warning names a state the app canvas does not hold, or a `today` copy gone stale. Correct the name, run `today` again, or say why in the spec.
 5. **List it in the spec,** beside the decisions it draws.
 
 ### Publish it, only when the owner asks
 
-Publishing sends the screenshots and the copy to the owner's Claude account. Never publish unasked, and never from an unattended run.
+Publishing sends the artboards, their copy and the app's design system to the owner's Claude account. Never publish unasked, and never from an unattended run.
 
 1. Run `design.mjs pack <folder> <scratch>/pack`. From the second publish on, add `--live <the canvas's version now>`. It refuses a folder that `check` refuses.
 2. Upload each file `upload` lists with `upload_asset`: a new picture, or one whose bytes changed since its upload. Write the ids as `{ "assets/<file>": "<id>" }` to a map file. Run `pack` again with `--blobs <map>`, until `ready` is true.
