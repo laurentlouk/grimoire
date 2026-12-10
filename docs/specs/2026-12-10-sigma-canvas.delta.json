@@ -433,7 +433,12 @@
       "disposition": "change",
       "why": "S5: canvasFiles leaves changes/ out, so the outer folder's check and pack never take the changes canvas as their own (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "b9e42578362d14bf"
+      }
     },
     {
       "id": "R35",
@@ -441,7 +446,12 @@
       "disposition": "change",
       "why": "S5: checkFolder checks changes/ as a canvas of its own, its faults named changes/… (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "3235edcaaf65302d"
+      }
     },
     {
       "id": "R36",
@@ -449,15 +459,25 @@
       "disposition": "change",
       "why": "S5: the one definition of changes/, read by the design tools and by video out.",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "34b1d1fa34efdbe0"
+      }
     },
     {
       "id": "R37",
       "target": "file:src/design/pack.ts",
-      "disposition": "unaffected",
-      "why": "Its code is unchanged: it packs canvasFiles, which now leaves changes/ out, so the changes canvas is published only apart (D5).",
+      "disposition": "change",
+      "why": "The file is new with this spec (slice 4, #245); this PR changes only what it packs: canvasFiles now leaves changes/ out, so a design folder's changes canvas is never packed with its board and is published only apart (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "605005af25b68581"
+      }
     },
     {
       "id": "R38",
@@ -465,7 +485,12 @@
       "disposition": "change",
       "why": "S5: the build of src/design/ with the changes/ rules.",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "e3b56d9e95b88037"
+      }
     },
     {
       "id": "R39",
@@ -473,7 +498,12 @@
       "disposition": "change",
       "why": "S5: the changes canvas: before from main's canvas in git, after from the hub, what changed outlined, written whole (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "9f40de5de62fd87f"
+      }
     },
     {
       "id": "R40",
@@ -481,7 +511,12 @@
       "disposition": "change",
       "why": "S5: a stills side's artboard is drawn as the render starts, then deleted with the work folder (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "71307808699e619e"
+      }
     },
     {
       "id": "R41",
@@ -489,7 +524,12 @@
       "disposition": "change",
       "why": "S5: --design <folder>, where the changes canvas is written (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "166271ab6d2bbb28"
+      }
     },
     {
       "id": "R42",
@@ -497,7 +537,12 @@
       "disposition": "change",
       "why": "S5: a stills side drawn from an artboard times as a picture (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "8d49c64d28f59199"
+      }
     },
     {
       "id": "R43",
@@ -505,7 +550,12 @@
       "disposition": "change",
       "why": "S5: a stills side may name an artboard (canvas) in place of a picture (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "1d0deb7db5d58f67"
+      }
     },
     {
       "id": "R44",
@@ -513,7 +563,12 @@
       "disposition": "change",
       "why": "S5: the build of src/reel/ with the changes canvas.",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "d28193e744e80d60"
+      }
     },
     {
       "id": "R45",
@@ -521,7 +576,12 @@
       "disposition": "change",
       "why": "S5: video out gives --design with --sigma; the per-task chain is unchanged (D5).",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "bde43c825d799876"
+      }
     },
     {
       "id": "R46",
@@ -529,7 +589,12 @@
       "disposition": "change",
       "why": "S5: the fake recapture draws the branch's canvas; its picture faults went with the picture copy.",
       "slice": 5,
-      "origin": "unplanned"
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "d7b5889d6c3bdf8c"
+      }
     }
   ]
 }
