@@ -293,7 +293,7 @@ test('sigma states prints the selection as JSON; sigma recapture without --hub p
   })
   const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]\n'
   assert.deepEqual([run(['recapture']).status, run(['recapture']).stderr], [2, usage])
-  assert.deepEqual([run(['states', '--app']).status, run(['states', '--app']).stderr], [2, 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]]\n'])
+  assert.deepEqual([run(['states', '--app']).status, run(['states', '--app']).stderr], [2, 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]\n'])
 })
 
 // ── the preview (spec D12, D15) ──
