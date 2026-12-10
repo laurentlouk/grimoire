@@ -12,7 +12,6 @@
 //  Ctrl-C stops what has started, from the first server on.
 
 import { RESTORE_ON_INTERRUPT_MS, createInterrupt } from './interrupt.ts'
-import { execFile } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { readGitInfo } from '../../capture/git.ts'
@@ -21,7 +20,7 @@ import { buildManifest } from '../../capture/manifest.ts'
 import type { RunTiming } from '../../types.ts'
 import { loadQuarantine } from '../../capture/quarantine.ts'
 import { createFsStore } from '../../capture/store.ts'
-import type { CaptureStory, QuarantineEntry, RunFn } from '../../capture/types.ts'
+import type { CaptureStory, QuarantineEntry } from '../../capture/types.ts'
 import type { SigmaCaptureConfig } from '../../config.ts'
 import { type DataInput, replayedSources } from '../../data/data-config.ts'
 import { type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
@@ -30,7 +29,7 @@ import { freePort, metroOverrideHonoured, type Metro, metroEnv, startMetro, writ
 import { type RouteChannel, startRouteChannel } from './route-channel.ts'
 import { createRouteSession } from './route-session.ts'
 import { ROUTE_STATE_PREFIX, routePlanOf } from './route-states.ts'
-import { type CaptureArgs, pause, quarantineExclusion, resolveTarget } from './run.ts'
+import { type CaptureArgs, commandRunner, pause, quarantineExclusion, resolveTarget } from './run.ts'
 
 /** Who quarantines a route that is not captured, as the manifest says. */
 const ROUTE_SKIP_OWNER = 'sigma route capture'
@@ -64,10 +63,7 @@ export const runRouteCapture = async (options: {
   const routes = config.routes
   if (routes === undefined) throw new Error("the capture config has no routes block: sigma setup drafts one (the app's own routes, captured without Storybook)")
   const appRoot = path.resolve(args.app)
-  const runIn: RunFn = (cmd, cmdArgs) =>
-    new Promise((resolve, reject) => {
-      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
-    })
+  const runIn = commandRunner(appRoot)
 
   const outDir = args.out === null ? config.outDir : path.resolve(args.out)
   mkdirSync(outDir, { recursive: true })

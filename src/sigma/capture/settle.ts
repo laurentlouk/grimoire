@@ -15,7 +15,8 @@ export class SettleTimeoutError extends Error {
 }
 
 export type SettleOptions = {
-  screenshot: () => Promise<Buffer>
+  /** A screenshot; `signal` aborts once settle gives up on the call. */
+  screenshot: (signal: AbortSignal) => Promise<Buffer>
   sleep: (ms: number) => Promise<void>
   now: () => number
   intervalMs: number
@@ -37,14 +38,20 @@ const realTimer: Timer = (ms) => {
   return { done, cancel: () => clearTimeout(id) }
 }
 
-/** The screenshot, or null when `ms` passed first: the call is left to settle in the background. */
+/**
+ * The screenshot, or null when `ms` passed first: the call is then told to stop (its signal), and
+ * left to settle in the background.
+ */
 async function screenshotWithin(options: SettleOptions, ms: number): Promise<Buffer | null> {
-  const call = options.screenshot()
+  const stop = new AbortController()
+  const call = options.screenshot(stop.signal)
   // A call that fails after the time ran out has no one waiting for it.
   call.catch(() => undefined)
   const wait = (options.timer ?? realTimer)(ms)
   try {
-    return await Promise.race([call, wait.done.then(() => null)])
+    const png = await Promise.race([call, wait.done.then(() => null)])
+    if (png === null) stop.abort()
+    return png
   } finally {
     wait.cancel()
   }
@@ -55,6 +62,9 @@ const MORE_THAN_IDENTICAL = 2
 
 /** However few screenshots a device takes, settling stops at this many times the timeout. */
 const HARD_LIMIT_TIMES = 6
+
+/** The longest settling takes, and so the longest a screenshot call can be worth waiting for. */
+export const settleLimitMs = (timeoutMs: number): number => HARD_LIMIT_TIMES * timeoutMs
 
 /**
  * Screenshots until `identical` in a row are the same bytes: the screen has stopped changing
@@ -71,10 +81,9 @@ export const settle = async (options: SettleOptions): Promise<{ png: Buffer; has
   let screenshots = 0
   let streak = 0
   let lastHash = ''
-  const limit = HARD_LIMIT_TIMES * options.timeoutMs
+  const limit = settleLimitMs(options.timeoutMs)
   for (;;) {
-    const left = limit - (options.now() - start)
-    const png = left > 0 ? await screenshotWithin(options, left) : null
+    const png = await screenshotWithin(options, limit - (options.now() - start))
     if (png === null) throw new SettleTimeoutError(screenshots, options.now() - start, options.identical)
     const hash = imageHash(png)
     screenshots += 1

@@ -7258,14 +7258,20 @@ const realTimer = (ms) => {
   return { done, cancel: () => clearTimeout(id) }
 }
 
-/** The screenshot, or null when `ms` passed first: the call is left to settle in the background. */
+/**
+ * The screenshot, or null when `ms` passed first: the call is then told to stop (its signal), and
+ * left to settle in the background.
+ */
 async function screenshotWithin(options, ms) {
-  const call = options.screenshot()
+  const stop = new AbortController()
+  const call = options.screenshot(stop.signal)
   // A call that fails after the time ran out has no one waiting for it.
   call.catch(() => undefined)
   const wait = (options.timer ?? realTimer)(ms)
   try {
-    return await Promise.race([call, wait.done.then(() => null)])
+    const png = await Promise.race([call, wait.done.then(() => null)])
+    if (png === null) stop.abort()
+    return png
   } finally {
     wait.cancel()
   }
@@ -7276,6 +7282,9 @@ const MORE_THAN_IDENTICAL = 2
 
 /** However few screenshots a device takes, settling stops at this many times the timeout. */
 const HARD_LIMIT_TIMES = 6
+
+/** The longest settling takes, and so the longest a screenshot call can be worth waiting for. */
+const settleLimitMs = (timeoutMs) => HARD_LIMIT_TIMES * timeoutMs
 
 /**
  * Screenshots until `identical` in a row are the same bytes: the screen has stopped changing
@@ -7292,10 +7301,9 @@ const settle = async (options) => {
   let screenshots = 0
   let streak = 0
   let lastHash = ''
-  const limit = HARD_LIMIT_TIMES * options.timeoutMs
+  const limit = settleLimitMs(options.timeoutMs)
   for (;;) {
-    const left = limit - (options.now() - start)
-    const png = left > 0 ? await screenshotWithin(options, left) : null
+    const png = await screenshotWithin(options, limit - (options.now() - start))
     if (png === null) throw new SettleTimeoutError(screenshots, options.now() - start, options.identical)
     const hash = imageHash(png)
     screenshots += 1
@@ -7637,7 +7645,7 @@ const captureStory = async (entry, deps, previous) => {
   let collected
   for (let round = 1; ; round++) {
     try {
-      settled = await settle({ screenshot: () => deps.device.screenshot(), sleep: deps.sleep, now: deps.now, ...deps.settle })
+      settled = await settle({ screenshot: (signal) => deps.device.screenshot(signal), sleep: deps.sleep, now: deps.now, ...deps.settle })
     } catch (error) {
       if (error instanceof SettleTimeoutError) {
         const skip = await declare().then(
@@ -8166,20 +8174,28 @@ const createHttpControl = (baseUrl, fetchFn) => ({
 //  sigma · React Native · the simulator's and the emulator's screenshots
 // ════════════════════════════════════════════════════════════════════════════
 
-const createIosDevice = (simulator, run, scratch) => ({
+/** How a screenshot command runs: stopped with `signal`, and past `limitMs` (the longest settling takes). */
+const bounded = (signal, limitMs) => ({ ...(signal === undefined ? {} : { signal }), ...(limitMs === undefined ? {} : { timeoutMs: limitMs }) })
+
+const createIosDevice = (simulator, run, scratch, limitMs) => ({
   platform: 'ios',
   label: simulator.label,
-  screenshot: async () => {
+  screenshot: async (signal) => {
     const file = scratch()
-    await run('xcrun', ['simctl', 'io', simulator.udid, 'screenshot', '--type=png', file.path])
+    try {
+      await run('xcrun', ['simctl', 'io', simulator.udid, 'screenshot', '--type=png', file.path], bounded(signal, limitMs))
+    } catch (error) {
+      file.discard?.()
+      throw error
+    }
     return file.take()
   },
 })
 
-const createAndroidDevice = (emulator, run) => ({
+const createAndroidDevice = (emulator, run, limitMs) => ({
   platform: 'android',
   label: emulator.label,
-  screenshot: () => run('adb', ['-s', emulator.serial, 'exec-out', 'screencap', '-p']),
+  screenshot: (signal) => run('adb', ['-s', emulator.serial, 'exec-out', 'screencap', '-p'], bounded(signal, limitMs)),
 })
 
 // ── src/sigma/drivers/rn/discover.ts
@@ -8969,19 +8985,48 @@ const createLauncher = (deps
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** A scratch file the device tools write to, deleted once read. */
+/** The scratch folders not yet taken or discarded: removed when the process exits (a command that ended late never took its file). */
+const leftScratch = new Set()
+let removesScratchOnExit = false
+
+/** Removes every scratch folder still left. */
+const removeLeftScratch = () => {
+  for (const dir of leftScratch) rmSync(dir, { recursive: true, force: true })
+  leftScratch.clear()
+}
+
+/** A scratch file the device tools write to, deleted once read, or discarded unread. */
 const scratchFile = (name = 'screenshot.png') => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-shot-'))
+  leftScratch.add(dir)
+  if (!removesScratchOnExit) {
+    removesScratchOnExit = true
+    process.once('exit', removeLeftScratch)
+  }
   const file = path.join(dir, name)
+  const remove = () => {
+    rmSync(dir, { recursive: true, force: true })
+    leftScratch.delete(dir)
+  }
   return {
     path: file,
     take: async () => {
       const bytes = readFileSync(file)
-      rmSync(dir, { recursive: true, force: true })
+      remove()
       return bytes
     },
+    discard: remove,
   }
 }
+
+/** Runs commands in `cwd`. Given a signal or a time limit, the command is killed once either is reached: none is left running. */
+const commandRunner =
+  (cwd) =>
+  (cmd, cmdArgs, options = {}) =>
+    new Promise((resolve, reject) => {
+      const bounds = { ...(options.signal === undefined ? {} : { signal: options.signal }), ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }) }
+      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd, ...bounds }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    })
 
 const resolveTarget = async (platform, metroPort, config, runIn) => {
   if (platform === 'ios') {
@@ -8989,7 +9034,7 @@ const resolveTarget = async (platform, metroPort, config, runIn) => {
     const udid = findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
     return {
       launchTarget: { platform, udid },
-      device: createIosDevice({ udid, label }, runIn, scratchFile),
+      device: createIosDevice({ udid, label }, runIn, scratchFile, settleLimitMs(config.settle.timeoutMs)),
       recorder: createIosRecorder({ udid }, spawnProcess, scratchFile),
       commands: launchCommands({ platform, udid }, metroPort, config.app),
       prepare: () => prepareIos(udid, runIn),
@@ -8999,7 +9044,7 @@ const resolveTarget = async (platform, metroPort, config, runIn) => {
   const serial = await findEmulatorForAvd((await runIn('adb', ['devices'])).toString(), label, async (candidate) => (await runIn('adb', ['-s', candidate, 'emu', 'avd', 'name'])).toString())
   return {
     launchTarget: { platform, serial },
-    device: createAndroidDevice({ serial, label }, runIn),
+    device: createAndroidDevice({ serial, label }, runIn, settleLimitMs(config.settle.timeoutMs)),
     recorder: createAndroidRecorder({ serial }, spawnProcess, runIn, pause, scratchFile),
     commands: launchCommands({ platform, serial }, metroPort, config.app),
     prepare: () => prepareAndroid(serial, runIn),
@@ -9019,10 +9064,7 @@ const runCapture = async (options) => {
   const runStarted = Date.now()
   let prepareMs = 0
   const appRoot = path.resolve(args.app)
-  const runIn = (cmd, cmdArgs) =>
-    new Promise((resolve, reject) => {
-      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
-    })
+  const runIn = commandRunner(appRoot)
 
   const outDir = args.out === null ? config.outDir : path.resolve(args.out)
   mkdirSync(outDir, { recursive: true })
@@ -9633,10 +9675,7 @@ const runRouteCapture = async (options
   const routes = config.routes
   if (routes === undefined) throw new Error("the capture config has no routes block: sigma setup drafts one (the app's own routes, captured without Storybook)")
   const appRoot = path.resolve(args.app)
-  const runIn = (cmd, cmdArgs) =>
-    new Promise((resolve, reject) => {
-      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
-    })
+  const runIn = commandRunner(appRoot)
 
   const outDir = args.out === null ? config.outDir : path.resolve(args.out)
   mkdirSync(outDir, { recursive: true })
@@ -15718,6 +15757,7 @@ export {
   clipReport,
   colorConstantsOf,
   colorId,
+  commandRunner,
   componentNamesOf,
   compareCaptures,
   createAndroidDevice,
@@ -15829,6 +15869,7 @@ export {
   readTreeOf,
   readWebCaptureConfig,
   recaptureSelection,
+  removeLeftScratch,
   renderingUnreached,
   repeatedImageRuns,
   resolveAnswers,
@@ -15843,6 +15884,7 @@ export {
   runSetup,
   runWebCapture,
   scalesOf,
+  scratchFile,
   settle,
   SettleTimeoutError,
   SetupAnswerError,
@@ -16607,4 +16649,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e1e44e0fedbd9684d93cf6a7413143e49d28e1705ba7a45fa88ffa561b4d2b2a · body 9a210fd31c60025cfc08ae3d08d0e1e8bc0d14d14f8dc6eb22ea1380465da7f3 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 f6a623222820a6214d63f31f1c5b5be15f62eec5d2495c61c9f59fdfc3c4efd9 · body e628f224e305a45e45e6f9a27bb562ea0fbfb49b3572085df324de4f2f0d38d2 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

@@ -117,7 +117,7 @@ import { deepLinkCommand, launchCommands, reverseCommands } from './drivers/rn/l
 import { freePort, metroEnv, metroOverrideHonoured, metroOverrideSource, runModuleSource, writeMetroOverride } from './drivers/rn/metro.ts'
 import { prepareAndroid, prepareIos } from './drivers/rn/prepare-device.ts'
 import { createAndroidRecorder, createIosRecorder } from './drivers/rn/record.ts'
-import { CAPTURE_USAGE, createLauncher, parseCaptureArgs, quarantineExclusion, runCapture } from './drivers/rn/run.ts'
+import { CAPTURE_USAGE, commandRunner, createLauncher, parseCaptureArgs, quarantineExclusion, removeLeftScratch, runCapture, scratchFile } from './drivers/rn/run.ts'
 import { createInterrupt } from './drivers/rn/interrupt.ts'
 import { startRouteChannel } from './drivers/rn/route-channel.ts'
 import { createRouteSession } from './drivers/rn/route-session.ts'
@@ -193,6 +193,7 @@ export {
   clipReport,
   colorConstantsOf,
   colorId,
+  commandRunner,
   componentNamesOf,
   compareCaptures,
   createAndroidDevice,
@@ -304,6 +305,7 @@ export {
   readTreeOf,
   readWebCaptureConfig,
   recaptureSelection,
+  removeLeftScratch,
   renderingUnreached,
   repeatedImageRuns,
   resolveAnswers,
@@ -318,6 +320,7 @@ export {
   runSetup,
   runWebCapture,
   scalesOf,
+  scratchFile,
   settle,
   SettleTimeoutError,
   SetupAnswerError,

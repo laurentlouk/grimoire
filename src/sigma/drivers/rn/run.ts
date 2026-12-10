@@ -21,6 +21,7 @@ import { readGitInfo } from '../../capture/git.ts'
 import { captureAll, isRenderTimeout } from '../../capture/loop.ts'
 import { buildManifest, clipReport, repeatedImageRuns } from '../../capture/manifest.ts'
 import { loadQuarantine } from '../../capture/quarantine.ts'
+import { settleLimitMs } from '../../capture/settle.ts'
 import { createFsStore } from '../../capture/store.ts'
 import { transcodeClip } from '../../capture/transcode.ts'
 import type { ControlClient, DeviceDriver, RunFn, ScratchFile } from '../../capture/types.ts'
@@ -190,19 +191,48 @@ export const createLauncher = (deps: {
 
 export const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** A scratch file the device tools write to, deleted once read. */
+/** The scratch folders not yet taken or discarded: removed when the process exits (a command that ended late never took its file). */
+const leftScratch = new Set<string>()
+let removesScratchOnExit = false
+
+/** Removes every scratch folder still left. */
+export const removeLeftScratch = (): void => {
+  for (const dir of leftScratch) rmSync(dir, { recursive: true, force: true })
+  leftScratch.clear()
+}
+
+/** A scratch file the device tools write to, deleted once read, or discarded unread. */
 export const scratchFile = (name = 'screenshot.png'): ScratchFile => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-shot-'))
+  leftScratch.add(dir)
+  if (!removesScratchOnExit) {
+    removesScratchOnExit = true
+    process.once('exit', removeLeftScratch)
+  }
   const file = path.join(dir, name)
+  const remove = (): void => {
+    rmSync(dir, { recursive: true, force: true })
+    leftScratch.delete(dir)
+  }
   return {
     path: file,
     take: async () => {
       const bytes = readFileSync(file)
-      rmSync(dir, { recursive: true, force: true })
+      remove()
       return bytes
     },
+    discard: remove,
   }
 }
+
+/** Runs commands in `cwd`. Given a signal or a time limit, the command is killed once either is reached: none is left running. */
+export const commandRunner =
+  (cwd: string): RunFn =>
+  (cmd, cmdArgs, options = {}) =>
+    new Promise((resolve, reject) => {
+      const bounds = { ...(options.signal === undefined ? {} : { signal: options.signal }), ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }) }
+      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd, ...bounds }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    })
 
 /** A pinned device, found running: its driver, its screen recorder, the launch commands, and how to prepare it (status bar, animations). */
 export type Target = { launchTarget: LaunchTarget; device: DeviceDriver; recorder: ScreenRecorder; commands: string[][]; prepare: () => Promise<Restore> }
@@ -213,7 +243,7 @@ export const resolveTarget = async (platform: NativePlatform, metroPort: number,
     const udid = findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
     return {
       launchTarget: { platform, udid },
-      device: createIosDevice({ udid, label }, runIn, scratchFile),
+      device: createIosDevice({ udid, label }, runIn, scratchFile, settleLimitMs(config.settle.timeoutMs)),
       recorder: createIosRecorder({ udid }, spawnProcess, scratchFile),
       commands: launchCommands({ platform, udid }, metroPort, config.app),
       prepare: () => prepareIos(udid, runIn),
@@ -223,7 +253,7 @@ export const resolveTarget = async (platform: NativePlatform, metroPort: number,
   const serial = await findEmulatorForAvd((await runIn('adb', ['devices'])).toString(), label, async (candidate) => (await runIn('adb', ['-s', candidate, 'emu', 'avd', 'name'])).toString())
   return {
     launchTarget: { platform, serial },
-    device: createAndroidDevice({ serial, label }, runIn),
+    device: createAndroidDevice({ serial, label }, runIn, settleLimitMs(config.settle.timeoutMs)),
     recorder: createAndroidRecorder({ serial }, spawnProcess, runIn, pause, scratchFile),
     commands: launchCommands({ platform, serial }, metroPort, config.app),
     prepare: () => prepareAndroid(serial, runIn),
@@ -243,10 +273,7 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   const runStarted = Date.now()
   let prepareMs = 0
   const appRoot = path.resolve(args.app)
-  const runIn: RunFn = (cmd, cmdArgs) =>
-    new Promise((resolve, reject) => {
-      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
-    })
+  const runIn = commandRunner(appRoot)
 
   const outDir = args.out === null ? config.outDir : path.resolve(args.out)
   mkdirSync(outDir, { recursive: true })
