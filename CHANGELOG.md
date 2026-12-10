@@ -2,7 +2,7 @@
 
 ## 0.100.0 — review: a second counterexample to one check buys an invariant, not another patch
 
-A fail-closed check that mirrors another system's rule can be wrong on one legitimate input after another. Each fix patched the newest counterexample, and each re-review found the next, past the three-round cap. What ended it, twice, was the invariant the check must keep, tested over the whole input domain (issue #220).
+A fail-closed check that mirrors another system's rule can be wrong on one legitimate input after another. Each fix patched the newest counterexample, and each re-review found the next, past the three-round cap. What ended it was the invariant the check must keep, tested over the whole input domain (issue #220).
 
 - **`skills/review/SKILL.md`,** under "Fix rounds", gains "A second counterexample buys an invariant": once a re-review finds a second legitimate input the same check gets wrong, the next fix round asks for the invariant (for a mirrored rule: never refuse what that system accepts), a test of it over the whole input domain when finite or a property test when not, and the counterexamples kept as example tests. The round still counts against the three.
 - **`workflows/briefs/review.md`** tells a re-reviewer to write that finding this way, at the first finding's severity and class.
