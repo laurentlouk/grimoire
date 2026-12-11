@@ -1,0 +1,253 @@
+{
+  "schema": 1,
+  "title": "From an idea to a merged pull request",
+  "summary": "What a person goes through with grimoire in their project: set it up once, roast an idea into an approved design, plan it, slice it into tracker issues, then build each issue and take its pull request through an independent review and on to a merge by a person, and learn from it afterwards. The unattended loop is the other way through the build: a preview first, then a run of hours that either finishes with ready pull requests or stops with its reason and fix, and is resumed from its saved state.",
+  "groups": [
+    { "id": "setup", "label": "Set up", "color": "slate" },
+    { "id": "design", "label": "Design", "color": "violet" },
+    { "id": "build", "label": "Build", "color": "cyan" },
+    { "id": "review", "label": "Review", "color": "amber" },
+    { "id": "land", "label": "Land", "color": "emerald" },
+    { "id": "learn", "label": "Learn", "color": "orange" },
+    { "id": "loop", "label": "Unattended loop", "color": "rose" }
+  ],
+  "states": [
+    {
+      "id": "installed", "label": "grimoire installed in your project", "group": "setup", "start": true,
+      "sources": ["skills/setup/SKILL.md:3", "skills/setup/SKILL.md:6-16"],
+      "note": "A project already set up comes in at the next state: setup's re-run is the same step, shown as one diff of what it would add, change or keep."
+    },
+    {
+      "id": "harness-ready", "label": "Team agents, memory, roster and config written", "group": "setup",
+      "sources": ["skills/setup/SKILL.md:298-327"],
+      "note": "Setup ends by naming the next two commands: roast on an idea, and orchestrate once a project is sliced."
+    },
+    {
+      "id": "setup-unapproved", "label": "Setup files written without your yes", "group": "setup", "end": true,
+      "sources": ["skills/setup/SKILL.md:100-107", "skills/setup/SKILL.md:298-311"],
+      "note": "Forbidden outcome: no step reaches it."
+    },
+    {
+      "id": "design-questions", "label": "Answering design questions, one at a time, each with a recommendation", "group": "design",
+      "sources": ["skills/roast/SKILL.md:8-24", "skills/roast/SKILL.md:53-66"],
+      "note": "Only the decisions you own reach you: product and UX calls, cost or vendor trade-offs, priorities, context outside the code. The rest roast answers itself and lists in the spec for you to veto."
+    },
+    {
+      "id": "spec-written", "label": "Design approved, spec and delta written", "group": "design",
+      "sources": ["skills/roast/SKILL.md:131-147", "skills/roast/SKILL.md:149-206"],
+      "note": "The delta, when there is one, is checked and acknowledged change by change in the graph page."
+    },
+    {
+      "id": "plan-written", "label": "Plan written, slices ordered smallest first", "group": "design",
+      "sources": ["skills/to-plan/SKILL.md:22-32"]
+    },
+    {
+      "id": "issues-filed", "label": "Issues filed in the tracker, one per slice", "group": "design",
+      "sources": ["skills/to-issues/SKILL.md:63-73"]
+    },
+    {
+      "id": "building", "label": "Issue being built test-first, its plan page shown", "group": "build",
+      "sources": ["skills/implement/SKILL.md:10-17", "skills/implement/SKILL.md:19-45"],
+      "note": "The before page shows what the issue's slice plans for the data model, the architecture and the user flows, beside what is there now. Nothing waits on it."
+    },
+    {
+      "id": "product-question", "label": "Asked one product decision", "group": "build",
+      "sources": ["skills/implement/SKILL.md:63-69", "workflows/briefs/implement.md:50-51"]
+    },
+    {
+      "id": "asked-a-fact", "label": "Asked a fact the code or the docs already answer", "group": "build", "end": true,
+      "sources": ["AGENTS.md:36-42", "skills/implement/SKILL.md:65-69"],
+      "note": "Forbidden outcome: no step reaches it."
+    },
+    {
+      "id": "pr-open", "label": "Pull request open, with what drifted from the plan", "group": "build",
+      "sources": ["skills/implement/SKILL.md:165-189"]
+    },
+    {
+      "id": "review-fixes", "label": "Review failed, every finding sent back for a fix", "group": "review",
+      "sources": ["skills/review/SKILL.md:101-116", "skills/review/SKILL.md:133-141"],
+      "note": "Blockers, majors, minors and nits alike: none is parked as a follow-up."
+    },
+    {
+      "id": "review-passed", "label": "Review passed, every thread resolved", "group": "review",
+      "sources": ["skills/review/SKILL.md:169-179"]
+    },
+    {
+      "id": "waiting-merge", "label": "Pull request green and mergeable, waiting for a merge", "group": "land",
+      "sources": ["skills/land/SKILL.md:8-36", "skills/land/SKILL.md:81-89"],
+      "note": "land hands you the exact merge command, one per pull request, in order."
+    },
+    {
+      "id": "merged", "label": "Pull request merged", "group": "land",
+      "sources": ["skills/land/SKILL.md:53", "skills/review/SKILL.md:181-206"]
+    },
+    {
+      "id": "merged-alone", "label": "Merged by grimoire alone, with no person and no required checks", "group": "land", "end": true,
+      "sources": ["skills/land/SKILL.md:67", "skills/review/SKILL.md:183-203", "workflows/orchestrate-loop.js:3003-3008"],
+      "note": "Forbidden outcome: no step reaches it."
+    },
+    {
+      "id": "learned", "label": "Lessons in a crystallize pull request, for you to review and merge", "group": "learn", "end": true,
+      "sources": ["skills/crystallize/SKILL.md:6-16", "skills/crystallize/SKILL.md:169-212"]
+    },
+    {
+      "id": "preview", "label": "Loop preview shown: order, estimate, what it will change", "group": "loop",
+      "sources": ["skills/orchestrate/SKILL.md:76-98", "skills/orchestrate/SKILL.md:187-232", "skills/orchestrate/SKILL.md:275-287"],
+      "note": "When the project has an earlier run, the preview also proves what it will absorb as landed and builds only the rest."
+    },
+    {
+      "id": "loop-stopped", "label": "Run stopped, with its reason and the fix", "group": "loop",
+      "sources": ["skills/orchestrate/SKILL.md:289-299", "skills/orchestrate/SKILL.md:332-340", "skills/orchestrate/SKILL.md:388-397"],
+      "note": "Refused at start (a diverged or stale run branch, an agent that does not resolve, a machine check), or halted on the way (the machine, a writer still running, the loop itself, a cost cap). The reason is in the draft pull request's status comment."
+    },
+    {
+      "id": "loop-result", "label": "Run finished: what drifted, ready pull requests, what still needs you", "group": "loop",
+      "sources": ["skills/orchestrate/SKILL.md:348-386"],
+      "note": "Drift leads the report. Then ready and draft pull requests, any repository left without its gate for you to ship by hand, blocked tasks, advisory notes, and the follow-ups it filed."
+    }
+  ],
+  "steps": [
+    {
+      "from": "installed", "to": "harness-ready", "label": "you run `/grimoire:setup` and say yes to its one-screen proposal",
+      "sources": ["skills/setup/SKILL.md:91-107", "skills/setup/SKILL.md:132-138"],
+      "note": "Corrections redo the proposal before anything is written. On a re-run with nothing new, it says the setup is current and writes nothing."
+    },
+    {
+      "from": "harness-ready", "to": "design-questions", "label": "you run `/grimoire:roast` on an idea",
+      "sources": ["skills/setup/SKILL.md:322-324", "skills/roast/SKILL.md:6-12"]
+    },
+    {
+      "from": "design-questions", "to": "spec-written", "label": "you approve the design",
+      "when": "it stops raising new questions",
+      "sources": ["skills/roast/SKILL.md:24", "skills/roast/SKILL.md:269-273"]
+    },
+    {
+      "from": "spec-written", "to": "plan-written", "label": "you run `/grimoire:to-plan`",
+      "sources": ["skills/to-plan/SKILL.md:6-10", "skills/to-plan/SKILL.md:20"]
+    },
+    {
+      "from": "plan-written", "to": "issues-filed", "label": "you run `/grimoire:to-issues` and sign off its numbered breakdown",
+      "sources": ["skills/to-issues/SKILL.md:65-71"]
+    },
+    {
+      "from": "issues-filed", "to": "building", "label": "you run `/grimoire:implement` on one issue",
+      "sources": ["skills/implement/SKILL.md:6-8", "skills/implement/SKILL.md:19-21"]
+    },
+    {
+      "from": "building", "to": "product-question", "label": "the implementer's question reaches you", "by": "app",
+      "when": "a scout cannot answer it from the code: it is a product, priority or trade-off decision",
+      "sources": ["skills/implement/SKILL.md:67-69", "workflows/orchestrate-loop.js:6266-6273"]
+    },
+    {
+      "from": "product-question", "to": "building", "label": "you answer, and the build goes on",
+      "sources": ["skills/implement/SKILL.md:69"]
+    },
+    {
+      "from": "building", "to": "pr-open", "label": "the repository's CI checks pass and the pull request opens", "by": "app",
+      "sources": ["skills/implement/SKILL.md:47-51", "skills/implement/SKILL.md:185-189"]
+    },
+    {
+      "from": "pr-open", "to": "review-passed", "label": "you run `/grimoire:review`",
+      "when": "the independent panel passes it",
+      "sources": ["skills/review/SKILL.md:6-8", "skills/review/SKILL.md:169-177"]
+    },
+    {
+      "from": "pr-open", "to": "review-fixes", "label": "you run `/grimoire:review`",
+      "when": "the panel fails it, naming at least one finding",
+      "sources": ["skills/review/SKILL.md:101-114"]
+    },
+    {
+      "from": "review-fixes", "to": "review-passed", "label": "the implementer fixes every finding, and the fix passes its check", "by": "app",
+      "when": "within three fix rounds",
+      "sources": ["skills/review/SKILL.md:105-112", "skills/review/SKILL.md:133-141"],
+      "note": "A blocker or major ends on a re-review of the lens that failed; only minors and nits end on the guard, with no test weakened."
+    },
+    {
+      "from": "review-passed", "to": "waiting-merge", "label": "you run `/grimoire:land`: CI fixed at its cause, every thread answered, conflicts resolved",
+      "sources": ["skills/land/SKILL.md:10-36"],
+      "note": "Every reply it would post is shown to you first."
+    },
+    {
+      "from": "waiting-merge", "to": "merged", "label": "you merge it with the command land gives you",
+      "when": "or, in a repository that opted in to auto-merge, GitHub merges the queued merge once its required checks pass",
+      "sources": ["skills/land/SKILL.md:67", "skills/review/SKILL.md:181-206"]
+    },
+    {
+      "from": "merged", "to": "learned", "label": "you run `/grimoire:crystallize`",
+      "sources": ["skills/land/SKILL.md:53", "skills/crystallize/SKILL.md:16"]
+    },
+    {
+      "from": "issues-filed", "to": "preview", "label": "you run `/grimoire:orchestrate` on the project",
+      "sources": ["skills/orchestrate/SKILL.md:76-98", "skills/orchestrate/SKILL.md:100-104", "skills/orchestrate/SKILL.md:187-191"]
+    },
+    {
+      "from": "preview", "to": "loop-result", "label": "you say yes to execute, and it runs unattended for hours",
+      "when": "it starts and nothing stops it",
+      "sources": ["skills/orchestrate/SKILL.md:243-245", "skills/orchestrate/SKILL.md:301-307", "skills/orchestrate/SKILL.md:348-356"]
+    },
+    {
+      "from": "preview", "to": "loop-stopped", "label": "the run refuses to start, or halts on the way", "by": "app",
+      "when": "a branch, an agent or a machine check fails, the loop itself fails, or a cost cap is hit",
+      "sources": ["skills/orchestrate/SKILL.md:289-299", "skills/orchestrate/SKILL.md:388-397"]
+    },
+    {
+      "from": "loop-stopped", "to": "preview", "label": "you fix what it names and run `/grimoire:orchestrate` again: it resumes from its saved state",
+      "sources": ["skills/orchestrate/SKILL.md:309-340"]
+    },
+    {
+      "from": "loop-result", "to": "waiting-merge", "label": "its ready pull requests wait for a merge", "by": "app",
+      "sources": ["skills/orchestrate/SKILL.md:373-375", "workflows/orchestrate-loop.js:3003-3008"],
+      "note": "You can take each one through `/grimoire:land`. In a repository that opted in with auto-merge for all, the loop queues the merge itself."
+    }
+  ],
+  "rules": [
+    {
+      "id": "never-merges-alone",
+      "says": "grimoire never merges a pull request by itself: a person merges it, or, only where a repository opted in, GitHub merges a queued auto-merge once its required checks pass",
+      "never": ["merged-alone"]
+    },
+    {
+      "id": "merge-after-review",
+      "says": "A pull request merges only after its review passed",
+      "after": { "state": "merged", "requires": ["review-passed", "loop-result"] }
+    },
+    {
+      "id": "never-asks-a-fact",
+      "says": "An agent never asks you a fact it can find in the docs, the code, the config or the history: only decisions you own reach you",
+      "never": ["asked-a-fact"]
+    },
+    {
+      "id": "setup-writes-on-yes",
+      "says": "Setup writes only what you approved",
+      "never": ["setup-unapproved"]
+    },
+    {
+      "id": "no-code-before-approval",
+      "says": "No code is built before the design is approved",
+      "after": { "state": "building", "requires": ["spec-written"] }
+    },
+    {
+      "id": "preview-before-execute",
+      "says": "An unattended run executes only after its preview, on your clear yes",
+      "after": { "state": "loop-result", "requires": ["preview"] }
+    },
+    {
+      "id": "learn-after-the-pr",
+      "says": "Crystallize learns only once the pull request exists",
+      "after": { "state": "learned", "requires": ["pr-open", "loop-result"] }
+    }
+  ],
+  "hidden": [
+    "a plan or a slicing that needs a decision the spec did not settle goes back to the roast",
+    "after three fix rounds, the findings still open are handed to you with what each would cost; a blocker or major left fails the change",
+    "an unattended run launches its own crystallize step right after its result, before any merge",
+    "a review thread or a merge conflict that needs a decision only you hold is asked during land",
+    "a pull request too large to review is split along the plan's slices, only on your yes",
+    "an execution profile (fast, balanced, strict) decides how many review lenses and rounds an issue gets",
+    "in a gated repository the expensive gate runs once on the final tree before its pull request opens",
+    "the data model, architecture and user flows changes nobody planned are listed for you to acknowledge, and never block",
+    "a run closed by a person is reopened or started fresh only on your choice; a fresh start re-builds everything",
+    "video out, the change-review pages and the design canvas beside the spec",
+    "the factory launches orchestrate with your pick of a prototype as the yes to execute"
+  ]
+}
