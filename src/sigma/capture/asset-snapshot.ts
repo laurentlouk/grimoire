@@ -6,6 +6,7 @@
 //  writes the snapshot `sigma build` reads, so a build needs no AWS access. Nothing is written to
 //  the bucket, and no credentials are kept or passed: Sigma only runs the `aws` CLI.
 
+import { byCodePoint } from '../types.ts'
 import type { AssetObject, AssetSnapshot } from '../catalog/types.ts'
 import { readPngSize } from '../png.ts'
 
@@ -32,7 +33,7 @@ const pixelSizeOf = (header: Buffer): { width: number | null; height: number | n
 
 /** Lists the bucket's PNGs (a folder placeholder or another file type is left out), sorted by key. */
 export const listAssetSnapshot = async (options: { bucket: AssetBucket; name: string; region: string; host: string; now: () => Date }): Promise<AssetSnapshot> => {
-  const pngs = (await options.bucket.list()).filter((object) => /\.png$/i.test(object.Key)).sort((a, b) => a.Key.localeCompare(b.Key))
+  const pngs = (await options.bucket.list()).filter((object) => /\.png$/i.test(object.Key)).sort((a, b) => byCodePoint(a.Key, b.Key))
 
   const objects: AssetObject[] = new Array(pngs.length)
   let next = 0
