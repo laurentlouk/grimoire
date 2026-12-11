@@ -13,10 +13,10 @@ import { readBuildConfig } from '../config.ts'
 import { readCaptureManifest, readTreeOf } from '../generator/site.ts'
 import type { HubApp } from '../hub.ts'
 import { findDeclarations } from '../sources.ts'
-import type { CollectedTree, ManifestStory, NativePlatform, TreeNode } from '../types.ts'
+import type { CollectedTree, ManifestStory, Platform, TreeNode } from '../types.ts'
 import { excerptOf } from './brief.ts'
 import type { CdnFetch } from './cdn.ts'
-import { treeHashInputs } from './hash.ts'
+import { treeHashInputs, webFontsOf } from './hash.ts'
 import type { CanvasInput, CanvasLimits } from './types.ts'
 
 /** The 1-based line of a route file's `export default`, else 1. */
@@ -31,10 +31,10 @@ const initDefaultLine = (text: string): number => {
  * is declared. `commit` and `at` are what the files say they were written from, and when. `also`:
  * states to draw beside the manifest's, from the capture's journal (rewrite.ts).
  */
-export async function canvasInputOf(app: HubApp, input: { platform: NativePlatform; commit: string; at: string; fetch: CdnFetch; limits: CanvasLimits; also?: readonly ManifestStory[] }): Promise<CanvasInput> {
+export async function canvasInputOf(app: HubApp, input: { platform: Platform; commit: string; at: string; fetch: CdnFetch; limits: CanvasLimits; also?: readonly ManifestStory[] }): Promise<CanvasInput> {
   const config = readBuildConfig(app.buildConfig)
   const manifest = readCaptureManifest(app.captureDir)
-  const catalog = await catalogFromCode(app, config)
+  const code = await catalogFromCode(app, config, input.platform === 'web' ? (input.also ?? []) : [])
   const stories = [...manifest.stories.filter((story) => story.platform === input.platform), ...(input.also ?? [])]
   const treeOf = readTreeOf(app.captureDir)
   const trees = new Map<string, CollectedTree>()
@@ -43,6 +43,8 @@ export async function canvasInputOf(app: HubApp, input: { platform: NativePlatfo
     const tree = treeOf(story)
     if (tree !== null) trees.set(story.id, tree)
   }
+  // A web app's fonts are those its pages loaded (hash.ts `webFontsOf`).
+  const catalog = input.platform === 'web' ? { ...code, tokens: { ...code.tokens, fonts: webFontsOf(trees.values()) } } : code
   // The bundled images the trees name, the fonts the code declares, the asset CDN images: their bytes.
   const { assets, fonts, cdnImages } = await treeHashInputs(app, { assetsDir: config.tokens.assetsDir, fonts: catalog.tokens.fonts, trees: trees.values(), fetch: input.fetch })
 

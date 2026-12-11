@@ -111,3 +111,55 @@ describe('createAndroidDevice', () => {
     ])
   })
 })
+
+describe('a screenshot command the device fails', () => {
+  const failing = (fails, commands) => async (cmd, args, options) => {
+    commands.push(options?.signal?.aborted ?? false)
+    if (commands.length <= fails) throw new Error(`Command failed: ${cmd} ${args.join(' ')}`)
+    return PNG
+  }
+
+  it('is tried again: an emulator under load that fails one screencap does not stop the run', async () => {
+    const commands = []
+    const device = createAndroidDevice({ serial: 'emulator-5554', label: 'example_api36' }, failing(2, commands), 60000)
+    assert.deepEqual(await device.screenshot(), PNG)
+    assert.equal(commands.length, 3)
+  })
+
+  it('fails once it failed 3 times in a row, with the last failure', async () => {
+    const commands = []
+    const device = createAndroidDevice({ serial: 'emulator-5554', label: 'example_api36' }, failing(5, commands), 60000)
+    await assert.rejects(device.screenshot(), { message: 'Command failed: adb -s emulator-5554 exec-out screencap -p' })
+    assert.equal(commands.length, 3)
+  })
+
+  it('is not tried again once settle told it to stop', async () => {
+    const commands = []
+    const device = createAndroidDevice({ serial: 'emulator-5554', label: 'example_api36' }, failing(5, commands), 60000)
+    const stop = new AbortController()
+    stop.abort()
+    await assert.rejects(device.screenshot(stop.signal))
+    assert.equal(commands.length, 1)
+  })
+
+  it('on the simulator, each try takes a new scratch file, the failed one removed', async () => {
+    const files = []
+    let tries = 0
+    const device = createIosDevice(
+      { udid: '599CF7D8', label: 'iPhone 18 Pro' },
+      async () => {
+        tries += 1
+        if (tries === 1) throw new Error('Command failed: xcrun simctl io')
+        return Buffer.alloc(0)
+      },
+      () => {
+        const file = { path: `/scratch/shot-${files.length}.png`, discarded: false, take: async () => PNG, discard: () => (file.discarded = true) }
+        files.push(file)
+        return file
+      },
+      60000,
+    )
+    assert.deepEqual(await device.screenshot(), PNG)
+    assert.deepEqual(files.map((file) => [file.path, file.discarded]), [['/scratch/shot-0.png', true], ['/scratch/shot-1.png', false]])
+  })
+})

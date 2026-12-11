@@ -25,7 +25,7 @@ import { parseArgs } from 'node:util'
 import { readGitInfo } from '../../capture/git.ts'
 import { captureAll, StateFailedError } from '../../capture/loop.ts'
 import { buildManifest } from '../../capture/manifest.ts'
-import { createFsStore } from '../../capture/store.ts'
+import { createFsStore, writeKeptFile } from '../../capture/store.ts'
 import type { CaptureStory, Collected, QuarantineEntry, RunFn } from '../../capture/types.ts'
 import type { SigmaWebCaptureConfig, WebViewport } from '../../config.ts'
 import type { DataInput } from '../../data/data-config.ts'
@@ -36,6 +36,7 @@ import { readPngSize } from '../../png.ts'
 import { componentNamesOf } from '../../setup/discover.ts'
 import type { CollectedTree } from '../../types.ts'
 import { type RawCollection, webCollectorScript } from './collector.ts'
+import { createWebKeeper, LOADED_FONTS_SCRIPT, type LoadedFace } from './kept.ts'
 import { startDevServer } from './server.ts'
 import { type WebState, webPlanOf } from './states.ts'
 import { webTreeNode } from './tree.ts'
@@ -180,6 +181,8 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
     const started = await startDevServer({ appRoot, server: { ...config.server, env: { ...config.server.env, ...seams } }, log, signal: starting.signal })
     server = started
     const ownHost = hostOf(started.origin)
+    // The fonts and images the pages draw from the dev server, kept while it runs: once each for the run.
+    const keeper = createWebKeeper({ origin: started.origin, fetch: (url, init) => fetch(url, init), write: (folder, name, bytes) => writeKeptFile(outDir, folder, name, bytes) })
 
     browser = await playwright.chromium.launch({ headless: true })
     const device = `Chromium ${browser.version()}`
@@ -205,7 +208,7 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
         serviceWorkers: 'block',
         ...(fixture === null ? {} : { extraHTTPHeaders: { 'cache-control': 'no-cache' } }),
       })
-      const session = await webSession({ context, origin: started.origin, ownHost, config, viewport, ownComponents, states: here, fixture })
+      const session = await webSession({ context, origin: started.origin, ownHost, config, viewport, ownComponents, states: here, fixture, keeper })
       try {
         await captureAll({
           stories: [...here.map(toStory), ...held.map(toStory)],
@@ -265,6 +268,8 @@ async function webSession(input: {
   states: WebState[]
   /** The fixture server answering the replayed sources; null when nothing is replayed. */
   fixture: FixtureServer | null
+  /** Keeps the fonts and images each page draws from the dev server (kept.ts). */
+  keeper: ReturnType<typeof createWebKeeper>
 }): Promise<{ open(id: string): Promise<void>; screenshot(): Promise<Buffer>; collect(id: string): Promise<Collected>; close(): Promise<void> }> {
   const { context, origin, ownHost, config, viewport, fixture } = input
   const fixtureHost = fixture === null ? null : hostOf(fixture.origin)
@@ -344,6 +349,7 @@ async function webSession(input: {
         window: { width: shot.width / viewport.scale, height: shot.height / viewport.scale, scale: viewport.scale, fontScale: 1, viewport: { width: viewport.width, height: viewport.height } },
         root: webTreeNode(raw.root, { ownComponents: input.ownComponents, origin }),
       }
+      tree.web = await input.keeper.keep(tree, await current().evaluate<LoadedFace[]>(LOADED_FONTS_SCRIPT))
       return { tree, issues }
     },
     async close() {

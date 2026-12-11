@@ -6,12 +6,14 @@
 //  says what the components are (the TypeScript project, as for React Native: the library folder,
 //  and the components a route folder keeps beside its page), and each captured page says how they
 //  looked there:
-//    • every element carries its owners with an instance key; the elements one instance of a
-//      component draws are read together from the page's screenshot, while the capture keeps it;
+//    • every element carries its owners with an instance key: the elements one instance of a
+//      component draws are read together;
 //    • an owner is tied to a component by name, and to the one the page reaches through its imports
 //      when several components share the name, so components are keyed by file, never by name alone;
-//    • the looks are deduplicated by the instance's pixels and its tree (positions left out):
-//      each distinct look is a variant, with every state it is seen in, and how many times;
+//    • the looks are deduplicated by the instance's tree alone, positions and text left out, never
+//      by its pixels (spec 2026-12-11-sigma-web-canvas W5): init, the refresh and the board, with a
+//      picture or none, find the same variants. Each distinct look is a variant, with every state it
+//      is seen in, how many times, and the element paths of its first instance (W4);
 //    • the routes are the screens, their states the variants (each locale and viewport); a page that
 //      is not captured is there with its quarantined state, which says why.
 //  A folder the board leaves out (creative development) gives no component.
@@ -21,10 +23,9 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { SigmaBuildConfig } from '../config.ts'
-import { cropRaster, decodePng, type Raster } from '../png.ts'
+import { elementPaths } from '../refs.ts'
 import { aliasOf, discoverPages } from '../setup/discover.ts'
-import { byCodePoint, type Box, type CollectedTree, type Manifest, type ManifestStory, type TreeNode } from '../types.ts'
-import { storyArea } from '../visible-content.ts'
+import { byCodePoint, type CollectedTree, type Manifest, type ManifestStory, type TreeNode } from '../types.ts'
 import { componentEntries, type CatalogLayout } from './build-catalog.ts'
 import { findComponents, type FoundComponent } from './components.ts'
 import { readDeclaredTokens } from './declared-tokens.ts'
@@ -47,62 +48,26 @@ export type WebCatalogOptions = {
   toolchain: WebToolchain
   manifest: Manifest
   treeOf: (story: ManifestStory) => CollectedTree | null
-  /** The bytes of `images/<hash>.png`; null when the capture folder keeps no such picture (main keeps none, spec D1). */
-  imageOf: (hash: string) => Buffer | null
 }
 
 /** One instance of a component on a page: the elements it drew. */
 type Instance = { entry: ComponentEntry; nodes: TreeNode[] }
 
-/** What a look is made of, positions left out: two instances alike in it, and in pixels, are one variant. */
+/**
+ * What a look is made of, positions and words left out: two instances alike in it are one variant,
+ * in every locale (spec 2026-12-11-sigma-web-canvas W5). Whether an element holds text stays in it.
+ */
 const lookOf = (node: TreeNode): unknown => ({
   type: node.type,
   className: node.className,
   style: node.style,
-  text: node.text,
+  text: node.text !== null,
   images: node.images ?? [],
   size: node.box === null ? null : [node.box.width, node.box.height],
   children: node.children.map(lookOf),
 })
 
-const sha = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex').slice(0, 16)
-
-/** Space kept around an instance, so shadows and glows count in its pixels. */
-const MARGIN = 8
-/** An instance this large (of the story area) is a screen: its pixels are the whole story area's. */
-const FULL_SCREEN_RATIO = 0.5
-
-/** The box holding every box of `boxes`. */
-const unionOf = (boxes: readonly Box[]): Box => {
-  const left = Math.min(...boxes.map((b) => b.x))
-  const top = Math.min(...boxes.map((b) => b.y))
-  return { x: left, y: top, width: Math.max(...boxes.map((b) => b.x + b.width)) - left, height: Math.max(...boxes.map((b) => b.y + b.height)) - top }
-}
-
-/**
- * The screenshot pixels an instance covers (`area`, in points, inside `frame`, the story area): with a
- * margin, on the pixel grid, clamped to the frame and the screenshot; the whole frame when the area
- * covers half of it or more. What its look's pixels are read from.
- */
-export const pixelsAround = (area: Box, frame: Box, scale: number, image: { width: number; height: number }): Box => {
-  const frameRight = frame.x + frame.width
-  const frameBottom = frame.y + frame.height
-  const left = Math.max(frame.x, area.x)
-  const top = Math.max(frame.y, area.y)
-  const right = Math.min(frameRight, area.x + area.width)
-  const bottom = Math.min(frameBottom, area.y + area.height)
-  const whole = (right - left) * (bottom - top) >= FULL_SCREEN_RATIO * frame.width * frame.height
-  const snapDown = (v: number) => Math.floor(v * scale + 1e-6) / scale
-  const snapUp = (v: number) => Math.ceil(v * scale - 1e-6) / scale
-  const x0 = whole ? frame.x : snapDown(Math.max(frame.x, left - MARGIN))
-  const y0 = whole ? frame.y : snapDown(Math.max(frame.y, top - MARGIN))
-  const x1 = whole ? frameRight : snapUp(Math.min(frameRight, right + MARGIN))
-  const y1 = whole ? frameBottom : snapUp(Math.min(frameBottom, bottom + MARGIN))
-  // CSS pixels times a fractional scale can round one row or column past the screenshot's edge.
-  const x = Math.min(Math.max(Math.round(x0 * scale), 0), image.width)
-  const y = Math.min(Math.max(Math.round(y0 * scale), 0), image.height)
-  return { x, y, width: Math.min(Math.round((x1 - x0) * scale), image.width - x), height: Math.min(Math.round((y1 - y0) * scale), image.height - y) }
-}
+const sha = (value: string): string => createHash('sha256').update(value).digest('hex').slice(0, 16)
 
 /** The section of a route: its first route group, else its first static segment past the locale; one alone in its section is `standalone`. */
 const sectionCandidate = (route: string, groups: string[]): string => groups[0] ?? route.split('/').find((segment) => segment !== '' && !/^\[.*\]$/.test(segment)) ?? 'standalone'
@@ -149,16 +114,6 @@ export const buildWebCatalog = (options: WebCatalogOptions): Catalog => {
   }
 
   const captured = manifest.stories.filter((story) => story.platform === 'web' && story.status === 'captured' && story.image !== null).sort((a, b) => byCodePoint(a.id, b.id))
-  const rasters = new Map<string, Raster | null>()
-  const rasterOf = (hash: string): Raster | null => {
-    let raster = rasters.get(hash)
-    if (raster === undefined) {
-      const bytes = options.imageOf(hash)
-      raster = bytes === null ? null : decodePng(bytes)
-      rasters.set(hash, raster)
-    }
-    return raster
-  }
 
   type Look = { key: string; variant: Variant; seen: Map<string, number> }
   const looks = new Map<ComponentEntry, Look[]>()
@@ -183,17 +138,12 @@ export const buildWebCatalog = (options: WebCatalogOptions): Catalog => {
       node.children.forEach(visit)
     }
     visit(tree.root)
-    const frame = storyArea(tree)
+    const paths = elementPaths(tree)
     const perState = new Map<ComponentEntry, Look[]>()
     for (const { entry, nodes } of instances.values()) {
-      const inside = new Set(nodes)
       const tops = nodes.filter((node) => !nodes.some((other) => other !== node && other.children.includes(node)))
-      const boxes = nodes.flatMap((node): Box[] => (node.box !== null && node.box.width > 0 && node.box.height > 0 ? [node.box] : []))
-      if (boxes.length === 0 || inside.size === 0) continue
-      // No picture kept: the look alone tells variants apart.
-      const raster = rasterOf(story.image.hash)
-      const pixels = raster === null ? 'no picture' : sha(Buffer.from(cropRaster(raster, pixelsAround(unionOf(boxes), frame, tree.window.scale, raster)).rgba))
-      const key = `${pixels}:${sha(JSON.stringify(tops.map(lookOf)))}`
+      if (!nodes.some((node) => node.box !== null && node.box.width > 0 && node.box.height > 0)) continue
+      const key = sha(JSON.stringify(tops.map(lookOf)))
       const known = looks.get(entry) ?? []
       let look = known.find((candidate) => candidate.key === key)
       if (look === undefined) {
@@ -208,6 +158,7 @@ export const buildWebCatalog = (options: WebCatalogOptions): Catalog => {
             storyFile: page?.file ?? '',
             args: {},
             captures: { web: { status: 'captured', imageHash: story.image.hash } },
+            paths: tops.map((node) => paths.get(node) ?? ''),
           },
         }
         known.push(look)

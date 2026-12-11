@@ -64,6 +64,12 @@ export type Variant = {
    * state it is drawn in (the first is `storyId`), and how many times there. Absent from a story.
    */
   seenIn?: { storyId: string; count: number }[]
+  /**
+   * On the web: the element paths (refs.ts) of the top nodes of its first instance in `storyId`, in
+   * document order; one, unless the component renders several. The canvas draws the variant there
+   * (spec 2026-12-11-sigma-web-canvas W4). Absent from a story.
+   */
+  paths?: string[]
 }
 
 /** A file that imports a component, and the catalog components that file declares. */

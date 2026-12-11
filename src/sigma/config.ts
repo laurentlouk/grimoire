@@ -314,6 +314,11 @@ export type SigmaWebCaptureConfig = {
    * data is captured. The sources replayed are the hub's sigma block's (data/data-config.ts).
    */
   data?: { scenarios: { name: string; pages: { route: string; params: Record<string, string[]> }[] }[] }
+  /**
+   * The asset CDN the pages load images from, as a React Native capture config names it: `sigma init`
+   * copies those images into the canvas (canvas spec D11). Left out: no image of another host is copied.
+   */
+  assets?: { host: string }
 }
 
 const WEB_CAPTURE_SHAPE: Shape = {
@@ -326,6 +331,7 @@ const WEB_CAPTURE_SHAPE: Shape = {
   settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
   outDir: 'string',
   data: optional({ scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }] }] }),
+  assets: optional({ host: 'string' }),
 }
 
 const recordOf = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {})

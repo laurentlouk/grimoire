@@ -198,6 +198,7 @@ const WEB_CAPTURE_SHAPE = {
   settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
   outDir: 'string',
   data: optional({ scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }] }] }),
+  assets: optional({ host: 'string' }),
 }
 
 const recordOf = (value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : {})
@@ -2538,4 +2539,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 948a9e775fc03119b602c165ad01a023e01e7b6479f9bdee61f5aa9917634cf2 · body 387f4c6c7f27dafb4c2fefb00ab25bbcc990cb6b6ec542d1b9a0069de8e67ebd · from src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 66c51d55a6365cdc081e7ee8c6df5b1a84655bad03e5d428bb04807aec34235f · body 3cb1998312da7380a23392b5dd1bb8666b6ae64fafd88da6b10391d32085141b · from src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

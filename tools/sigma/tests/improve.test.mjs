@@ -303,3 +303,18 @@ test('what a component renders sets its place in the story aside, but a native h
   assert.notEqual(look({ width: 40, height: 20, marginTop: 12 }, 'RCTSwitch'), look({ width: 60, height: 30 }, 'RCTSwitch'))
   assert.equal(look({ width: 40, height: 20, marginTop: 12 }, 'RCTSwitch'), look({ width: 40, height: 20 }, 'RCTSwitch'))
 })
+
+test('on the web, an element with words of its own is a text, never a styled box, and the elements in it are still walked (spec 2026-12-11 W9)', { skip: NEEDS_DEPS }, () => {
+  const ids = { Note: 'src/note.tsx#Note', Badge: 'src/badge.tsx#Badge' }
+  const context = { componentNamed: (owner) => (owner in ids ? { id: ids[owner] } : null), designName: (id) => id.split('#')[1], web: true }
+  const el = (type, owners, style, text, children = []) => ({ type, testID: null, className: null, style, text, owners, box: { x: 0, y: 0, width: 40, height: 10 }, children })
+  const ink = { color: 'rgb(17, 24, 39)', fontSize: 16 }
+  // A paragraph and its link: words in a style, no box of the component's own.
+  const paragraph = el('p', ['Note'], ink, 'Read the', [el('a', ['Note'], ink, 'terms')])
+  assert.equal(sigma.styledBoxOf({ node: paragraph, at: 0 }, context), false)
+  // A badge with a fill inside it is one.
+  assert.equal(sigma.styledBoxOf({ node: { ...paragraph, children: [...paragraph.children, el('span', ['Note'], { backgroundColor: 'rgb(220, 0, 0)' }, null)] }, at: 0 }, context), true)
+  // A component started inside the paragraph is part of its look.
+  const withBadge = { ...paragraph, children: [el('a', ['Note', 'Badge'], ink, 'terms')] }
+  assert.notEqual(sigma.renderedLookOf({ node: withBadge, at: 0 }, context), sigma.renderedLookOf({ node: paragraph, at: 0 }, context))
+})

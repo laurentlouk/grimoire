@@ -44,9 +44,11 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 
 - **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state the canvas holds is carried through as it was drawn, from the tree the capture folder's journal keeps of it, whatever code that capture was taken from.
   - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`, or run init whole.
+  - On a web app, name pages: a component's variant is drawn from its page, never captured itself, and is carried with the pages.
 
 - **It needs main with a clean tree.** An app on another branch, or with uncommitted changes, is skipped with why.
-- **It captures each React Native app whole once,** under the gate's lock. A web app is skipped for now.
+- **It captures each app whole once,** under the gate's lock: a React Native app on its devices, a web app in Chromium.
+  - A web app with no Chromium is skipped, naming `sigma install-browser`. Ask the owner before that download (see "Capture a web app").
 - **It writes `<design>/<app>/`** in the hub: the `design` folder of the `sigma` block, `sigma/design` by default.
   - `system/project/`: the Design System. Tokens from the app's look, one component per catalog component, its stories as variants, grouped by level then folder. It is synced from code: its page is read-only.
   - `screens/project/`: the screens canvas. One artboard per screen state, a page per route folder, the system installed.
@@ -67,6 +69,13 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 - **Sigma draws no element itself.** Every screen and every component story is the model pass's. The bundle's components render only the children they are given.
 - **The fonts are the app's own:** the app config's font list, as literals or a list mapped to paths, and the fonts the root layout or a module it imports loads.
 - **The images are the app's own:** each bundled image, from the assets folder, else from the `require` or `import` that loads it anywhere in the app.
+- **A web app's pages are its screens.** Its spec is `docs/specs/2026-12-11-sigma-web-canvas-design.md` in the plugin.
+  - Each captured page state is an artboard: each viewport, locale and data scenario the capture config names. It is the viewport wide and the whole page tall, at most 8,000 pt.
+  - Its fonts and images are those the pages drew from the app's own server. The capture keeps them by content in the capture folder (`fonts/`, `assets/`) while the dev server runs, and the tree names them.
+  - An image from another host follows the asset CDN rule below: the host is the web capture config's `assets.host`.
+- **A web app's components are found on its pages.** Each look of a component is a variant, told apart by its tree alone: its words and its pixels are aside, so a button in two locales is one variant.
+  - Each variant is its own state, `<page state>--<component>[-n]`, drawn at its first instance: its frame is that instance's box, its brief the instance's elements, named by their references in the page, with the page's screenshot.
+  - Its tree hash is the instance's, in its own frame's points: a component that only moves on the page keeps its drawing.
 - **Each element carries its reference** in `data-sigma-ref` once the model drew it. See "Copy for Claude".
 - **The Design System flags what the code could improve,** in each component's README and in the system's:
   - **Layer:** a component whose file imports one of a higher level (an atom using a molecule). The build config's `components.levels` order is the rank, low to high: atoms first. `other`, route pages and a level the config does not name are never flagged.
@@ -105,10 +114,12 @@ The session runs it, after init and after each rewrite that leaves a frame to dr
 
 `compare-artboard` draws the frame offline in Sigma's Chromium (else the machine's Chrome), at the device's size and density:
 
+- **A web page** is compared whole: it has no status bar or home indicator, so no `--insets` hint is given.
 - **A screen** is compared with its screenshot, less the status bar and the home indicator. Their rows are the insets of a safe area view that covers the window: its children's edges, less their own margins and its own padding. Else `--insets`.
 - **A component's story** is compared in the box its story shows it in: the screenshot is cut to it.
 - **The share:** a pixel differs when a channel is more than 16 of 255 apart. The target is 1.5%.
 - **The texts:** each text of the tree must be live text in the drawing, in order, its glyphs within its captured box grown by 8 points. Each one missing or out of place is named by its reference.
+  - On the web, an element's text is its own: a paragraph and the link inside it are two texts.
   - A text no one sees is missing: transparent, hidden, or under an opacity of 0.05 or less.
   - Runs of one block with no space between them are one word (`Hel<b>lo</b>`).
 - **The regions** that differ, in points. One holding more than 2,000 square points of difference is a block left out, whatever the share. The glyphs of each text in place grow no region, and neither does an image slot the drawing leaves grey.
@@ -142,7 +153,7 @@ node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --
   - Show the owner CONTRACT.md's route-mode section before writing a project module: it is the project's code, in the hub, never in the app.
 - **A story that never renders can leave the app hung.** Once two stories in a row do not render in time, the app is relaunched and the second is asked again. A story the run skips (quarantined, or resumed) neither counts nor breaks the row: it never touches the app. After 3 relaunches in a row that did not help, the run stops relaunching for them and says so: the end-of-run retry takes them. Once 5 stories in a row get an answer from the app, it relaunches for them again. Each launch probes a story of the run. Until the app has shown a story once, a probe that times out may be a cold app whose bundle is still building, or an app the probe hung: Storybook's control server says nothing to tell them apart. So each launch waits 60 s, 12 tries 5 s apart. Then it relaunches the app and probes the next story, up to 3 times. Once the app has shown one, a probe that does not render relaunches the app at once and probes the next, up to 3 times.
 - **A story with motion records a clip after its still.** Its `parameters.designCanvas.motion` is `{ duration, trigger: 'mount' }`, at most 8 s. The clip is `<capture>/clips/<hash>.mp4`, named in the manifest, and video out plays it. A web page records none.
-- **A state settles once `settle.identical` screenshots in a row match.** On a slow device the timeout also waits for 2 screenshots more than that. It stops at 6 times `settle.timeoutMs`, however few it took, even mid-screenshot: a hung `simctl` or `adb` is killed. The `did not settle` message names the time that elapsed, not `settle.timeoutMs`: `did not settle: 5 screenshots in 30600 ms without 3 identical in a row`.
+- **A state settles once `settle.identical` screenshots in a row match.** On a slow device the timeout also waits for 2 screenshots more than that. It stops at 6 times `settle.timeoutMs`, however few it took, even mid-screenshot: a hung `simctl` or `adb` is killed. A screenshot command that fails is tried again, up to 3 times in a row, before the capture stops. The `did not settle` message names the time that elapsed, not `settle.timeoutMs`: `did not settle: 5 screenshots in 30600 ms without 3 identical in a row`.
 - **Metro's cache is cleared only when it must be.** That is when one of these changed since the last start: Sigma's generated config, the app's lockfile, its `metro.config.js` or Babel config (with the local files each requires), or the environment the bundle inlines (the capture config's `metro.env`, any `EXPO_PUBLIC_` variable). A route run's fixture server keeps its port from run to run, so its seams' URLs do not change. The run says which. `SIGMA_METRO_CLEAR=1` clears it anyway, for a cache you suspect.
 - **Never start a capture while another one uses the simulators or Metro.**
 - **The pinned simulator** is the capture config's `devices.ios`: its name, or its UDID when two simulators share a name.

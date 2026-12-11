@@ -64,8 +64,8 @@
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]
-//      → after setup, per React Native app on main with a clean tree: one whole capture under the
-//        gate's lock, then the app's Design System and screens canvas written as Claude Design files
+//      → after setup, per app on main with a clean tree (a web app needs Chromium): one whole capture
+//        under the gate's lock, then the app's Design System and screens canvas written as Claude Design files
 //        in <design>/<app>/ (system/, screens/, sigma.json; the sigma block's `design`, default
 //        sigma/design), whole or not at all, and the size report: the files and bytes written against
 //        the pictures no longer kept, which are deleted. Each frame (a screen's artboard, a
@@ -114,7 +114,7 @@ import { storyId, storyNameFromExport } from './catalog/story-id.ts'
 import { bundledImagesIn, resetCodeLoadedImages, texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
 import { buildTokenInventory, colorId, ownerResolver } from './catalog/token-inventory.ts'
 import { tokensOf } from './catalog/tokens.ts'
-import { buildWebCatalog, pixelsAround } from './catalog/web-catalog.ts'
+import { buildWebCatalog } from './catalog/web-catalog.ts'
 import { evaluateCssLength, fluidTokens, loadWebToolchain, parseThemeTokens } from './catalog/web-theme.ts'
 import { alignmentLines, alignmentReport } from './capture/align.ts'
 import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
@@ -199,7 +199,6 @@ import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, shared
 import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
-export { pixelsAround }
 export {
   alignmentLines,
   alignmentReport,

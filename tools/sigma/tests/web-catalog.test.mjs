@@ -1,5 +1,6 @@
 // grimoire · tests for a web app's catalog: components extracted from the captured pages (each
-// instance an owner key, variants deduplicated by image and tree, where and when each is seen),
+// instance an owner key, variants deduplicated by their tree alone, words and pixels aside, where
+// each is seen and the element paths of its first instance),
 // the routes as screens, and the tokens named after the app's @theme, fluid ones per viewport.
 //   Run:  node tools/sigma/tests/web-catalog.test.mjs
 import { test } from 'node:test'
@@ -71,8 +72,9 @@ const STATES = {
   'terms--40x60': {
     title: 'Pages/terms',
     name: '40×60',
-    tree: treeOf('terms--40x60', [node('main', ['Terms'], [7], { x: 0, y: 0, width: 40, height: 60 }, { children: [button(['Terms', 'Button'], [7, 8], JOIN_BOX, 'Join')] })]),
-    png: pagePng([{ ...JOIN_BOX, color: INK }]),
+    // About's first look, in other words and drawn in another colour: still that look.
+    tree: treeOf('terms--40x60', [node('main', ['Terms'], [7], { x: 0, y: 0, width: 40, height: 60 }, { children: [button(['Terms', 'Button'], [7, 8], JOIN_BOX, 'Rejoindre')] })]),
+    png: pagePng([{ ...JOIN_BOX, color: RED }]),
   },
 }
 
@@ -110,10 +112,9 @@ const build = async () =>
     toolchain: await sigma.loadWebToolchain(WEB_APP, LAYOUT.tokens.themeCss),
     manifest: MANIFEST,
     treeOf: (story) => STATES[story.id]?.tree ?? null,
-    imageOf: (hash) => Object.values(STATES).find((state) => sigma.imageHash(state.png) === hash).png,
   })
 
-test('the web catalog extracts components from the pages: one variant per look, deduplicated by image and tree, with where it is seen', { skip: NEEDS_DEPS }, async () => {
+test('the web catalog extracts components from the pages: one variant per look, told apart by its tree alone, words and pixels aside, with where it is seen and its first instance', { skip: NEEDS_DEPS }, async () => {
   const catalog = await build()
   assert.deepEqual(
     catalog.components.map((component) => [component.id, component.level, component.hasStory, component.variants.length]),
@@ -137,12 +138,14 @@ test('the web catalog extracts components from the pages: one variant per look, 
       { storyId: 'en-about--40x60', count: 1 },
       { storyId: 'terms--40x60', count: 1 },
     ],
+    paths: ['html/body/About:main/Container:div/Button:button'],
   })
-  // The second button looks different (its pixels and its tree): its own variant, with no crop either.
-  assert.deepEqual({ name: later.name, seenIn: later.seenIn, captures: later.captures }, {
+  // The second button is narrower: its own variant, with no crop either.
+  assert.deepEqual({ name: later.name, seenIn: later.seenIn, captures: later.captures, paths: later.paths }, {
     name: '/[lng]/about · en · 40×60 (2)',
     seenIn: [{ storyId: 'en-about--40x60', count: 1 }],
     captures: { web: { status: 'captured', imageHash: hashOf('en-about--40x60') } },
+    paths: ['html/body/About:main/Container:div/Button:button[1]'],
   })
   assert.deepEqual(catalog.summary, { components: 3, withStory: 3, withoutStory: 0, stories: 3, unmatchedStories: 0, byLevel: { other: { components: 3, withStory: 3 } } })
 })
@@ -198,16 +201,6 @@ test('sigma build of a web capture writes the board: the catalog and the story d
     { components: catalog.components.map((component) => component.name), crops: existsSync(path.join(dir, 'site', 'crops')), index: result.index, story: existsSync(path.join(dir, 'site', 'data', 'story', 'web', 'en-about--40x60.js')) },
     { components: ['Button', 'Container', 'Heading'], crops: false, index: path.join(dir, 'site', 'index.html'), story: true },
   )
-})
-
-test('the pixels a look is read from: the instance with a margin on the pixel grid, the whole story area past half of it, clamped to the area and the screenshot', () => {
-  const frame = { x: 0, y: 0, width: 400, height: 800 }
-  // 20 x 10 points at (100, 100), 8 points of margin each side, at 2 pixels a point.
-  assert.deepEqual(sigma.pixelsAround({ x: 100, y: 100, width: 20, height: 10 }, frame, 2, { width: 800, height: 1600 }), { x: 184, y: 184, width: 72, height: 52 })
-  // 400 x 500 of a 400 x 800 area is past half of it: the whole area.
-  assert.deepEqual(sigma.pixelsAround({ x: 0, y: 0, width: 400, height: 500 }, frame, 2, { width: 800, height: 1600 }), { x: 0, y: 0, width: 800, height: 1600 })
-  // At the area's corner the margin stops at its edge, and a screenshot narrower than the area cuts the width.
-  assert.deepEqual(sigma.pixelsAround({ x: 2, y: 2, width: 10, height: 10 }, frame, 3, { width: 50, height: 2400 }), { x: 0, y: 0, width: 50, height: 60 })
 })
 
 test('a build config without the web settings still reads (a React Native app has none)', () => {
