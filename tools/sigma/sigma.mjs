@@ -16294,7 +16294,11 @@ function initDeleteBut(dirs, keep) {
 const initListed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
 
 /** What the capture is asked for: the app whole, or only `only`, every other state of the canvas kept. */
-const captureWhat = (only) => (only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`)
+const captureWhat = (only, platform) =>
+  `${only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`}${platform === null ? '' : `, on ${platform}`}`
+
+/** The platform a React Native app is captured on alone, as `--platform` says; null for both, and for a web app. */
+const capturedOn = (app, options) => (initIsWeb(app) ? null : (options.platform ?? null))
 
 /**
  * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
@@ -16338,10 +16342,11 @@ async function initApp(app, hub, options) {
       }
     }
   }
-  log(`${app.name}: capturing ${captureWhat(only)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
+  const platformAlone = capturedOn(app, options)
+  log(`${app.name}: capturing ${captureWhat(only, platformAlone)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
   if (only === null) prepareWholeCapture(app, version.versionKey, resume)
   markCapture(app, version.versionKey, at)
-  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? [] : ['--only', onlyPattern(only)])]
+  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? [] : ['--only', onlyPattern(only)]), ...(platformAlone === null ? [] : ['--platform', platformAlone])]
   const exit = await captureResumingOnce({ capture, args, resume, log, name: app.name })
   if (exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${exit}): nothing written; its pictures are kept for sigma init --resume` }
   endCapture(app)
@@ -16412,7 +16417,7 @@ async function runInit(options) {
       work.push({ at: entries.length, app })
       entries.push(
         options.dryRun
-          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null)}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
+          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null, capturedOn(app, options))}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
           : { name: app.name, skipped: 'not written: the run stopped before it' },
       )
     }
@@ -19803,7 +19808,7 @@ async function canvasMain(args) {
   }
 }
 
-const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
 
 /** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
 async function initMain(args) {
@@ -19818,7 +19823,7 @@ async function initMain(args) {
       continue
     }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait', '--only'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--only', '--platform'].includes(flag) || value === undefined || value.startsWith('--') || (flag === '--platform' && value !== 'ios' && value !== 'android')) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
@@ -19843,7 +19848,7 @@ async function initMain(args) {
     return 2
   }
   if (switches.has('--cleanup')) {
-    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || only.length > 0) {
+    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || given.has('--platform') || only.length > 0) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
@@ -19863,6 +19868,7 @@ async function initMain(args) {
       resume: switches.has('--resume'),
       dryRun: switches.has('--dry-run'),
       only: only.length === 0 ? null : only,
+      platform: given.get('--platform') === 'ios' ? 'ios' : given.get('--platform') === 'android' ? 'android' : null,
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,
@@ -20000,4 +20006,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 396b6a418768184aee15fde1832a46ffc1bdb812105a446af4d98b9c72bc8ae8 · body 857ae79acf507e270513583e4427054ec36bcd3537d58d0499090a82941da47d · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 6620f218fe77dcf148125a655eebded865597aadf3f2296afb3602b6122f2a66 · body eaa4b14077ab9394f4a5169794caeef5a48f004b0073e7ede83b544f23dc64a7 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

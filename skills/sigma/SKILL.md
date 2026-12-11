@@ -37,7 +37,7 @@ node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> --dry-run    # the plan; nothing is captured or written
-node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--only <state>[,<state>…]] [--resume] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--lock-wait <seconds>]
 ```
 
 Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canvas-design.md` in the plugin. Then run the model pass (below): init leaves each screen and each component story to draw.
@@ -45,6 +45,7 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 - **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state the canvas holds is carried through as it was drawn, from the tree the capture folder's journal keeps of it, whatever code that capture was taken from.
   - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`, or run init whole.
   - On a web app, name pages: a component's variant is drawn from its page, never captured itself, and is carried with the pages.
+- **`--platform ios|android`** captures a React Native app on that platform alone. The canvas is drawn from one platform: without it, init captures both and draws from the first that captured a state, iOS before Android. Use it when the app's two platforms draw the same design. A web app is captured in Chromium whatever it says.
 
 - **It needs main with a clean tree.** An app on another branch, or with uncommitted changes, is skipped with why.
 - **It captures each app whole once,** under the gate's lock: a React Native app on its devices, a web app in Chromium.

@@ -38,7 +38,7 @@ import { clearFolderLock, leftoverName, processAlive, processStartOf, runName, r
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
-import type { Platform } from '../types.ts'
+import type { NativePlatform, Platform } from '../types.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { onlyPattern } from '../reach.ts'
 import type { CdnFetch } from './cdn.ts'
@@ -88,6 +88,11 @@ export type InitOptions = {
    * the app whole. Of code no capture took before, the canvas holds only these.
    */
   only?: readonly string[] | null
+  /**
+   * A React Native app's capture on this platform alone: its canvas is drawn from one. Null: both,
+   * the canvas drawn from the first that captured a state. A web app is captured in Chromium.
+   */
+  platform?: NativePlatform | null
   lockWait: number
   lockDir: string
   pid: number
@@ -240,7 +245,11 @@ function initDeleteBut(dirs: readonly string[], keep: ReadonlySet<string>): stri
 const initListed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
 
 /** What the capture is asked for: the app whole, or only `only`, every other state of the canvas kept. */
-const captureWhat = (only: readonly string[] | null): string => (only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`)
+const captureWhat = (only: readonly string[] | null, platform: NativePlatform | null): string =>
+  `${only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`}${platform === null ? '' : `, on ${platform}`}`
+
+/** The platform a React Native app is captured on alone, as `--platform` says; null for both, and for a web app. */
+const capturedOn = (app: HubApp, options: InitOptions): NativePlatform | null => (initIsWeb(app) ? null : (options.platform ?? null))
 
 /**
  * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
@@ -284,10 +293,11 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
       }
     }
   }
-  log(`${app.name}: capturing ${captureWhat(only)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
+  const platformAlone = capturedOn(app, options)
+  log(`${app.name}: capturing ${captureWhat(only, platformAlone)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
   if (only === null) prepareWholeCapture(app, version.versionKey, resume)
   markCapture(app, version.versionKey, at)
-  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? [] : ['--only', onlyPattern(only)])]
+  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? [] : ['--only', onlyPattern(only)]), ...(platformAlone === null ? [] : ['--platform', platformAlone])]
   const exit = await captureResumingOnce({ capture, args, resume, log, name: app.name })
   if (exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${exit}): nothing written; its pictures are kept for sigma init --resume` }
   endCapture(app)
@@ -358,7 +368,7 @@ export async function runInit(options: InitOptions): Promise<InitReport> {
       work.push({ at: entries.length, app })
       entries.push(
         options.dryRun
-          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null)}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
+          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null, capturedOn(app, options))}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
           : { name: app.name, skipped: 'not written: the run stopped before it' },
       )
     }

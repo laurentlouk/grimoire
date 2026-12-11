@@ -1033,7 +1033,7 @@ async function canvasMain(args: string[]): Promise<number> {
   }
 }
 
-const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
 
 /** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
 async function initMain(args: string[]): Promise<number> {
@@ -1048,7 +1048,7 @@ async function initMain(args: string[]): Promise<number> {
       continue
     }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait', '--only'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--only', '--platform'].includes(flag) || value === undefined || value.startsWith('--') || (flag === '--platform' && value !== 'ios' && value !== 'android')) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
@@ -1073,7 +1073,7 @@ async function initMain(args: string[]): Promise<number> {
     return 2
   }
   if (switches.has('--cleanup')) {
-    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || only.length > 0) {
+    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || given.has('--platform') || only.length > 0) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
@@ -1093,6 +1093,7 @@ async function initMain(args: string[]): Promise<number> {
       resume: switches.has('--resume'),
       dryRun: switches.has('--dry-run'),
       only: only.length === 0 ? null : only,
+      platform: given.get('--platform') === 'ios' ? 'ios' : given.get('--platform') === 'android' ? 'android' : null,
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,
