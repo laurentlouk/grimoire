@@ -469,8 +469,8 @@
     {
       "id": "R37",
       "target": "file:src/design/pack.ts",
-      "disposition": "change",
-      "why": "The file is new with this spec (slice 4, #245); this PR changes only what it packs: canvasFiles now leaves changes/ out, so a design folder's changes canvas is never packed with its board and is published only apart (D5).",
+      "disposition": "unaffected",
+      "why": "This PR does not edit it. What it packs changes through canvasFiles in src/design/canvas.ts (R34), which now leaves changes/ out: a design folder's changes canvas is never packed with its board, and is published only apart (D5).",
       "slice": 5,
       "origin": "unplanned",
       "ack": {
