@@ -545,6 +545,127 @@ test('a folder outside a repo has its lock in the user’s state folder: $XDG_ST
   assert.equal(reel.lockHomeOf(outside, { XDG_STATE_HOME: 'relative/is/ignored' }), reel.lockHomeOf(outside, {}))
 })
 
+/** A repo of its own in a temp folder, with one commit: its path. */
+const repoOf = (name) => {
+  const hub = temp(name)
+  const git = (...args) => assert.equal(spawnSync('git', ['-C', hub, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).status, 0)
+  git('init', '-q')
+  writeFileSync(path.join(hub, 'README'), 'a hub\n')
+  git('add', '-A')
+  git('commit', '-qm', 'a hub')
+  return hub
+}
+/** Runs `run` with the environment's `vars` set (undefined: unset), then puts them back. */
+const withEnv = (vars, run) => {
+  const was = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]))
+  const put = (values) => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+  put(vars)
+  try {
+    return run()
+  } finally {
+    put(was)
+  }
+}
+
+test('a repo whose git dir cannot hold the locks has them in the user’s state folder; with neither, the take says which folder and both homes', { skip: process.getuid?.() === 0 ? 'root writes every folder' : false }, () => {
+  const hub = repoOf('hub')
+  const dotGit = path.join(hub, '.git')
+  const target = path.join(hub, 'sigma', 'design', 'changes')
+  const state = path.join(process.env.XDG_STATE_HOME, 'grimoire', 'locks')
+  chmodSync(dotGit, 0o500)
+  try {
+    // the git dir is read-only: the lock goes to the state folder, where folderLockOf says it is
+    const lock = reel.folderLockOf(target)
+    assert.equal(path.dirname(lock), state)
+    const release = reel.takeFolderLock(target, { ...lockOptions, wait: 0 })
+    assert.match(ownerOf(lock), new RegExp(`^${process.pid} `))
+    release()
+    assert.deepEqual(lockEntries(lock).map((entry) => entry.replace(/[0-9a-f]{16}$/, '<token>')), ['.gone-<token>'])
+    reel.clearFolderLock(target, {}, { now: Date.now() + 61 * 60 * 1000 })
+    assert.deepEqual(lockEntries(lock), [])
+    // the state folder cannot be made either: refused, naming the folder and both homes tried
+    const shut = temp('shut')
+    chmodSync(shut, 0o500)
+    try {
+      withEnv({ XDG_STATE_HOME: path.join(shut, 'state') }, () =>
+        assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0 }), (error) => {
+          assert.ok(error.message.startsWith(`run lock: the folder ${path.join(realpathSync(hub), 'sigma', 'design', 'changes')} has no home for its lock: `), error.message)
+          for (const home of [path.join(realpathSync(dotGit), 'grimoire', 'locks'), path.join(shut, 'state', 'grimoire', 'locks')]) assert.ok(error.message.includes(home), `${error.message} names ${home}`)
+          return true
+        }),
+      )
+    } finally {
+      chmodSync(shut, 0o755)
+    }
+  } finally {
+    chmodSync(dotGit, 0o755)
+  }
+})
+
+test('the lock home is the folder’s own repo, whatever GIT_DIR, GIT_COMMON_DIR, GIT_WORK_TREE and GIT_INDEX_FILE say (a hook, a submodule foreach)', () => {
+  const hub = repoOf('hub')
+  const other = repoOf('other')
+  const target = path.join(hub, 'sigma', 'design', 'changes')
+  mkdirSync(path.dirname(target), { recursive: true })
+  const own = path.join(realpathSync(path.join(hub, '.git')), 'grimoire', 'locks')
+  const otherGit = path.join(other, '.git')
+  withEnv({ GIT_DIR: otherGit, GIT_COMMON_DIR: otherGit, GIT_WORK_TREE: other, GIT_INDEX_FILE: path.join(otherGit, 'index') }, () => {
+    assert.equal(path.dirname(reel.folderLockOf(target)), own)
+    assert.equal(reel.lockHomeOf(realpathSync(path.dirname(target))), own)
+    reel.takeFolderLock(target, { ...lockOptions, wait: 0 })()
+  })
+  assert.equal(readdirSync(own).length, 1)
+  assert.equal(existsSync(path.join(otherGit, 'grimoire')), false)
+})
+
+test('two spellings of one folder share one lock: a symlink to it and its real path; on a case-insensitive filesystem, two cases', () => {
+  const design = temp('design')
+  const real = path.join(design, 'changes')
+  mkdirSync(real)
+  const link = path.join(design, 'alias')
+  symlinkSync(real, link)
+  assert.equal(reel.folderLockOf(link), reel.folderLockOf(real))
+  const release = reel.takeFolderLock(real, { ...lockOptions, wait: 0 })
+  assert.equal(ownerOf(reel.folderLockOf(link)).split('\n')[1], realpathSync(real))
+  assert.throws(() => reel.takeFolderLock(link, { ...lockOptions, wait: 0 }), /^Error: another writer has it \(pid \d+\): wait for it\. /)
+  release()
+  // a case-insensitive filesystem (macOS by default) finds a probe by its upper-cased name
+  const folder = temp('case')
+  writeFileSync(path.join(folder, 'probe'), '')
+  if (!existsSync(path.join(folder, 'PROBE'))) return
+  mkdirSync(path.join(folder, 'Plain', 'app'), { recursive: true })
+  assert.equal(reel.folderLockOf(path.join(folder, 'plain', 'app')), reel.folderLockOf(path.join(folder, 'Plain', 'app')))
+  assert.equal(reel.folderLockOf(path.join(folder, 'PLAIN', 'APP')), reel.folderLockOf(path.join(folder, 'Plain', 'app')))
+  const held = reel.takeFolderLock(path.join(folder, 'Plain', 'app'), { ...lockOptions, wait: 0 })
+  assert.throws(() => reel.takeFolderLock(path.join(folder, 'plain', 'app'), { ...lockOptions, wait: 0 }), /^Error: another writer has it \(pid \d+\): /)
+  held()
+})
+
+test('folderLockOf names the lock the take will use, its folders not made yet, and makes nothing', () => {
+  const hub = repoOf('hub')
+  mkdirSync(path.join(hub, 'real'))
+  symlinkSync(path.join(hub, 'real'), path.join(hub, 'link'))
+  for (const target of [path.join(hub, 'sigma', 'design', 'changes'), path.join(hub, 'link', 'design', 'changes')]) {
+    const lock = reel.folderLockOf(target)
+    assert.equal(path.dirname(lock), path.join(realpathSync(path.join(hub, '.git')), 'grimoire', 'locks'))
+    assert.equal(existsSync(path.dirname(target)), false)
+    const before = lockEntries(lock)
+    reel.takeFolderLock(target, { ...lockOptions, wait: 0 })()
+    assert.deepEqual(lockEntries(lock).filter((entry) => !before.includes(entry)).map((entry) => entry.replace(/[0-9a-f]{16}$/, '<token>')), ['.gone-<token>'])
+  }
+  // outside a repo, with nothing of it there: the state folder's, the same once made
+  const nowhere = path.join(temp('outside'), 'a', 'b', 'changes')
+  const lock = reel.folderLockOf(nowhere)
+  assert.equal(path.dirname(lock), path.join(process.env.XDG_STATE_HOME, 'grimoire', 'locks'))
+  reel.takeFolderLock(nowhere, { ...lockOptions, wait: 0 })()
+  assert.equal(lockEntries(lock).length, 1)
+})
+
 test('two breakers of a stopped run’s lock: one pauses between its read and its rename while the other breaks it and takes a new one; the paused one’s rename fails, and one run holds the lock', () => {
   const design = temp('design')
   const target = path.join(design, 'changes')
