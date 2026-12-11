@@ -63,7 +63,7 @@
 //        it is warned about on stderr, and the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
-//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]
+//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]
 //      → after setup, per app on main with a clean tree (a web app needs Chromium): one whole capture
 //        under the gate's lock, then the app's Design System and screens canvas written as Claude Design files
 //        in <design>/<app>/ (system/, screens/, sigma.json; the sigma block's `design`, default
