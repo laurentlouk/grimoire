@@ -45,7 +45,11 @@ const causeText = (v: unknown): string | null => sigmaString(sigmaObject(v)?.tex
  * design folder is there, else the recap's own. Each picture copied under <reelDir>/designed/. A recap
  * with no design has none.
  */
-export function readDesigned(recapPath: string, { reelDir, root, hub = null }: { reelDir: string; root: string; hub?: string | null }): DesignedItem[] {
+export function readDesigned(recapPath: string | null, { reelDir, root, hub = null }: { reelDir: string; root: string; hub?: string | null }): DesignedItem[] {
+  // an earlier run's pictures never outlive it, whatever this one shows
+  const out = join(reelDir, DESIGNED_DIR)
+  rmSync(out, { recursive: true, force: true })
+  if (recapPath === null) return []
   const recap = existsSync(recapPath) ? readJsonObject(recapPath) : null
   const design = sigmaObject(recap?.design)
   if (design === null) return []
@@ -72,8 +76,6 @@ export function readDesigned(recapPath: string, { reelDir, root, hub = null }: {
   }
   if (boards === null) boards = (Array.isArray(design.boards) ? design.boards : []).map(sigmaObject).filter((b): b is Json => b !== null)
   const at = (p: string | null): string | null => (p === null ? null : fresh ? p : resolve(reportDir, p))
-  const out = join(reelDir, DESIGNED_DIR)
-  rmSync(out, { recursive: true, force: true })
   // a picture copied beside the reel: its path there, or why it is not shown
   const copy = (src: string | null, name: string): { file: string | null; why: string | null } => {
     if (src === null) return { file: null, why: null }
@@ -126,12 +128,13 @@ export type DesignShot = { file: string; title: string; role: string; image: str
 /**
  * A prototype variant's design drawn offline into <reelDir>/<dir>/ (scripts/design.mjs render, then
  * pair for each artboard's role): each new or changed artboard's picture, in the design's order. Null
- * when the variant has no design; one entry with no picture and its `why` when it could not be drawn.
+ * when the variant has no design (`folder` null: there is no variant); one entry with no picture and
+ * its `why` when it could not be drawn. An earlier run's <dir>/ is removed first, on every path.
  */
-export function drawVariantDesign(folder: string, { reelDir, dir }: { reelDir: string; dir: string }): DesignShot[] | null {
-  if (!existsSync(join(folder, 'canvas.json'))) return null
+export function drawVariantDesign(folder: string | null, { reelDir, dir }: { reelDir: string; dir: string }): DesignShot[] | null {
   const out = join(reelDir, dir)
   rmSync(out, { recursive: true, force: true })
+  if (folder === null || !existsSync(join(folder, 'canvas.json'))) return null
   const drawn = spawnSync(process.execPath, [DESIGN_CLI, 'render', folder, out], { encoding: 'utf8', timeout: 600000 })
   const paired = drawn.status === 0 || drawn.status === 1 ? spawnSync(process.execPath, [DESIGN_CLI, 'pair', folder, '--render', out], { encoding: 'utf8', timeout: 120000 }) : null
   let boards: Json[] | null = null

@@ -27,12 +27,14 @@
 //       each artboard drawn offline into <out>/<path>.png at its frame's size, with grimoire's own runtime
 //       as support.js, in the reel's offline Chrome (spec 2026-12-09 D5); <out>/render.json names each one
 //       drawn or not, and why (an unknown tag, a script error, a network font, an unmapped blob, …).
-//       Exit 0 when every artboard is drawn, 1 when one is not.
+//       Exit 0 when every artboard is drawn, 1 when one is not (and only then), 2 when it could not
+//       render at all: a usage error, not a design folder, or a crash (its message on stderr).
 //   node scripts/design.mjs pair <folder> [--hub <hub>] [--render <dir>]
 //       each artboard beside its render and, for a new or changed one, the picture the hub's Sigma
 //       capture holds of its state, or why it is missing (D9); and the states the design names, for
 //       sigma recapture --preview --states.
-// pack, record, today, unpack, render and pair print JSON. Exit 2: a usage error. Plain Node and Chrome, no dependencies.
+// pack, record, today, unpack, render and pair print JSON. Exit 2: a usage error, or a crash (an error that
+// is not one of the command's refusals), said in one line on stderr. Plain Node and Chrome, no dependencies.
 
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -131,7 +133,14 @@ export function main(argv: readonly string[]): number | Promise<number> {
       return renderDesign(first ?? '', second ?? '', { log: (line) => process.stderr.write(`${line}\n`) }).then((result) => {
         print(result)
         return result.artboards.every((board) => board.png !== null) ? 0 : 1
-      }, (error: unknown) => fail(command, error))
+      }, (error: unknown) => {
+        // exit 1 says an artboard is not drawn, and nothing else: a render that could not run at all is 2
+        if (error instanceof DesignError && error.code === 1) {
+          process.stderr.write(`design render: ${error.message}\n`)
+          return 2
+        }
+        return fail(command, error)
+      })
     }
     if (command === 'pair') {
       allowed(1, ['--hub', '--render'])
@@ -144,9 +153,15 @@ export function main(argv: readonly string[]): number | Promise<number> {
   }
 }
 
-/** A DesignError said on stderr (a refusal's details on stdout), as its exit code; any other error is thrown. */
+/** A crash's message on one line, with no stack: what a caller that reads the last line of stderr shows. */
+const crashLine = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split('\n').map((line) => line.trim()).filter((line) => line !== '').join(' ') || 'it failed'
+
+/** A DesignError said on stderr (a refusal's details on stdout), as its exit code; any other error is a crash, said in one line, exit 2. */
 function fail(command: string, error: unknown): number {
-  if (!(error instanceof DesignError)) throw error
+  if (!(error instanceof DesignError)) {
+    process.stderr.write(`design${command === '' ? '' : ` ${command}`}: ${crashLine(error)}\n`)
+    return 2
+  }
   if (error.code === 3) {
     print({ refused: error.message, ...(error.details as Record<string, unknown>) })
     const next = command === 'pack' ? 'Pull first: read_file each canvas file, then unpack.' : 'Show the owner both sides, then run unpack again with --theirs to keep the canvas\'s.'
@@ -157,7 +172,13 @@ function fail(command: string, error: unknown): number {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   stopOnSignals((line) => process.stderr.write(`${line}\n`))
-  void Promise.resolve(main(process.argv.slice(2))).then((code) => {
-    process.exitCode = code
-  })
+  void Promise.resolve()
+    .then(() => main(process.argv.slice(2)))
+    .then((code) => {
+      process.exitCode = code
+    }, (error: unknown) => {
+      // never an unhandled rejection: whatever got past a command's own handling is a crash, exit 2
+      process.stderr.write(`design: ${crashLine(error)}\n`)
+      process.exitCode = 2
+    })
 }

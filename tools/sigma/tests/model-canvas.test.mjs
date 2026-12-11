@@ -269,6 +269,11 @@ test('sigma compare-artboard refuses an artboard that reaches the network, reads
   const [importStatus, , importErr] = compare()
   assert.equal(importStatus, 1)
   assert.match(importErr, /an x-import cannot be drawn offline: write its elements in the artboard/)
+  // A custom tag the format does not name, and no script defines: the runtime refuses the frame, and the compare says which tag.
+  redrawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px"><promo-banner>Sale</promo-banner></div>`)
+  const [tagStatus, tagOut, tagErr] = compare()
+  assert.deepEqual([tagStatus, tagOut], [1, ''])
+  assert.match(tagErr, /the artboard cannot be drawn: <promo-banner> is not a tag of the format: the artboard cannot be drawn offline/)
 })
 
 /** The sign-in fixture captured and initialised: its artboard holding the drawing the model pass made. */

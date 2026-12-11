@@ -20,7 +20,7 @@
 //   Run:  node tools/reel/tests/facts-out.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, makePng, reel, runCli, temp } from './support.mjs'
 
@@ -699,8 +699,25 @@ test('a design the recap could not draw is one row that says why', async () => {
   const recap = JSON.parse(readFileSync(path.join(changes, 'recap.json'), 'utf8'))
   recap.design = { folder: 'docs/specs/2026-12-11-tags.design', canvas: null, why: 'design.mjs render failed: no canvas.json', boards: [] }
   writeFileSync(path.join(changes, 'recap.json'), JSON.stringify(recap))
+  // an earlier run's pictures, beside the reel: never shown again
+  const designedDir = path.join(root, '.grimoire', 'reels', `${DRAWN}-out`, 'designed')
+  mkdirSync(designedDir, { recursive: true })
+  writeFileSync(path.join(designedDir, '0-designed.png'), 'an earlier render')
   const { facts } = await factsOut(run, { root })
   assert.deepEqual(itemsOf(facts, 'screens'), [['designed-unread', null, 'The designed screens', 'design.mjs render failed: no canvas.json'], ['not-read', null, 'No before and after', NO_SIGMA]])
+  assert.equal(existsSync(designedDir), false, 'the stale designed/ is gone')
+  // a recap with no design, and a run with no recap: the stale folder goes too
+  delete recap.design
+  writeFileSync(path.join(changes, 'recap.json'), JSON.stringify(recap))
+  mkdirSync(designedDir, { recursive: true })
+  writeFileSync(path.join(designedDir, '0-designed.png'), 'an earlier render')
+  await factsOut(run, { root })
+  assert.equal(existsSync(designedDir), false, 'no design: the stale designed/ is gone')
+  rmSync(path.join(changes, 'recap.json'))
+  mkdirSync(designedDir, { recursive: true })
+  writeFileSync(path.join(designedDir, '0-designed.png'), 'an earlier render')
+  await factsOut(run, { root })
+  assert.equal(existsSync(designedDir), false, 'no recap: the stale designed/ is gone')
 })
 
 test('a drawing it cannot show is a row that says why; a today form it cannot show leaves the change alone', async () => {

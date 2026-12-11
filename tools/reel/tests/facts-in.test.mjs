@@ -319,6 +319,30 @@ test("facts in: each designed artboard of a variant is a row; one that could not
   assert.deepEqual(scenesOf(readJson(path.join(out, 'skeleton.json')), 'a').filter((s) => s.kind === 'stills'), [], 'no picture, no stills scene')
 })
 
+test('facts in: an earlier run’s designed-a/ and designed-b/ never outlive it, whether the variant has a design, has none, or is not there', async () => {
+  const stale = (out) => {
+    for (const d of ['designed-a', 'designed-b']) {
+      mkdirSync(path.join(out, d), { recursive: true })
+      writeFileSync(path.join(out, d, 'Old.png'), 'an earlier render')
+    }
+  }
+  // A has a design, B has none
+  const { root, dir, env } = workspace()
+  variantDesign(dir, 'a')
+  stale(outOf(root, '2026-12-06-export'))
+  const r = await runCli(['facts', 'in', '--prototype', dir], env)
+  assert.equal(r.code, 0, r.stderr)
+  const out = outOf(root, '2026-12-06-export')
+  assert.deepEqual(readdirSync(path.join(out, 'designed-a')), ['render.json'], 'A drawn again: only what this render wrote')
+  assert.equal(existsSync(path.join(out, 'designed-b')), false, 'B has no design: its old pictures are gone')
+  // no B at all
+  const solo = workspace(SOLO, { journals: false })
+  stale(outOf(solo.root, '2026-12-06-solo'))
+  const s = await runCli(['facts', 'in', '--prototype', solo.dir], solo.env)
+  assert.equal(s.code, 0, s.stderr)
+  assert.deepEqual(['designed-a', 'designed-b'].map((d) => existsSync(path.join(outOf(solo.root, '2026-12-06-solo'), d))), [false, false])
+})
+
 test('facts in: a bad call exits 2 and says why', async () => {
   const { dir, env } = workspace(SOLO, { journals: false })
   const noFlag = await runCli(['facts', 'in'], env)

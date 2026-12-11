@@ -21,7 +21,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readAnswer, driftOf, listReports, markdown, counts, drawsNothing } from './change-review.mjs'
+import { readAnswer, driftOf, listReports, markdown, counts, drawsNothing, designOf, screensOf, MAX_INLINE_BYTES } from './change-review.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 let PASS = 0, FAIL = 0
@@ -340,6 +340,11 @@ console.log('\n4b · the designed screens: before, beside today; the recap, besi
       const ix = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'index', '--root', P], { encoding: 'utf8', env })
       ok(ix.status === 0, `the project indexes (${ix.stderr.trim().slice(-160)})`)
 
+      // a --design that names no design folder is refused before the report's folder is made
+      const bad = run('before', '--delta', DELTA, '--design', 'docs/specs/nope.design', '--id', 'look-bad')
+      eq([bad.status, bad.stderr.trim()], [1, 'change-review: --design docs/specs/nope.design: no canvas.json there: not a design folder'], 'a bad --design: refused, and says why')
+      ok(!existsSync(path.join(P, '.grimoire/changes/look-bad')), 'a bad --design leaves no empty report folder behind')
+
       const b = run('before', '--delta', DELTA, '--id', 'look-1')
       ok(b.status === 0, `before runs (${(b.stdout + b.stderr).trim().slice(0, 300)})`)
       const dir = path.join(P, '.grimoire/changes/look-1')
@@ -404,6 +409,49 @@ console.log('\n4b · the designed screens: before, beside today; the recap, besi
       ok(place && pg.all((n) => n.attrs && n.attrs['data-place']).map((n) => n.attrs['data-place'])[0] === 'screens', 'the recap draws the screens first, then the flow')
     } finally { rmSync(P, { recursive: true, force: true }); rmSync(H, { recursive: true, force: true }) }
   }
+}
+
+console.log('\n4c · the designed screens: a render that could not run says why; the page inlines at most so many bytes of pictures')
+{
+  const T = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-designof-')))
+  try {
+    // design.mjs render exits 1 only when an artboard is not drawn: a design it cannot read at all is
+    // exit 2, and its one line on stderr is the reason, never a pair run on a render that never happened
+    const broken = path.join(T, 'broken.design')
+    mkdirSync(broken, { recursive: true })
+    writeFileSync(path.join(broken, 'canvas.json'), '{ not json')
+    const report = path.join(T, 'report1')
+    mkdirSync(report, { recursive: true })
+    eq(designOf('before', broken, { root: T, dir: report }), { folder: 'broken.design', canvas: null, why: 'design.mjs render failed: design render: canvas.json: not JSON', boards: [] }, 'a design the render cannot read: the render\'s own reason')
+    // a crash (a file the staging copy cannot take) is exit 2 too, its message surfaced
+    const made = spawnSync('mkfifo', [path.join(T, 'x')], { encoding: 'utf8' })
+    if (made.error) console.log('   - skipped: the crash case needs mkfifo')
+    else {
+      rmSync(path.join(T, 'x'), { force: true })
+      const crash = path.join(T, 'crash.design')
+      cpSync(path.join(HERE, 'fixtures/design/render-faults'), crash, { recursive: true })
+      spawnSync('mkfifo', [path.join(crash, 'pipe')])
+      const got = designOf('before', crash, { root: T, dir: path.join(T, 'report2') })
+      ok(/^design\.mjs render failed: design render: \S/.test(got.why) && !/\n/.test(got.why) && got.boards.length === 0, `a render that crashes: its stderr in the reason, on one line (${got.why})`)
+    }
+
+    // the page's pictures inline up to a cap: past it, a side is a card that says so, with its path
+    const dir = path.join(T, 'report3')
+    mkdirSync(path.join(dir, 'design', 'built'), { recursive: true })
+    for (const f of ['design/A.png', 'design/B.png', 'design/built/a.png', 'design/built/b.png']) writeFileSync(path.join(dir, f), Buffer.alloc(10, 1))
+    const side = (png) => ({ png, size: { width: 120, height: 80 }, cause: null })
+    const design = { folder: 'docs/specs/x.design', canvas: 'c1', why: null, boards: [
+      { file: 'A.dc.html', title: 'A', role: 'changed', state: 's-a', route: null, designed: side('design/A.png'), today: null, built: { app: 'g', platform: 'ios', state: 's-a', image: 'design/built/a.png', size: null, missing: null } },
+      { file: 'B.dc.html', title: 'B', role: 'changed', state: 's-b', route: null, designed: side('design/B.png'), today: null, built: { app: 'g', platform: 'ios', state: 's-b', image: 'design/built/b.png', size: null, missing: null } },
+    ] }
+    const shown = screensOf('recap', design, dir, { maxInline: 25 }).map((s) => [s.file, [s.designed.src ? 'inline' : s.designed.why, s.beside.src ? 'inline' : s.beside.why]])
+    eq(shown, [
+      ['A.dc.html', ['inline', 'inline']],
+      ['B.dc.html', ['too large to inline: design/B.png (the page inlines at most 25 bytes of pictures)', 'too large to inline: design/built/b.png (the page inlines at most 25 bytes of pictures)']],
+    ], 'past the cap, each picture is a card: too large to inline, and its path')
+    eq(screensOf('recap', design, dir).map((s) => [!!s.designed.src, !!s.beside.src]), [[true, true], [true, true]], 'under the 8 MB default, every picture inline')
+    eq(MAX_INLINE_BYTES, 8 * 1048576, 'the default cap: 8 MB of pictures a page')
+  } finally { rmSync(T, { recursive: true, force: true }) }
 }
 
 console.log('\n5 · a repository\'s branch read from the checkout it lives in (--checkout <repo>=<dir>)')

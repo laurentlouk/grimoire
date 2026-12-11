@@ -6,10 +6,10 @@
 // It drives Chrome: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL). Without
 // a Chrome (or REEL_CHROME), the tests that draw are skipped.
 //   Run:  node scripts/design-render.test.mjs
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,7 +18,8 @@ import { inflateSync } from 'node:zlib'
 const CLI = fileURLToPath(new URL('./design.mjs', import.meta.url))
 const OK = fileURLToPath(new URL('./fixtures/design/render-ok', import.meta.url))
 const FAULTS = fileURLToPath(new URL('./fixtures/design/render-faults', import.meta.url))
-const TMP = mkdtempSync(join(tmpdir(), 'grimoire-design-render-test-'))
+const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-design-render-test-')))
+after(() => rmSync(TMP, { recursive: true, force: true }))
 let n = 0
 const out = () => join(TMP, `out${n++}`)
 const cli = (args, env = process.env) => {
@@ -117,6 +118,12 @@ test('one artboard per syntax feature: each PNG has its frame’s size, and a kn
     'className maps to class, styled by the helmet': [png('ClassFor.png').pixel(110, 70), '#0000ff'],
     'sc-if: the true branch drawn': [png('If.png').pixel(60, 40), '#ff8800'],
     'sc-if: the false branch left out (the true one shows)': [png('If.png').pixel(5, 5), '#ff8800'],
+    'sc-if: the literal value "false" reads as false': [png('If.png').pixel(10, 70), '#ff8800'],
+    'sc-if: the literal value "0" reads as false': [png('If.png').pixel(30, 70), '#ff8800'],
+    'sc-if: an empty value reads as false': [png('If.png').pixel(50, 70), '#ff8800'],
+    'sc-if: an empty array reads as false': [png('If.png').pixel(70, 70), '#ff8800'],
+    'sc-if: the string "0" from renderVals reads as false': [png('If.png').pixel(90, 70), '#ff8800'],
+    'sc-if: a non-empty array reads as true': [png('If.png').pixel(110, 10), '#00ff00'],
     'sc-for: the third item, its width from $index (20 px)': [png('For.png').pixel(15, 50), '#0000ff'],
     'sc-for: the second item, 10 px wide, leaves x = 15 unpainted': [png('For.png').pixel(15, 30), '#000000'],
     'sc-for: the first item, 0 px wide': [png('For.png').pixel(2, 10), '#000000'],
@@ -152,6 +159,7 @@ test('each cause a render refuses is named in render.json, and that artboard has
       failed('Blob.dc.html', 'Blob', 'unmapped-blob', 'it names /_blob/not-pulled-7, which design.json does not map to a file under assets/: pull it with design.mjs unpack'),
       failed('Bare.dc.html', 'Bare', 'no-runtime', 'it does not load ./support.js: keep the head line <script src="./support.js"></script> exactly'),
       failed('Missing.dc.html', 'Missing', 'script-error', '<x-import component-from-global-scope="Kit.Gone">: no such component on the page: its system\'s bundle is not linked, or does not define it'),
+      failed('Later.dc.html', 'Later', 'script-error', 'it fails after it is drawn: the late update fails'),
     ],
   })
   assert.deepEqual(readdirSync(dir).sort(), ['Fine.png', 'render.json'], 'only the drawn artboard has a PNG: the stale one is gone')
@@ -177,6 +185,77 @@ test('a file read outside the design folder is refused, and so is the network fo
   })
 })
 
+test('a link that leads outside the design folder is never followed: the artboard that reads it, or is it, names it', { skip, timeout: 240000 }, () => {
+  const folder = join(TMP, `links${n++}.design`)
+  cpSync(FAULTS, folder, { recursive: true })
+  writeFileSync(join(TMP, 'secret.png'), 'not the design’s')
+  writeFileSync(join(TMP, 'elsewhere.dc.html'), readFileSync(join(folder, 'Fine.dc.html')))
+  mkdirSync(join(folder, 'assets'), { recursive: true })
+  symlinkSync(join(TMP, 'secret.png'), join(folder, 'assets', 'leak.png'))
+  writeFileSync(join(folder, 'Fine.dc.html'), readFileSync(join(folder, 'Fine.dc.html'), 'utf8').replace('<div style="width: 120px; height: 80px; background: #00ff00"></div>', '<img src="assets/leak.png" alt="">'))
+  rmSync(join(folder, 'Bare.dc.html'))
+  symlinkSync(join(TMP, 'elsewhere.dc.html'), join(folder, 'Bare.dc.html'))
+  // a link to a file inside the folder is followed: Unknown reads as Throws does
+  rmSync(join(folder, 'Unknown.dc.html'))
+  symlinkSync('Throws.dc.html', join(folder, 'Unknown.dc.html'))
+  // a link that leads nowhere, and one to a folder (which could loop): never copied, and no artboard reads them
+  symlinkSync('nowhere.png', join(folder, 'assets', 'gone.png'))
+  symlinkSync('.', join(folder, 'assets', 'again'))
+  const dir = out()
+  const r = cli(['render', folder, dir])
+  assert.equal(r.code, 1, r.err)
+  const json = JSON.parse(readFileSync(join(dir, 'render.json'), 'utf8'))
+  const causes = Object.fromEntries(json.artboards.filter((a) => ['Fine.dc.html', 'Bare.dc.html', 'Unknown.dc.html'].includes(a.file)).map((a) => [a.file, [a.png, a.cause.kind, a.cause.text]]))
+  assert.deepEqual(causes, {
+    'Fine.dc.html': [null, 'outside', `it reads assets/leak.png, a link that leads outside the design folder (${TMP}/secret.png)`],
+    'Unknown.dc.html': [null, 'script-error', 'the artboard: renderVals fails: the copy is not loaded'],
+    'Bare.dc.html': [null, 'outside', `it is read through Bare.dc.html, a link that leads outside the design folder (${TMP}/elsewhere.dc.html)`],
+  })
+  assert.deepEqual(json.artboards.find((a) => a.file === 'Missing.dc.html').cause.kind, 'script-error', 'the other artboards are read as ever')
+  assert.equal(readFileSync(join(folder, 'Unknown.dc.html'), 'utf8'), readFileSync(join(folder, 'Throws.dc.html'), 'utf8'), 'the design folder is never written through a link')
+})
+
+test('an error after the artboard is drawn (a timer that throws) is its cause: no PNG', { skip, timeout: 240000 }, () => {
+  // the faults fixture's Later.dc.html throws in a setTimeout once renderVals has returned
+  const dir = out()
+  const r = cli(['render', FAULTS, dir])
+  assert.equal(r.code, 1)
+  const later = JSON.parse(readFileSync(join(dir, 'render.json'), 'utf8')).artboards.find((a) => a.file === 'Later.dc.html')
+  assert.deepEqual([later.png, later.cause], [null, { kind: 'script-error', text: 'it fails after it is drawn: the late update fails' }])
+  assert.equal(existsSync(join(dir, 'Later.png')), false)
+})
+
+test('a page taller than 8000 px at its width is not drawn, and says so', { skip, timeout: 240000 }, () => {
+  const folder = join(TMP, `tall${n++}.design`)
+  cpSync(OK, folder, { recursive: true })
+  writeFileSync(join(folder, 'Page.dc.html'), readFileSync(join(folder, 'Page.dc.html'), 'utf8').replace('<div style="height: 200px; background: #ff0000"></div>', '<div style="height: 9000px; background: #ff0000"></div>'))
+  const dir = out()
+  const r = cli(['render', folder, dir])
+  assert.equal(r.code, 1)
+  const page = JSON.parse(readFileSync(join(dir, 'render.json'), 'utf8')).artboards.find((a) => a.file === 'Page.dc.html')
+  assert.deepEqual([page.png, page.size, page.cause], [null, null, { kind: 'too-tall', text: 'the page is 9100 px tall at its width of 200 px, past the 8000 px a render draws: split it into artboards' }])
+  assert.equal(existsSync(join(dir, 'Page.png')), false)
+})
+
+test('a render that crashes (a file it cannot copy) exits 2 with one line, and leaves no earlier render.json or PNG behind', (t) => {
+  const mkfifo = spawnSync('mkfifo', ['--help'], { encoding: 'utf8' })
+  if (mkfifo.error) return t.skip('needs mkfifo')
+  const folder = join(TMP, `crash${n++}.design`)
+  cpSync(FAULTS, folder, { recursive: true })
+  const made = spawnSync('mkfifo', [join(folder, 'pipe')], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const dir = out()
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'render.json'), JSON.stringify({ schema: 1, artboards: [{ file: 'Fine.dc.html', png: 'Fine.png' }] }))
+  writeFileSync(join(dir, 'Fine.png'), 'an earlier render')
+  const r = cli(['render', folder, dir], { ...process.env, REEL_CHROME: join(TMP, 'no-such-chrome') })
+  assert.equal(r.code, 2, r.err)
+  assert.match(r.err, /^design render: .+\n$/, 'one line, no stack')
+  assert.doesNotMatch(r.err, /\n\s+at /)
+  assert.equal(r.out, '')
+  assert.deepEqual(readdirSync(dir), [], 'the earlier render.json and PNG are gone, and nothing half-written is left')
+})
+
 test('no Chrome on the machine: every artboard names it, none has a PNG, exit 1', () => {
   const dir = out()
   const r = cli(['render', OK, dir], { ...process.env, REEL_CHROME: join(TMP, 'no-such-chrome') })
@@ -187,12 +266,12 @@ test('no Chrome on the machine: every artboard names it, none has a PNG, exit 1'
   assert.deepEqual(readdirSync(dir), ['render.json'])
 })
 
-test('render: a bad call is a usage error (exit 2); a folder with no canvas.json exits 1', () => {
+test('render: a bad call is a usage error (exit 2); a folder with no canvas.json exits 2 too, since exit 1 only says an artboard is not drawn', () => {
   const usage = cli(['render', OK])
   assert.equal(usage.code, 2)
   assert.match(usage.err, /^design render: render takes 2 paths\nusage: node scripts\/design\.mjs check/)
   const none = cli(['render', TMP, out()])
-  assert.deepEqual([none.code, none.err], [1, `design render: ${TMP}: no canvas.json: not a design folder\n`])
+  assert.deepEqual([none.code, none.err], [2, `design render: ${TMP}: no canvas.json: not a design folder\n`])
 })
 
 // ── pair ──

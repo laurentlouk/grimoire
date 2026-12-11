@@ -1111,7 +1111,8 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
   rmSync(join(dir, DRAWINGS_DIR), { recursive: true, force: true })
   const drawings = folder.recap ? readDrawings(recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json'), { reelDir: dir, root, what: 'the recap' }) : []
   // the design's screens, beside what was built: paired again after the recapture when a hub is given
-  const designed = folder.recap ? readDesigned(recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json'), { reelDir: dir, root, hub }) : []
+  // (with no recap, readDesigned still removes an earlier run's designed/)
+  const designed = readDesigned(folder.recap ? (recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json')) : null, { reelDir: dir, root, hub })
   const facts = outFacts(folder, { flows, screens, drawings, designed })
   const { skeleton, placed } = outStoryboard(facts, drawingSvgs(drawings))
   const cards = outCards(facts, skeleton, placed)

@@ -16,6 +16,8 @@
 //      object is applied, a ref is set), `x="a {{p}} b"` a string; `className` and `htmlFor` map to
 //      `class` and `for`;
 //    - `<sc-if value="{{ cond }}">` and `<sc-for list="{{ items }}" as="item">` with `{{ $index }}`;
+//      `<sc-if>` reads as false a falsy value, an empty array, and the strings "false", "0" and ""
+//      (so a literal `value="false"` or `value="0"` hides its children); anything else reads as true;
 //    - `<dc-import name="Card" …>`: the sibling `Card.dc.html`, each other attribute a prop (kebab to
 //      camel), its own script and helmet; an import of itself, or deeper than DC_DEPTH, fails;
 //    - `<x-import component-from-global-scope="Ns.Name" …>`: a design system's component, which its
@@ -370,6 +372,16 @@ function dcRuntime(win: any): void {
       throw new DcFault('script-error', `<x-import component-from-global-scope="${path}"> fails: ${error && error.message ? error.message : String(error)}`)
     }
   }
+  /**
+   * Whether `<sc-if>` draws its children: a falsy value does not (false, null, undefined, 0, ""),
+   * nor an empty array, nor the strings "false" and "0", which is what a literal `value="false"` or
+   * `value="0"` reads as. Anything else does.
+   */
+  const shows = (value: any): boolean => {
+    if (Array.isArray(value)) return value.length > 0
+    if (typeof value === 'string') return value !== '' && value !== 'false' && value !== '0'
+    return Boolean(value)
+  }
   /** Draws the children of `parent` in place, with `scope`; `base` is the file the markup came from. */
   const draw = (parent: any, scope: any, base: string, chain: string[]): void => {
     for (const node of [...parent.childNodes]) {
@@ -386,7 +398,7 @@ function dcRuntime(win: any): void {
         const whole = WHOLE.exec(at)
         const value = whole ? lookup(whole[1] as string, scope) : at
         made = []
-        if (value) {
+        if (shows(value)) {
           draw(node, scope, base, chain)
           made = [...node.childNodes]
         }

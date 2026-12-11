@@ -431,11 +431,12 @@ export async function makeReport(kind, { root, delta = null, base = null, tasksF
   const t = title || (g.delta ? path.basename(g.delta.spec || g.file.shown).replace(/\.(md|json)$/, '') : path.basename(g.project.root))
   const rid = id || `${stamp(now)}-${slug(t) || 'run'}`
   if (!ID.test(rid)) throw new Error(`id ${JSON.stringify(rid)}: letters, digits, . _ - only`)
+  // a bad --design is refused before the report's folder is made: it leaves nothing behind
+  const folder = designFolderOf(g.project.root, g.file ? g.file.abs : null, design)
+  if (design && !folder) throw new Error(`--design ${design}: no canvas.json there: not a design folder`)
   const dir = path.join(reportsDir(g.project.root), rid)
   mkdirSync(dir, { recursive: true })
   // the designed screens, drawn and paired (D5, D9): in the recap, a designed state the capture lacks is drift
-  const folder = designFolderOf(g.project.root, g.file ? g.file.abs : null, design)
-  if (design && !folder) throw new Error(`--design ${design}: no canvas.json there: not a design folder`)
   const designed = folder ? designOf(kind, folder, { root: g.project.root, dir, hub: sigma ? path.resolve(root, sigma) : null }) : null
   const drift = kind === 'recap' ? [...driftOf({ items: g.items, unplanned, tasks, result, rules: g.rules }), ...designDrift(designed)] : []
   const r = {
@@ -472,8 +473,9 @@ export function designFolderOf(root, deltaFile, given) {
   const folder = given ? path.resolve(root, given) : deltaFile && /\.delta\.json$/.test(deltaFile) ? deltaFile.replace(/\.delta\.json$/, '.design') : null
   return folder && existsSync(path.join(folder, 'canvas.json')) ? folder : null
 }
-// The last line a child process wrote to stderr, for a reason.
-const lastLine = (r) => (r.stderr || '').trim().split('\n').at(-1) || (r.error ? r.error.message : `exit ${r.status}`)
+// Why a child process failed, for a reason: it could not run or was stopped (its error), else the last
+// line it wrote to stderr (design.mjs says a crash in one line there), else its exit code.
+const lastLine = (r) => (r.error ? r.error.message : (r.stderr || '').trim().split('\n').at(-1) || `exit ${r.status}`)
 // Draws the design's artboards into <dir>/design/ and pairs each one: what the report keeps, each path
 // relative to the report's folder. A built picture is copied beside them (design/built/), so the report
 // reads alone once the capture moves on.
@@ -481,6 +483,8 @@ export function designOf(kind, folder, { root, dir, hub = null }) {
   const out = path.join(dir, 'design')
   const head = { folder: path.relative(root, folder).split(path.sep).join('/') || '.', canvas: null }
   const drawn = spawnSync(process.execPath, [DESIGN_CLI, 'render', folder, out], { encoding: 'utf8', timeout: 600000 })
+  // render exits 1 only when an artboard is not drawn (each says why); anything else is a render that
+  // could not run (2: not a design folder, a crash), its reason on stderr
   if (drawn.status !== 0 && drawn.status !== 1) return { ...head, why: `design.mjs render failed: ${lastLine(drawn)}`, boards: [] }
   const paired = spawnSync(process.execPath, [DESIGN_CLI, 'pair', folder, '--render', out, ...(kind === 'recap' && hub ? ['--hub', hub] : [])], { encoding: 'utf8', timeout: 120000 })
   let pairs
@@ -521,27 +525,37 @@ export function designMarkdown(r) {
   }
   return out
 }
-// A picture of the report's folder as a data: address, for a page that reads alone; null when it is not there.
-function dataUrl(dir, rel) {
-  if (!rel) return null
-  try { return `data:image/png;base64,${readFileSync(path.join(dir, rel)).toString('base64')}` } catch { return null }
-}
+// The most bytes of pictures one page inlines: past it, a picture is a card that says so.
+export const MAX_INLINE_BYTES = 8 * 1048576
+const bytesText = (n) => (n >= 1048576 ? `${Math.round((n / 1048576) * 10) / 10} MB` : `${n} bytes`)
 // The screens as the page shows them: each new or changed artboard, its picture beside today's (before)
-// or beside the build's (recap), each picture inline; a side with no picture says why.
-export function screensOf(kind, design, dir) {
+// or beside the build's (recap), each picture inline, in page order, until the page holds `maxInline`
+// bytes of them; a side with no picture says why (not drawn, missing, too large to inline, unreadable).
+export function screensOf(kind, design, dir, { maxInline = MAX_INLINE_BYTES } = {}) {
   if (!design) return []
+  let inlined = 0
+  // the side with its picture inline, or the reason it has none
+  const inline = (label, rel) => {
+    let bytes
+    try { bytes = readFileSync(path.join(dir, rel)) } catch { return { label, src: null, why: `its picture ${rel} could not be read` } }
+    if (inlined + bytes.length > maxInline) return { label, src: null, why: `too large to inline: ${rel} (the page inlines at most ${bytesText(maxInline)} of pictures)` }
+    inlined += bytes.length
+    return { label, src: `data:image/png;base64,${bytes.toString('base64')}`, why: null }
+  }
   const why = (b) => (b.designed.cause ? b.designed.cause.text : 'not rendered')
   const today = (b) => (b.today
-    ? { label: 'Today', src: dataUrl(dir, b.today.png), why: b.today.png ? null : `today's artboard ${b.today.file} is not drawn` }
+    ? (b.today.png ? inline('Today', b.today.png) : { label: 'Today', src: null, why: `today's artboard ${b.today.file} is not drawn` })
     : { label: 'Today', src: null, why: b.role === 'new' ? 'a new screen: nothing today' : 'the design has no today artboard of this state' })
   const built = (b) => (b.built
-    ? { label: 'Built', src: dataUrl(dir, b.built.image), why: b.built.image ? null : b.built.missing }
+    ? (b.built.image ? inline('Built', b.built.image) : { label: 'Built', src: null, why: b.built.missing })
     : { label: 'Built', src: null, why: 'not read' })
-  return design.boards.filter((b) => b.role !== 'today').map((b) => ({
-    file: b.file, title: b.title || b.file, role: b.role, state: b.state || b.route || null, canvas: design.canvas, folder: design.folder,
-    designed: { label: 'Designed', src: dataUrl(dir, b.designed.png), why: b.designed.png ? null : why(b) },
-    beside: kind === 'recap' ? built(b) : today(b),
-  }))
+  return design.boards.filter((b) => b.role !== 'today').map((b) => {
+    const designed = b.designed.png ? inline('Designed', b.designed.png) : { label: 'Designed', src: null, why: why(b) }
+    return {
+      file: b.file, title: b.title || b.file, role: b.role, state: b.state || b.route || null, canvas: design.canvas, folder: design.folder,
+      designed, beside: kind === 'recap' ? built(b) : today(b),
+    }
+  })
 }
 
 // Who acknowledges: the git user.name the root sees, else the system user (as the graph page's server)

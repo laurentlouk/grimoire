@@ -945,7 +945,7 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
     journals: journals.length,
     basis: billBasis(journals),
     screens: { a: await screensOf('a', a.variant), b: await screensOf('b', b.variant) },
-    designed: { a: a.variant ? drawVariantDesign(join(dir, 'a.design'), { reelDir: out, dir: 'designed-a' }) : null, b: b.variant ? drawVariantDesign(join(dir, 'b.design'), { reelDir: out, dir: 'designed-b' }) : null },
+    designed: { a: drawVariantDesign(a.variant ? join(dir, 'a.design') : null, { reelDir: out, dir: 'designed-a' }), b: drawVariantDesign(b.variant ? join(dir, 'b.design') : null, { reelDir: out, dir: 'designed-b' }) },
     sigma: hub,
     review: existsSync(reviewFile) ? shownPath(reviewFile, root) : null,
     drawings,

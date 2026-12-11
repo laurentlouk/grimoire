@@ -125,6 +125,7 @@ The session runs it, after init and after each rewrite that leaves a frame to dr
   - a dense paragraph, 14 lines of 15 pt type 18 pt apart, drawn as captured: every text in place and no region, but 2.33%. Along a long line, Chromium's glyph advances drift from the device's by fractions of a point. A frame of dense text can miss the share target however it is drawn: report its share.
 - It writes an overlay in `draw/<state>/`: the screenshot faded, what differs in magenta. The next run replaces it.
 - It refuses an artboard that reaches the network (a socket or an event stream too), reads a file outside the app's design folder, or holds an `<x-import>`. A file is outside when it is by where its links lead. It provides `./support.js`, which the Claude Design viewer serves beside every artboard: grimoire's own runtime (`src/design/runtime.ts`), as `design.mjs render` serves it. So a frame may use holes, `<sc-if>`, `<sc-for>` and `<dc-import>`.
+- `<sc-if>` hides its children for a falsy value, an empty array, or the strings `"false"`, `"0"` and `""`. So a literal `value="false"` hides them.
 - Exit codes: `0` passes, `1` fails or could not draw, `2` on a bad call.
 
 ## Capture a React Native app

@@ -139,8 +139,12 @@ export function sigmaDesignRel(hub: string, design: string): string | null {
 /** The screens chapter when no hub was given. */
 export const sigmaNotGiven = (): SigmaItem[] => [{ kind: 'not-read', text: 'No before and after', cause: null, detail: null, missing: SIGMA_NO_HUB, from: null }]
 
-/** The run's base, as the recap recorded it: a ref, or the commit of "<ref> @ <sha>". Null when there is none, or it is no ref. */
-/** The states the recap's design names for `app`: what `--states` passes, so the preview captures each one. */
+/**
+ * The states the recap's design names for `app` (its `design.states`, as design.mjs pair lists them):
+ * what `--states` passes, so the preview captures each one. Each id once, in the recap's order; an id
+ * that would read as a flag (a leading `-`) or split the list (a `,`) is left out. Empty when the recap
+ * has no design, or its design names no state of `app`.
+ */
 export function sigmaDesignedStates(recap: Json | null, app: string): string[] {
   const design = sigmaObject(recap?.design)
   const states = Array.isArray(design?.states) ? design.states : []
@@ -148,6 +152,7 @@ export function sigmaDesignedStates(recap: Json | null, app: string): string[] {
   return [...new Set(ids)].filter((id) => !id.startsWith('-') && !id.includes(','))
 }
 
+/** The run's base, as the recap recorded it: a ref, or the commit of "<ref> @ <sha>". Null when there is none, or it is no ref. */
 export function sigmaBaseOf(recap: Json | null): string | null {
   const raw = sigmaString(recap?.base)
   if (raw === null || raw.startsWith('-')) return null

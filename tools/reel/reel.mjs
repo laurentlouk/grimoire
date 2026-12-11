@@ -4812,8 +4812,12 @@ function sigmaDesignRel(hub, design) {
 /** The screens chapter when no hub was given. */
 const sigmaNotGiven = () => [{ kind: 'not-read', text: 'No before and after', cause: null, detail: null, missing: SIGMA_NO_HUB, from: null }]
 
-/** The run's base, as the recap recorded it: a ref, or the commit of "<ref> @ <sha>". Null when there is none, or it is no ref. */
-/** The states the recap's design names for `app`: what `--states` passes, so the preview captures each one. */
+/**
+ * The states the recap's design names for `app` (its `design.states`, as design.mjs pair lists them):
+ * what `--states` passes, so the preview captures each one. Each id once, in the recap's order; an id
+ * that would read as a flag (a leading `-`) or split the list (a `,`) is left out. Empty when the recap
+ * has no design, or its design names no state of `app`.
+ */
 function sigmaDesignedStates(recap, app) {
   const design = sigmaObject(recap?.design)
   const states = Array.isArray(design?.states) ? design.states : []
@@ -4821,6 +4825,7 @@ function sigmaDesignedStates(recap, app) {
   return [...new Set(ids)].filter((id) => !id.startsWith('-') && !id.includes(','))
 }
 
+/** The run's base, as the recap recorded it: a ref, or the commit of "<ref> @ <sha>". Null when there is none, or it is no ref. */
 function sigmaBaseOf(recap) {
   const raw = sigmaString(recap?.base)
   if (raw === null || raw.startsWith('-')) return null
@@ -5476,6 +5481,10 @@ const causeText = (v) => sigmaString(sigmaObject(v)?.text)
  * with no design has none.
  */
 function readDesigned(recapPath, { reelDir, root, hub = null }) {
+  // an earlier run's pictures never outlive it, whatever this one shows
+  const out = join(reelDir, DESIGNED_DIR)
+  rmSync(out, { recursive: true, force: true })
+  if (recapPath === null) return []
   const recap = existsSync(recapPath) ? readJsonObject(recapPath) : null
   const design = sigmaObject(recap?.design)
   if (design === null) return []
@@ -5502,8 +5511,6 @@ function readDesigned(recapPath, { reelDir, root, hub = null }) {
   }
   if (boards === null) boards = (Array.isArray(design.boards) ? design.boards : []).map(sigmaObject).filter((b) => b !== null)
   const at = (p) => (p === null ? null : fresh ? p : resolve(reportDir, p))
-  const out = join(reelDir, DESIGNED_DIR)
-  rmSync(out, { recursive: true, force: true })
   // a picture copied beside the reel: its path there, or why it is not shown
   const copy = (src, name) => {
     if (src === null) return { file: null, why: null }
@@ -5553,12 +5560,13 @@ function designedScenes(items, persona, placed) {
 /**
  * A prototype variant's design drawn offline into <reelDir>/<dir>/ (scripts/design.mjs render, then
  * pair for each artboard's role): each new or changed artboard's picture, in the design's order. Null
- * when the variant has no design; one entry with no picture and its `why` when it could not be drawn.
+ * when the variant has no design (`folder` null: there is no variant); one entry with no picture and
+ * its `why` when it could not be drawn. An earlier run's <dir>/ is removed first, on every path.
  */
 function drawVariantDesign(folder, { reelDir, dir }) {
-  if (!existsSync(join(folder, 'canvas.json'))) return null
   const out = join(reelDir, dir)
   rmSync(out, { recursive: true, force: true })
+  if (folder === null || !existsSync(join(folder, 'canvas.json'))) return null
   const drawn = spawnSync(process.execPath, [DESIGN_CLI, 'render', folder, out], { encoding: 'utf8', timeout: 600000 })
   const paired = drawn.status === 0 || drawn.status === 1 ? spawnSync(process.execPath, [DESIGN_CLI, 'pair', folder, '--render', out], { encoding: 'utf8', timeout: 120000 }) : null
   let boards = null
@@ -6880,7 +6888,8 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
   rmSync(join(dir, DRAWINGS_DIR), { recursive: true, force: true })
   const drawings = folder.recap ? readDrawings(recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json'), { reelDir: dir, root, what: 'the recap' }) : []
   // the design's screens, beside what was built: paired again after the recapture when a hub is given
-  const designed = folder.recap ? readDesigned(recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json'), { reelDir: dir, root, hub }) : []
+  // (with no recap, readDesigned still removes an earlier run's designed/)
+  const designed = readDesigned(folder.recap ? (recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json')) : null, { reelDir: dir, root, hub })
   const facts = outFacts(folder, { flows, screens, drawings, designed })
   const { skeleton, placed } = outStoryboard(facts, drawingSvgs(drawings))
   const cards = outCards(facts, skeleton, placed)
@@ -7997,7 +8006,7 @@ async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log =
     journals: journals.length,
     basis: billBasis(journals),
     screens: { a: await screensOf('a', a.variant), b: await screensOf('b', b.variant) },
-    designed: { a: a.variant ? drawVariantDesign(join(dir, 'a.design'), { reelDir: out, dir: 'designed-a' }) : null, b: b.variant ? drawVariantDesign(join(dir, 'b.design'), { reelDir: out, dir: 'designed-b' }) : null },
+    designed: { a: drawVariantDesign(a.variant ? join(dir, 'a.design') : null, { reelDir: out, dir: 'designed-a' }), b: drawVariantDesign(b.variant ? join(dir, 'b.design') : null, { reelDir: out, dir: 'designed-b' }) },
     sigma: hub,
     review: existsSync(reviewFile) ? shownPath(reviewFile, root) : null,
     drawings,
@@ -9972,4 +9981,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 237e1af5cd02510f06565385c6913289d8daaf0f2c248bad743b52af1feea373 · body 85624a931a4a561f3a12bad37abc91d1e62d88d9c5a61eabcd1147b50a82eb83 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 efafa453e777405ce6332c470312faba6d3b6e3393290d0a0efaa88b4545b906 · body d46c72da2af090ffb70074dbacb8dc919b3f6e9cdcff21d04fa8328a1408e3f5 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

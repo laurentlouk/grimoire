@@ -39,6 +39,8 @@ const ASSETS_DIR = 'assets'
 const DS_DIR = 'ds'
 /** Where an upload lives on the canvas: `/_blob/<id>`. */
 const BLOB_PREFIX = '/_blob/'
+/** The largest side of an artboard, in CSS pixels: a frame's `w` and `h`, and a page's height as drawn. */
+const MAX_SIDE = 8000
 /** Files a pack rewrites and a check scans: the rest is copied as bytes. */
 const TEXT_EXTENSIONS = new Set(['.html', '.css', '.js', '.json', '.svg', '.md', '.txt'])
 
@@ -103,7 +105,7 @@ function readIndex(raw) {
     if (!isRecord(board)) { faults.push(fault(`${where}: must be an object`)); continue }
     if (!finite(board['x']) || !finite(board['y'])) faults.push(fault(`${where}: x and y must be numbers`))
     const { w, h } = board
-    if (!finite(w) || !finite(h) || w < 40 || w > 8000 || h < 40 || h > 8000) faults.push(fault(`${where}: w and h must be numbers from 40 to 8000`))
+    if (!finite(w) || !finite(h) || w < 40 || w > MAX_SIDE || h < 40 || h > MAX_SIDE) faults.push(fault(`${where}: w and h must be numbers from 40 to ${MAX_SIDE}`))
     if (board['page'] !== undefined && !(typeof board['page'] === 'string' && pageIds.has(board['page']))) faults.push(fault(`${where}: page ${JSON.stringify(board['page'])} is not in pages`))
     if (board['expand'] !== undefined && board['expand'] !== 'fill') faults.push(fault(`${where}: expand must be "fill"`))
   }
@@ -1264,6 +1266,8 @@ class Page {
 //      object is applied, a ref is set), `x="a {{p}} b"` a string; `className` and `htmlFor` map to
 //      `class` and `for`;
 //    - `<sc-if value="{{ cond }}">` and `<sc-for list="{{ items }}" as="item">` with `{{ $index }}`;
+//      `<sc-if>` reads as false a falsy value, an empty array, and the strings "false", "0" and ""
+//      (so a literal `value="false"` or `value="0"` hides its children); anything else reads as true;
 //    - `<dc-import name="Card" …>`: the sibling `Card.dc.html`, each other attribute a prop (kebab to
 //      camel), its own script and helmet; an import of itself, or deeper than DC_DEPTH, fails;
 //    - `<x-import component-from-global-scope="Ns.Name" …>`: a design system's component, which its
@@ -1618,6 +1622,16 @@ function dcRuntime(win) {
       throw new DcFault('script-error', `<x-import component-from-global-scope="${path}"> fails: ${error && error.message ? error.message : String(error)}`)
     }
   }
+  /**
+   * Whether `<sc-if>` draws its children: a falsy value does not (false, null, undefined, 0, ""),
+   * nor an empty array, nor the strings "false" and "0", which is what a literal `value="false"` or
+   * `value="0"` reads as. Anything else does.
+   */
+  const shows = (value) => {
+    if (Array.isArray(value)) return value.length > 0
+    if (typeof value === 'string') return value !== '' && value !== 'false' && value !== '0'
+    return Boolean(value)
+  }
   /** Draws the children of `parent` in place, with `scope`; `base` is the file the markup came from. */
   const draw = (parent, scope, base, chain) => {
     for (const node of [...parent.childNodes]) {
@@ -1634,7 +1648,7 @@ function dcRuntime(win) {
         const whole = WHOLE.exec(at)
         const value = whole ? lookup(whole[1], scope) : at
         made = []
-        if (value) {
+        if (shows(value)) {
           draw(node, scope, base, chain)
           made = [...node.childNodes]
         }
@@ -1708,21 +1722,28 @@ const DESIGN_RUNTIME = `// grimoire's design runtime: support.js for an artboard
 //       network fails, and every file read must be inside the staging folder. The page is the frame's
 //       `w` × `h` CSS pixels at one pixel each; a page (`expand: "fill"`) is its `w`, and its height at
 //       that width.
-//    3. Once the fonts and the pictures are in, the runtime's verdict is read. A drawn artboard
-//       becomes `<out>/<path without .dc.html>.png`.
+//    3. Once the fonts and the pictures are in, and a short quiet window (QUIET_MS) has passed for a
+//       late error, the runtime's verdict is read. A drawn artboard becomes
+//       `<out>/<path without .dc.html>.png`.
 //  An artboard is not drawn, and has no PNG, when (its `cause` in render.json):
 //    - `unknown-tag`: its template holds a tag the format does not name;
-//    - `script-error`: its script, a bundle's, or the drawing throws;
+//    - `script-error`: its script, a bundle's, or the drawing throws, or an error comes after it is
+//      drawn (a timer that throws, a promise no one catches);
 //    - `network-font`: it fetches a font from the network (a font goes in assets/);
 //    - `network`: it reaches the network for anything else;
 //    - `unmapped-blob`: it names a `/_blob/<id>` design.json does not map to a file;
-//    - `outside`: it reads a file outside the design folder;
+//    - `outside`: it reads a file outside the design folder, or a link in it that leads outside,
+//      nowhere, or to a folder (such a link is never copied to the staging folder: a link to a file
+//      inside the folder is copied as that file);
+//    - `too-tall`: a page whose height at its width is past MAX_SIDE;
 //    - `no-runtime`: it does not load `./support.js`, the head line every artboard keeps;
 //    - `no-chrome` or `chrome`: no Chrome on the machine, or Chrome failed on it.
 //  render.json names every artboard of canvas.json's order, drawn or not, and why. A PNG from an
-//  earlier render of an artboard not drawn now is deleted: a stale picture is never shown.
+//  earlier render, and the earlier render.json, are deleted before any work: a stale picture is never
+//  shown, even when the render then fails. Each PNG and render.json is written whole (a temp file in
+//  the same folder, then a rename), so a reader never sees half of one.
 
-import { cpSync, realpathSync } from 'node:fs'
+import { cpSync, readlinkSync, realpathSync, renameSync } from 'node:fs'
 import { basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -1735,10 +1756,14 @@ const NETWORK = /^(https?|wss?|ftp):/i
 /** Where an artboard's PNG goes, from the out folder: its path, `.dc.html` made `.png`. */
 const pngOf = (file) => file.replace(/\.dc\.html$/, '.png')
 
-/** What the page says once it has loaded: the runtime's verdict, its errors, and its height. */
+/** How long a page stays quiet, once its fonts and pictures are in, before its verdict is read: a late error shows. */
+const QUIET_MS = 150
+
+/** What the page says once it has loaded and been quiet a moment: the runtime's verdict, its errors, and its height. */
 const STATUS_SCRIPT = `(async () => {
   await document.fonts.ready
   await Promise.all([...document.images].map((img) => (img.complete ? null : new Promise((done) => { img.onload = img.onerror = done }))))
+  await new Promise((done) => setTimeout(done, ${QUIET_MS}))
   const failed = [...document.fonts].filter((face) => face.status === 'error').map((face) => face.family.replace(/^["']|["']$/g, ''))
   const body = document.body
   return { render: window.__dcRender || null, errors: window.__dcErrors || [], failed: [...new Set(failed)], height: Math.ceil(Math.max(document.documentElement.scrollHeight, body ? body.scrollHeight : 0)) }
@@ -1767,27 +1792,86 @@ const insideStage = (file, root) => {
   return rel !== '' && !rel.startsWith('..') && !rel.startsWith(sep) && !/^[A-Za-z]:/.test(rel)
 }
 
+/** The escaping link a read of `file` in the staging folder goes through, if any: the file is the link, or under it. */
+const linkAt = (file, stage, links) => {
+  const rel = relative(stage, file).split(sep).join('/')
+  return links.find((link) => rel === link.rel || rel.startsWith(`${link.rel}/`)) ?? null
+}
+
 /** The cause of a page that loaded: what it reached, then the runtime's verdict. */
-function causeOf(status, reached, stage) {
+function causeOf(status, reached, stage, links = []) {
   const network = reached.filter((url) => NETWORK.test(url))
   const fonts = network.filter((url) => NETWORK_FONT.test(url))
   if (fonts.length > 0) return { kind: 'network-font', text: `it fetches a font from the network (${fonts[0]}): put the font in assets/ and name it with @font-face` }
   if (network.length > 0) return { kind: 'network', text: `it reaches the network (${network[0]}), which an offline render refuses` }
-  const outside = reached.filter((url) => /^file:/i.test(url)).map((url) => {
+  const files = reached.filter((url) => /^file:/i.test(url)).map((url) => {
     try {
       return fileURLToPath(url)
     } catch {
       return url
     }
-  }).filter((file) => !insideStage(file, stage))
+  })
+  const outside = files.filter((file) => !insideStage(file, stage))
   if (outside.length > 0) return { kind: 'outside', text: `it reads a file outside the design folder (${(outside[0]).split(sep).join('/')})` }
+  for (const file of files) {
+    const link = linkAt(file, stage, links)
+    if (link !== null) return { kind: 'outside', text: `it reads ${link.rel}, a link ${link.why}` }
+  }
   if (status.render === null) return { kind: 'no-runtime', text: 'it does not load ./support.js: keep the head line <script src="./support.js"></script> exactly' }
   if (!status.render.ok) return { kind: status.render.kind === 'unknown-tag' ? 'unknown-tag' : 'script-error', text: status.render.error ?? 'its script fails' }
+  if (status.errors.length > 0) return { kind: 'script-error', text: `it fails after it is drawn: ${status.errors[0]}` }
   return null
 }
 
+/** `data` written whole at `file`: a temp file in the same folder, then a rename. */
+function writeWhole(file, data) {
+  const temp = join(dirname(file), `.${basename(file)}.tmp-${process.pid}`)
+  try {
+    writeFileSync(temp, data)
+    renameSync(temp, file)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
+/**
+ * The links of the design folder `root` (its real path) a render does not follow, each with why;
+ * `skip` says whether a path is left out of the copy anyway. A link to a file inside the folder is
+ * followed: the copy holds that file.
+ */
+function escapingLinks(root, skip = () => false) {
+  const found = []
+  const walk = (dir) => {
+    let names
+    try {
+      names = readdirSync(dir).sort()
+    } catch {
+      return
+    }
+    for (const name of names) {
+      const at = join(dir, name)
+      if (skip(at)) continue
+      const stat = lstatSync(at)
+      if (stat.isSymbolicLink()) {
+        let real = null
+        try {
+          real = realpathSync(at)
+        } catch {
+          real = null
+        }
+        const rel = relative(root, at).split(sep).join('/')
+        if (real === null) found.push({ rel, why: `that leads nowhere (${readlinkSync(at)})` })
+        else if (real !== root && !insideStage(real, root)) found.push({ rel, why: `that leads outside the design folder (${real.split(sep).join('/')})` })
+        else if (statSync(real).isDirectory()) found.push({ rel, why: `to a folder (${relative(root, real).split(sep).join('/') || '.'}), which a render does not follow` })
+      } else if (stat.isDirectory()) walk(at)
+    }
+  }
+  walk(root)
+  return found
+}
+
 /** Draws one artboard in its own page: its PNG, or why not. */
-async function renderBoard(browser, url, w, h, page, stage) {
+async function renderBoard(browser, url, w, h, page, stage, links) {
   const tab = await browser.newPage(w, h)
   const reached = []
   const off = browser.on((m) => {
@@ -1798,8 +1882,9 @@ async function renderBoard(browser, url, w, h, page, stage) {
   try {
     await tab.goto(url)
     const status = await tab.eval(STATUS_SCRIPT)
-    const cause = causeOf(status, reached, stage)
+    const cause = causeOf(status, reached, stage, links)
     if (cause !== null) return { png: null, height: h, cause, failed: status.failed }
+    if (page && status.height > MAX_SIDE) return { png: null, height: h, cause: { kind: 'too-tall', text: `the page is ${status.height} px tall at its width of ${w} px, past the ${MAX_SIDE} px a render draws: split it into artboards` }, failed: status.failed }
     const height = page ? Math.max(40, status.height) : h
     if (height !== h) await tab.send('Emulation.setDeviceMetricsOverride', { width: w, height, deviceScaleFactor: 1, mobile: false })
     return { png: await tab.png({ width: w, height }), height, cause: null, failed: status.failed }
@@ -1836,18 +1921,32 @@ async function renderDesign(folderArg, outArg, { env = process.env, log = () => 
     const meta = index.boards[file]
     return { file, title: typeof meta['title'] === 'string' ? meta['title'] : null, w: Math.round(meta['w']), h: Math.round(meta['h']), page: meta['expand'] === 'fill', png: null, size: null, cause: null, fallbacks: [] }
   })
+  // an earlier render never outlives this one, even when this one then fails
   mkdirSync(out, { recursive: true })
+  rmSync(join(out, RENDER_FILE), { force: true })
   for (const entry of entries) rmSync(join(out, pngOf(entry.file)), { force: true })
 
-  // the staging copy: the runtime beside each artboard, each mapped blob as its file
+  // the staging copy: no link (each one inside the folder copied as its file), the runtime beside each
+  // artboard, each mapped blob as its file
+  const real = realpathSync(folder)
+  const hidden = (path) => path !== real && basename(path).startsWith('.')
+  const links = escapingLinks(real, hidden)
+  const refused = new Set(links.map((link) => join(real, ...link.rel.split('/'))))
   const stage = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-design-render-')))
   holdPath(stage)
   let chrome = null
   try {
-    cpSync(folder, stage, { recursive: true, filter: (from) => from === folder || !basename(from).startsWith('.') })
-    for (const dir of new Set(boards.map((file) => posix.dirname(file)))) writeFileSync(join(stage, dir, SUPPORT_FILE), DESIGN_RUNTIME)
+    cpSync(real, stage, { recursive: true, dereference: true, filter: (from) => !hidden(from) && !refused.has(from) })
+    for (const dir of new Set(boards.map((file) => posix.dirname(file)))) {
+      if (existsSync(join(stage, dir))) writeFileSync(join(stage, dir, SUPPORT_FILE), DESIGN_RUNTIME)
+    }
     for (const entry of entries) {
       const at = join(stage, entry.file)
+      const link = linkAt(at, stage, links)
+      if (link !== null) {
+        entry.cause = { kind: 'outside', text: `it is read through ${link.rel}, a link ${link.why}` }
+        continue
+      }
       if (!existsSync(at)) {
         entry.cause = { kind: 'script-error', text: `${entry.file} is listed in ${INDEX_FILE} and missing` }
         continue
@@ -1872,13 +1971,13 @@ async function renderDesign(folderArg, outArg, { env = process.env, log = () => 
           for (const entry of todo) {
             log(`design render: ${entry.file}`)
             try {
-              const drawn = await renderBoard(browser, pathToFileURL(join(stage, entry.file)).href, entry.w, entry.h, entry.page, stage)
+              const drawn = await renderBoard(browser, pathToFileURL(join(stage, entry.file)).href, entry.w, entry.h, entry.page, stage, links)
               entry.fallbacks = drawn.failed
               if (drawn.cause !== null || drawn.png === null) entry.cause = drawn.cause
               else {
                 const png = pngOf(entry.file)
                 mkdirSync(dirname(join(out, png)), { recursive: true })
-                writeFileSync(join(out, png), drawn.png)
+                writeWhole(join(out, png), drawn.png)
                 entry.png = png
                 entry.size = { width: entry.w, height: drawn.height }
               }
@@ -1896,7 +1995,7 @@ async function renderDesign(folderArg, outArg, { env = process.env, log = () => 
     dropPath(stage)
   }
   const result = { schema: 1, folder, chrome, artboards: entries }
-  writeFileSync(join(out, RENDER_FILE), `${JSON.stringify(result, null, 2)}\n`)
+  writeWhole(join(out, RENDER_FILE), `${JSON.stringify(result, null, 2)}\n`)
   return result
 }
 
@@ -2260,12 +2359,14 @@ function today(folderArg, options) {
 //       each artboard drawn offline into <out>/<path>.png at its frame's size, with grimoire's own runtime
 //       as support.js, in the reel's offline Chrome (spec 2026-12-09 D5); <out>/render.json names each one
 //       drawn or not, and why (an unknown tag, a script error, a network font, an unmapped blob, …).
-//       Exit 0 when every artboard is drawn, 1 when one is not.
+//       Exit 0 when every artboard is drawn, 1 when one is not (and only then), 2 when it could not
+//       render at all: a usage error, not a design folder, or a crash (its message on stderr).
 //   node scripts/design.mjs pair <folder> [--hub <hub>] [--render <dir>]
 //       each artboard beside its render and, for a new or changed one, the picture the hub's Sigma
 //       capture holds of its state, or why it is missing (D9); and the states the design names, for
 //       sigma recapture --preview --states.
-// pack, record, today, unpack, render and pair print JSON. Exit 2: a usage error. Plain Node and Chrome, no dependencies.
+// pack, record, today, unpack, render and pair print JSON. Exit 2: a usage error, or a crash (an error that
+// is not one of the command's refusals), said in one line on stderr. Plain Node and Chrome, no dependencies.
 
 
 const USAGE = [
@@ -2355,7 +2456,14 @@ export function main(argv) {
       return renderDesign(first ?? '', second ?? '', { log: (line) => process.stderr.write(`${line}\n`) }).then((result) => {
         print(result)
         return result.artboards.every((board) => board.png !== null) ? 0 : 1
-      }, (error) => fail(command, error))
+      }, (error) => {
+        // exit 1 says an artboard is not drawn, and nothing else: a render that could not run at all is 2
+        if (error instanceof DesignError && error.code === 1) {
+          process.stderr.write(`design render: ${error.message}\n`)
+          return 2
+        }
+        return fail(command, error)
+      })
     }
     if (command === 'pair') {
       allowed(1, ['--hub', '--render'])
@@ -2368,9 +2476,15 @@ export function main(argv) {
   }
 }
 
-/** A DesignError said on stderr (a refusal's details on stdout), as its exit code; any other error is thrown. */
+/** A crash's message on one line, with no stack: what a caller that reads the last line of stderr shows. */
+const crashLine = (error) => (error instanceof Error ? error.message : String(error)).split('\n').map((line) => line.trim()).filter((line) => line !== '').join(' ') || 'it failed'
+
+/** A DesignError said on stderr (a refusal's details on stdout), as its exit code; any other error is a crash, said in one line, exit 2. */
 function fail(command, error) {
-  if (!(error instanceof DesignError)) throw error
+  if (!(error instanceof DesignError)) {
+    process.stderr.write(`design${command === '' ? '' : ` ${command}`}: ${crashLine(error)}\n`)
+    return 2
+  }
   if (error.code === 3) {
     print({ refused: error.message, ...(error.details) })
     const next = command === 'pack' ? 'Pull first: read_file each canvas file, then unpack.' : 'Show the owner both sides, then run unpack again with --theirs to keep the canvas\'s.'
@@ -2381,8 +2495,14 @@ function fail(command, error) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   stopOnSignals((line) => process.stderr.write(`${line}\n`))
-  void Promise.resolve(main(process.argv.slice(2))).then((code) => {
-    process.exitCode = code
-  })
+  void Promise.resolve()
+    .then(() => main(process.argv.slice(2)))
+    .then((code) => {
+      process.exitCode = code
+    }, (error) => {
+      // never an unhandled rejection: whatever got past a command's own handling is a crash, exit 2
+      process.stderr.write(`design: ${crashLine(error)}\n`)
+      process.exitCode = 2
+    })
 }
-// grimoire build · sha256 7ec0d8b88b4dfe2a9df02254a38c006c5bd569fb28b9b4f7237005d1d017760b · body c0b76fa22c3ed79c165f5062a114873f07a772893de9d36cd28c876af632bbf9 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/design/check.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 5410210d384b2c1e4e38d73eaf9fda68cbd56d56801cefdd8442f4ae70b5552e · body bd7e13eae8422fa319dd1c2ece55b12ef1a3be5d5201b45841687ca241fe84c6 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/design/check.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
