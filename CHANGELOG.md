@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.122.0 — Sigma init draws web apps
+
+`sigma init` no longer skips a web app. It writes a web app's Design System and screens canvas in `sigma/design/<app>/` from its Chromium capture. The model pass then draws each page and each component variant from its code and its screenshot. The spec is `docs/specs/2026-12-11-sigma-web-canvas-design.md`.
+
+- **Each captured page is a frame to draw.** It is the viewport wide and the whole page tall, at most 8,000 pt, on one canvas page per route folder. A web app needs Chromium: init refuses it without one, naming `sigma install-browser`, and the hub's other apps go on.
+- **The web capture keeps the fonts and images each page drew, by content.** They go in the capture folder's `fonts/` and `assets/` while the dev server runs, and the tree names them. The tree hash reads their bytes, and the Design System installs them.
+- **A web app's components are found on its pages.** Each look is a variant, told apart by its tree alone. Words and pixels are left out, so one look is one variant in every locale. The code that cut pixels (`pixelsAround`, the catalog's `imageOf`) is gone.
+- **Each variant is its own canvas state**, `<page state>--<component>[-n]`, drawn at its first instance:
+  - its frame is the instance's box;
+  - its brief holds the instance's elements, named by their references in the page, with the page's screenshot;
+  - its tree hash is the instance's, in its own points, so a component that only moves on the page keeps its drawing.
+  The catalog keeps the page's id, which reach and the recapture capture.
+- **`sigma compare-artboard` compares a web page whole.** There is no status bar or home indicator, and no `--insets` hint. A variant is compared with its page's screenshot, cut to its instance's box.
+- **On the web, each element's own text is a text,** a link inside a paragraph too. A bug that glued Chromium's text runs together ("Read theterms") is fixed. The look-alike report takes an element with words of its own as a text, and still walks the elements inside it.
+- **`sigma init --only` on a web app** carries the other pages from the journal, with the variants drawn from them.
+
+**Tests:**
+- `tools/sigma/tests/init-web.test.mjs`, new:
+  - init writes the pages as frames to draw, with the fonts and images they drew;
+  - a page is compared whole, a paragraph and its link two texts;
+  - each component look is a variant: its frame, tree, hash and brief;
+  - a variant is compared at its instance's box;
+  - `--only` one page leaves every design file as it was;
+  - a recapture keeps a moved component's drawing, and draws the one whose look changed again.
+- `web-catalog.test.mjs`: one variant per look, words and pixels aside, with its first instance's element paths.
+- `improve.test.mjs`: on the web, an element with words of its own is a text.
+- `web-capture.test.mjs`: fonts and images kept by content.
+
 ## 0.121.0 — Sigma keeps only the checked-out branch's pictures
 
 A capture folder keeps the pictures and clips of the app's checked-out branch, and no other's. The canvas, committed in the hub, keeps the design across branches, so the old per-branch store is gone (the owner's call, canvas spec D1).

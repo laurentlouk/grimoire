@@ -44,7 +44,7 @@ import { hubApp, readHub } from '../hub.ts'
 import { parseCssColor } from '../css-color.ts'
 import { decodePng, encodePng, type Raster } from '../png.ts'
 import { elementRefs } from '../refs.ts'
-import type { Box, TreeNode, WindowMetrics } from '../types.ts'
+import type { Box, Platform, TreeNode, WindowMetrics } from '../types.ts'
 import { overlayFileOf, readBrief, readBriefTree, safeAreaInsetsOf, type BriefLine, type LeftOut } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
 import { screenshotsOf } from './input.ts'
@@ -140,6 +140,8 @@ export type ArtboardCompare = {
   app: string
   state: string
   kind: 'screen' | 'component'
+  /** The platform the canvas draws: on the web, a page has no status bar or home indicator. */
+  platform: Platform
   artboard: string
   screenshot: string
   overlay: string
@@ -521,20 +523,22 @@ function nodesOfLines(lines: readonly BriefLine[]): TextNode | null {
 
 /**
  * The texts of a tree a drawing must hold, in document order: each outermost text element with
- * words and a measured box whose centre is in the frame, its box moved into the frame's points.
+ * words and a measured box whose centre is in the frame, its box moved into the frame's points. On
+ * the web (`web`) an element's text is its own text nodes only, so every element with text is one,
+ * and the elements inside it hold their own (spec W9): a paragraph and the link in it are two.
  */
-export function expectedTextsOf(root: TextNode, frame: Box): ExpectedText[] {
+export function expectedTextsOf(root: TextNode, frame: Box, web = false): ExpectedText[] {
   const found: ExpectedText[] = []
   const visit = (node: TextNode): void => {
-    if (node.text !== null && (/Text$/.test(node.type) || node.children.length === 0)) {
+    if (node.text !== null && (web || /Text$/.test(node.type) || node.children.length === 0)) {
       const { box } = node
       if (box !== null && box.width > 0 && box.height > 0 && acWords(node.text) !== '') {
         const cx = box.x + box.width / 2
         const cy = box.y + box.height / 2
         if (cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height) found.push({ ref: node.ref, text: node.text, box: { x: acRound(box.x - frame.x), y: acRound(box.y - frame.y), width: box.width, height: box.height }, ...(node.color === null ? {} : { color: node.color }) })
       }
-      // A nested text is part of its paragraph.
-      return
+      // A nested text is part of its paragraph, but on the web.
+      if (!web) return
     }
     node.children.forEach(visit)
   }
@@ -641,7 +645,7 @@ export const ARTBOARD_SCRIPT = (state: string): string => `(async () => {
       spaced = true
       continue
     }
-    const glued = last !== null && !spaced && !/^\s/.test(node.nodeValue) && !/\s$/.test(last.nodeValue) && blockOf(node.parentElement) === blockOf(last.parentElement)
+    const glued = last !== null && !spaced && !/^\\s/.test(node.nodeValue) && !/\\s$/.test(last.nodeValue) && blockOf(node.parentElement) === blockOf(last.parentElement)
     texts.push({ text: node.nodeValue, x: at.x - box.x, y: at.y - box.y, width: at.width, height: at.height, color: getComputedStyle(node.parentElement).color, ...(glued ? { glued: true } : {}) })
     last = node
     spaced = false
@@ -784,7 +788,8 @@ export async function compareArtboard(options: { hub: string; app: string; state
   const frame: Box = entry.kind === 'component' && brief !== null ? { x: brief.frame.x, y: brief.frame.y, width: brief.frame.width, height: brief.frame.height } : { x: 0, y: 0, width: window.width, height: window.height }
   const screenshot = (story === undefined ? undefined : screenshotsOf(app.captureDir, [story]).get(options.state)) ?? (brief?.screenshot !== null && brief?.screenshot !== undefined && existsSync(brief.screenshot) ? brief.screenshot : null)
   if (screenshot === null) throw new Error(`no screenshot of ${options.state} in the capture folder: sigma init --cleanup deleted it, a capture on another branch did, or it was never captured. Capture the state again to compare it`)
-  const leftOut = entry.kind === 'component' ? null : (options.insets ?? (tree === null ? (brief?.leftOut ?? null) : safeAreaInsetsOf(tree)))
+  // A web page has no status bar or home indicator: nothing is left out unless --insets says so (spec W6).
+  const leftOut = entry.kind === 'component' ? null : (options.insets ?? (record.platform === 'web' ? null : tree === null ? (brief?.leftOut ?? null) : safeAreaInsetsOf(tree)))
   const overlay = overlayFileOf(app.captureDir, options.state)
   // The last run's overlay goes first: what is left is this run's, or nothing.
   rmSync(overlay, { force: true })
@@ -796,7 +801,7 @@ export async function compareArtboard(options: { hub: string; app: string; state
   const briefLines = brief === null ? null : readBriefTree(brief)
   const slotRefs = new Set((briefLines ?? []).filter((line) => (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null).map((line) => line.ref))
   const textRoot = tree !== null ? acTextTree(tree.root, elementRefs(app.name, record.platform, options.state, tree), slotRefs) : briefLines === null ? null : nodesOfLines(briefLines)
-  const expected = textRoot === null ? [] : expectedTextsOf(textRoot, frame)
+  const expected = textRoot === null ? [] : expectedTextsOf(textRoot, frame, record.platform === 'web')
   const texts = checkTexts(expected, drawing.texts)
   const painted = textRoot === null ? { elements: [], slots: [] } : paintedOf(textRoot, frame)
   // A text in place is glyph edges, a picture slot a labelled box: neither grows a region nor counts against an element.
@@ -816,6 +821,7 @@ export async function compareArtboard(options: { hub: string; app: string; state
     app: app.name,
     state: options.state,
     kind: entry.kind,
+    platform: record.platform,
     artboard,
     screenshot,
     overlay,
@@ -867,7 +873,9 @@ export function formatArtboardCompare(result: ArtboardCompare): string {
       result.kind === 'component'
         ? `the screenshot cut to the story's box, ${acBox(result.frame)}`
         : leftOut === null
-          ? 'nothing left out: no safe area view says where the status bar and the home indicator are (give --insets)'
+          ? result.platform === 'web'
+            ? 'nothing left out: a web page has no status bar or home indicator'
+            : 'nothing left out: no safe area view says where the status bar and the home indicator are (give --insets)'
           : `left out: ${leftOut.top} pt at the top, ${leftOut.bottom} pt at the bottom${leftOut.left + leftOut.right > 0 ? `, ${leftOut.left} pt left, ${leftOut.right} pt right` : ''} (${leftOut.from === 'given' ? 'given' : "a safe area view's insets"})`
     }`,
   )

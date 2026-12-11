@@ -94,6 +94,11 @@ export type LookContext = {
   /** The catalog component an owner name stands for (`Memo(Pill)` → Pill's entry), or null. */
   componentNamed: (owner: string) => { id: string } | null
   designName: (componentId: string) => string
+  /**
+   * A web app's tree: an element's text is its own words, so any element with text is a text, and
+   * the elements in it are still walked (spec 2026-12-11-sigma-web-canvas W9).
+   */
+  web?: boolean
 }
 
 /** A component's instance in a story's tree: the node it starts at, where in the node's started components, and the components its parent is inside. */
@@ -113,15 +118,18 @@ function startedAt(node: TreeNode, parentKeys: ReadonlySet<string>, context: Loo
   return { keys, started }
 }
 
-/** A text element: its paragraph is one block of text. */
-const isTextHost = (node: TreeNode): boolean => node.text !== null && (/Text$/.test(node.type) || node.children.length === 0)
+/** A text element: natively, its paragraph is one block of text; on the web, any element with words of its own. */
+const isTextHost = (node: TreeNode, context: LookContext): boolean => node.text !== null && (context.web === true || /Text$/.test(node.type) || node.children.length === 0)
+
+/** Whether a text's children are its own words, walked no further: natively, never on the web. */
+const endsAtText = (node: TreeNode, context: LookContext): boolean => context.web !== true && isTextHost(node, context)
 
 /** The topmost nodes of a tree where an instance of `componentId` starts, in document order. */
 export function instancesIn(root: TreeNode, componentId: string, context: LookContext, parentKeys: ReadonlySet<string> = new Set()): LookInstance[] {
   const { keys, started } = startedAt(root, parentKeys, context)
   const at = started.indexOf(componentId)
   if (at >= 0) return [{ node: root, at, parentKeys }]
-  return isTextHost(root) ? [] : root.children.flatMap((child) => instancesIn(child, componentId, context, keys))
+  return endsAtText(root, context) ? [] : root.children.flatMap((child) => instancesIn(child, componentId, context, keys))
 }
 
 /**
@@ -133,7 +141,7 @@ const shapeOf = (node: TreeNode, parentKeys: ReadonlySet<string>, startsAfter: n
   const { keys, started } = startedAt(node, parentKeys, context)
   const native = isNativeOnly(node.type)
   const style = Object.fromEntries(Object.entries(node.style).filter(([key]) => !root || !OUTER_KEYS.has(key) || (native && (key === 'width' || key === 'height'))))
-  const text = isTextHost(node)
+  const text = isTextHost(node, context)
   return {
     style,
     instances: started.slice(startsAfter).map(context.designName),
@@ -141,7 +149,7 @@ const shapeOf = (node: TreeNode, parentKeys: ReadonlySet<string>, startsAfter: n
     native: native ? node.type : null,
     asset: node.asset?.file ?? null,
     images: node.images ?? [],
-    children: text ? [] : node.children.map((child) => shapeOf(child, keys, 0, context)),
+    children: endsAtText(node, context) ? [] : node.children.map((child) => shapeOf(child, keys, 0, context)),
   }
 }
 
@@ -162,9 +170,12 @@ export function styledBoxOf(instance: { node: TreeNode; at: number; parentKeys?:
   const visit = (node: TreeNode, parentKeys: ReadonlySet<string>, startsAfter: number, root: boolean): boolean => {
     const { keys, started } = startedAt(node, parentKeys, context)
     // A component started inside it here draws this box and what it holds.
-    if (started.length > startsAfter || isTextHost(node)) return false
-    if (isNativeOnly(node.type) || node.asset !== undefined) return true
-    if (Object.keys(node.style).some((key) => !root || !OUTER_KEYS.has(key))) return true
+    if (started.length > startsAfter || endsAtText(node, context)) return false
+    // A text's style sets its words; on the web, the elements in it may still draw a box.
+    if (!isTextHost(node, context)) {
+      if (isNativeOnly(node.type) || node.asset !== undefined) return true
+      if (Object.keys(node.style).some((key) => !root || !OUTER_KEYS.has(key))) return true
+    }
     return node.children.some((child) => visit(child, keys, 0, false))
   }
   return visit(instance.node, instance.parentKeys ?? new Set(), instance.at + 1, true)

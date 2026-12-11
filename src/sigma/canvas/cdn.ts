@@ -21,12 +21,16 @@ export type CdnFetch = (url: string, init: { redirect: 'error'; signal: AbortSig
 
 const CDN_TIMEOUT_MS = 30000
 
-/** `png`, `jpg`, `gif` or `webp`, by the file's first bytes; null for anything else. */
+/** An SVG document's start: an XML declaration, comments and a doctype may come before its `<svg>`. */
+const SVG_START = /^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i
+
+/** `png`, `jpg`, `gif`, `webp` or `svg`, by the file's first bytes; null for anything else. */
 export const cdnExtensionOf = (bytes: Buffer): string | null => {
   if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png'
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg'
   if (bytes.length >= 6 && /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'gif'
   if (bytes.length >= 12 && bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp'
+  if (SVG_START.test(bytes.subarray(0, 1024).toString('utf8').replace(/^\uFEFF/, '').trimStart())) return 'svg'
   return null
 }
 
@@ -75,7 +79,7 @@ async function cdnRead(address: string, hosts: readonly string[], fetch: CdnFetc
   }
   if (bytes === null) return `larger than the ${MAX_CDN_IMAGE_BYTES} bytes an image may be`
   const ext = cdnExtensionOf(bytes)
-  return ext === null ? 'not a PNG, JPEG, GIF or WebP' : { bytes, ext }
+  return ext === null ? 'not a PNG, JPEG, GIF, WebP or SVG' : { bytes, ext }
 }
 
 /** Each address, read once, one after the other in sorted order: its bytes, or why it is not copied. */

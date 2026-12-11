@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import path from 'node:path'
 import { SECRET_PATTERNS } from '../data/pii.ts'
 import { elementRefs } from '../refs.ts'
-import type { Box, CollectedTree, NativePlatform, TreeNode } from '../types.ts'
+import type { Box, CollectedTree, Platform, TreeNode } from '../types.ts'
 
 /** The rows and columns the compare leaves out, in points: the status bar and the home indicator. */
 export type LeftOut = { top: number; right: number; bottom: number; left: number; from: 'safe area view' | 'given' }
@@ -52,7 +52,7 @@ export type BriefNode = {
 /** What the writer knows of a brief: everything but where the files are on this machine. */
 export type DrawBrief = {
   app: string
-  platform: NativePlatform
+  platform: Platform
   state: string
   /** A screen (its artboard) or a component's story (its preview in the system). */
   kind: 'screen' | 'component'
@@ -61,7 +61,12 @@ export type DrawBrief = {
   artboard: string
   /** The frame, in points of the window the state was captured in (a component's: the box its story shows it in), and pixels per point. */
   frame: { x: number; y: number; width: number; height: number; scale: number }
+  /** What the screenshot shows that the app does not draw (the status bar, the home indicator); null on the web, which has none. */
   leftOut: LeftOut | null
+  /** The state whose screenshot shows the frame, when it is not its own: a web variant's page (spec 2026-12-11-sigma-web-canvas W4). */
+  capturedIn?: string
+  /** On the web: the browser window the page was laid out in; the frame is the whole page, as tall as it is. */
+  viewport?: { width: number; height: number }
   /** The system as the artboard links it: its folder, its stylesheet, its fonts and images. */
   system: { base: string; tokens: string; fonts: { family: string; weight: number; italic: boolean; file: string }[]; images: string[] }
   tree: BriefNode
@@ -75,7 +80,7 @@ export type DrawBrief = {
 export type BriefIndex = {
   version: 2
   app: string
-  platform: NativePlatform
+  platform: Platform
   state: string
   kind: DrawBrief['kind']
   title: string
@@ -84,6 +89,7 @@ export type BriefIndex = {
   appRoot: string
   frame: DrawBrief['frame']
   leftOut: LeftOut | null
+  viewport?: DrawBrief['viewport']
   overlay: string
   seed: string | null
   read: { file: string; what: string; lines: number }[]
@@ -178,7 +184,7 @@ const briefSourceOf = (owners: readonly string[], declared: ReadonlyMap<string, 
  */
 export function briefOf(input: {
   app: string
-  platform: NativePlatform
+  platform: Platform
   state: string
   kind: DrawBrief['kind']
   title: string
@@ -196,8 +202,12 @@ export function briefOf(input: {
   /** A bundled image's copy in the system (`assets/Images/<name>`), null when the app holds none. */
   asset: (name: string) => string | null
   seed: string | null
+  /** Each element's reference, when not its place in `tree` under `state`: a web variant's elements are named in their page. */
+  refs?: ReadonlyMap<TreeNode, string>
+  /** The state whose screenshot shows the frame, when it is not `state`. */
+  capturedIn?: string
 }): DrawBrief {
-  const refs = elementRefs(input.app, input.platform, input.state, input.tree)
+  const refs = input.refs ?? elementRefs(input.app, input.platform, input.state, input.tree)
   const sources: Record<string, string> = {}
   const walk = (node: TreeNode): BriefNode => {
     const source = briefSourceOf(node.owners, input.declared)
@@ -228,7 +238,9 @@ export function briefOf(input: {
     title: input.title,
     artboard: input.artboard,
     frame: { ...input.frame, scale: input.tree.window.scale },
-    leftOut: input.kind === 'screen' ? safeAreaInsetsOf(input.tree) : null,
+    leftOut: input.kind === 'screen' && input.platform !== 'web' ? safeAreaInsetsOf(input.tree) : null,
+    ...(input.capturedIn === undefined ? {} : { capturedIn: input.capturedIn }),
+    ...(input.platform === 'web' && input.tree.window.viewport !== undefined ? { viewport: input.tree.window.viewport } : {}),
     system: { base: input.base, tokens: `${input.base}tokens.css`, fonts: input.fonts, images: input.images },
     tree,
     sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
@@ -519,10 +531,11 @@ export function writeBriefs(app: { root: string; captureDir: string }, designDir
       kind: brief.kind,
       title: brief.title,
       artboard: path.join(designDir, brief.artboard),
-      screenshot: screenshots.get(brief.state) ?? null,
+      screenshot: screenshots.get(brief.capturedIn ?? brief.state) ?? null,
       appRoot: app.root,
       frame: brief.frame,
       leftOut: brief.leftOut,
+      ...(brief.viewport === undefined ? {} : { viewport: brief.viewport }),
       overlay: overlayFileOf(app.captureDir, brief.state),
       seed: brief.seed === null ? null : path.join(folder, 'seed.html'),
       read: files.map((file) => ({ file: path.join(folder, file.name), what: file.what, lines: lineCount(file.text) })),

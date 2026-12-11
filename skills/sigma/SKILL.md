@@ -44,9 +44,11 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 
 - **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state the canvas holds is carried through as it was drawn, from the tree the capture folder's journal keeps of it, whatever code that capture was taken from.
   - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`, or run init whole.
+  - On a web app, name pages: a component's variant is drawn from its page, never captured itself, and is carried with the pages.
 
 - **It needs main with a clean tree.** An app on another branch, or with uncommitted changes, is skipped with why.
-- **It captures each React Native app whole once,** under the gate's lock. A web app is skipped for now.
+- **It captures each app whole once,** under the gate's lock: a React Native app on its devices, a web app in Chromium.
+  - A web app with no Chromium is skipped, naming `sigma install-browser`. Ask the owner before that download (see "Capture a web app").
 - **It writes `<design>/<app>/`** in the hub: the `design` folder of the `sigma` block, `sigma/design` by default.
   - `system/project/`: the Design System. Tokens from the app's look, one component per catalog component, its stories as variants, grouped by level then folder. It is synced from code: its page is read-only.
   - `screens/project/`: the screens canvas. One artboard per screen state, a page per route folder, the system installed.
@@ -67,6 +69,13 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 - **Sigma draws no element itself.** Every screen and every component story is the model pass's. The bundle's components render only the children they are given.
 - **The fonts are the app's own:** the app config's font list, as literals or a list mapped to paths, and the fonts the root layout or a module it imports loads.
 - **The images are the app's own:** each bundled image, from the assets folder, else from the `require` or `import` that loads it anywhere in the app.
+- **A web app's pages are its screens.** Its spec is `docs/specs/2026-12-11-sigma-web-canvas-design.md` in the plugin.
+  - Each captured page state is an artboard: each viewport, locale and data scenario the capture config names. It is the viewport wide and the whole page tall, at most 8,000 pt.
+  - Its fonts and images are those the pages drew from the app's own server. The capture keeps them by content in the capture folder (`fonts/`, `assets/`) while the dev server runs, and the tree names them.
+  - An image from another host follows the asset CDN rule below: the host is the web capture config's `assets.host`.
+- **A web app's components are found on its pages.** Each look of a component is a variant, told apart by its tree alone: its words and its pixels are aside, so a button in two locales is one variant.
+  - Each variant is its own state, `<page state>--<component>[-n]`, drawn at its first instance: its frame is that instance's box, its brief the instance's elements, named by their references in the page, with the page's screenshot.
+  - Its tree hash is the instance's, in its own frame's points: a component that only moves on the page keeps its drawing.
 - **Each element carries its reference** in `data-sigma-ref` once the model drew it. See "Copy for Claude".
 - **The Design System flags what the code could improve,** in each component's README and in the system's:
   - **Layer:** a component whose file imports one of a higher level (an atom using a molecule). The build config's `components.levels` order is the rank, low to high: atoms first. `other`, route pages and a level the config does not name are never flagged.
@@ -105,10 +114,12 @@ The session runs it, after init and after each rewrite that leaves a frame to dr
 
 `compare-artboard` draws the frame offline in Sigma's Chromium (else the machine's Chrome), at the device's size and density:
 
+- **A web page** is compared whole: it has no status bar or home indicator, so no `--insets` hint is given.
 - **A screen** is compared with its screenshot, less the status bar and the home indicator. Their rows are the insets of a safe area view that covers the window: its children's edges, less their own margins and its own padding. Else `--insets`.
 - **A component's story** is compared in the box its story shows it in: the screenshot is cut to it.
 - **The share:** a pixel differs when a channel is more than 16 of 255 apart. The target is 1.5%.
 - **The texts:** each text of the tree must be live text in the drawing, in order, its glyphs within its captured box grown by 8 points. Each one missing or out of place is named by its reference.
+  - On the web, an element's text is its own: a paragraph and the link inside it are two texts.
   - A text no one sees is missing: transparent, hidden, or under an opacity of 0.05 or less.
   - Runs of one block with no space between them are one word (`Hel<b>lo</b>`).
 - **The regions** that differ, in points. One holding more than 2,000 square points of difference is a block left out, whatever the share. The glyphs of each text in place grow no region, and neither does an image slot the drawing leaves grey.

@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { FIXTURES, SIGMA, needsChromium, sigma } from './support.mjs'
 
 const WEB_APP = path.join(FIXTURES, 'web-app')
@@ -91,6 +92,25 @@ test('a web capture opens every page in each locale and viewport, and writes the
   assert.equal(desktopHeading.style.fontSize, 48, 'clamp(32px, 6vw, 72px) at 800 px wide')
   assert.deepEqual(nodes.find((node) => node.className === 'band').gradients.map((gradient) => gradient.stops.map((stop) => stop.color)), [['rgb(17, 24, 39)', 'rgb(250, 250, 250)']])
   assert.ok(lines.some((line) => /^\[1\/\d+\] web en-about--390x844 captured/.test(line)), lines.join('\n'))
+})
+
+test('a web capture keeps the font and the same-origin image a page drew, by content, and its tree names them', { skip: NEEDS_CHROMIUM, timeout: 120000 }, async () => {
+  const out = mkdtempSync(path.join(tmpdir(), 'sigma-web-capture-'))
+  const lines = []
+  const config = { ...configFor(out), viewports: [{ width: 390, height: 844, scale: 2 }], locales: { segment: '[lng]', values: ['en'] } }
+  const code = await sigma.runWebCapture({ args: { ...argsFor(out), only: 'about|terms' }, config, log: (line) => lines.push(line), warn: (line) => lines.push(line) })
+  assert.equal(code, 0, lines.join('\n'))
+  const font = readFileSync(path.join(WEB_APP, 'public', 'fonts', 'fixture.ttf'))
+  const logo = readFileSync(path.join(WEB_APP, 'public', 'images', 'logo.svg'))
+  const fontFile = `fonts/${createHash('sha256').update(font).digest('hex').slice(0, 16)}.ttf`
+  const logoFile = `assets/${createHash('sha256').update(logo).digest('hex').slice(0, 16)}.svg`
+  const about = JSON.parse(readFileSync(path.join(out, 'trees', 'web', 'en-about--390x844.json'), 'utf8'))
+  assert.deepEqual(about.web, { images: { '/images/logo.svg': { file: logoFile } }, fonts: [{ family: 'Fixture', weight: 400, italic: false, file: fontFile }] })
+  assert.deepEqual(readFileSync(path.join(out, fontFile)), font)
+  assert.deepEqual(readFileSync(path.join(out, logoFile)), logo)
+  // A page that loads no font of its own and draws no image of its own keeps nothing; the image of another host is not its own.
+  const terms = JSON.parse(readFileSync(path.join(out, 'trees', 'web', 'terms--390x844.json'), 'utf8'))
+  assert.deepEqual(terms.web, { images: {}, fonts: [] })
 })
 
 test('a web capture refuses a production build: the run stops and names it', { skip: NEEDS_CHROMIUM, timeout: 120000 }, async () => {

@@ -1,0 +1,236 @@
+{
+  "schema": 1,
+  "spec": "docs/specs/2026-12-11-sigma-web-canvas-design.md",
+  "data": [],
+  "architecture": [],
+  "reach": [
+    {
+      "id": "init-skip",
+      "target": "def:src/sigma/canvas/init.ts#initSkip",
+      "disposition": "change",
+      "why": "W1: the kind no longer skips; a web app with no Chromium is refused before its capture.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "init-cleanup",
+      "target": "def:src/sigma/canvas/init.ts#runInitCleanup",
+      "disposition": "change",
+      "why": "W1: cleanup no longer skips a web app.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "canvas-platform",
+      "target": "def:src/sigma/canvas/writer.ts#canvasPlatformOf",
+      "disposition": "change",
+      "why": "W1: a web capture's platform is web.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "canvas-input",
+      "target": "file:src/sigma/canvas/input.ts",
+      "disposition": "change",
+      "why": "W1: the platform type takes web.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "brief",
+      "target": "file:src/sigma/canvas/brief.ts",
+      "disposition": "change",
+      "why": "W6, W10: no inset on the web; the brief names the platform, the viewport and the page height.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "compare",
+      "target": "file:src/sigma/canvas/artboard-compare.ts",
+      "disposition": "change",
+      "why": "W6, W9: no inset hint for a web state; on the web a text is any node with its own text.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "improve",
+      "target": "file:src/sigma/canvas/improve.ts",
+      "disposition": "change",
+      "why": "W9: the text host rule on the web.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "hash",
+      "target": "file:src/sigma/canvas/hash.ts",
+      "disposition": "change",
+      "why": "W7, W8: a web state's hash takes its images' and fonts' content hashes.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "cdn",
+      "target": "file:src/sigma/canvas/cdn.ts",
+      "disposition": "change",
+      "why": "W8: the web capture config's asset host.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "web-run",
+      "target": "file:src/sigma/drivers/web/run.ts",
+      "disposition": "change",
+      "why": "W7, W8: the fonts and images the page loaded are kept by content while the dev server runs.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "web-collector",
+      "target": "file:src/sigma/drivers/web/collector.ts",
+      "disposition": "change",
+      "why": "W8: the tree's images name the kept file.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "store",
+      "target": "file:src/sigma/capture/store.ts",
+      "disposition": "change",
+      "why": "W7, W8: the capture folder's fonts/ and assets/.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "cli",
+      "target": "file:src/sigma/cli.ts",
+      "disposition": "change",
+      "why": "W1: usage says every app, not per React Native app.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "skill",
+      "target": "file:skills/sigma/SKILL.md",
+      "disposition": "change",
+      "why": "Docs drift: a web app is no longer skipped.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "draw",
+      "target": "file:skills/sigma/draw.md",
+      "disposition": "change",
+      "why": "W10: the web section.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "web-catalog",
+      "target": "file:src/sigma/catalog/web-catalog.ts",
+      "disposition": "change",
+      "why": "W3 to W5: the variant's own id, its instance path, the look key without pixels.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "writer-components",
+      "target": "def:src/sigma/canvas/writer.ts#writeCanvas",
+      "disposition": "change",
+      "why": "W4: a web variant's frame, tree and hash are its instance's.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "rewrite",
+      "target": "file:src/sigma/canvas/rewrite.ts",
+      "disposition": "unaffected",
+      "why": "Keys states by id; with W3 each id is one state.",
+      "origin": "planned"
+    },
+    {
+      "id": "mcp",
+      "target": "file:src/sigma/mcp/tools.ts",
+      "disposition": "unaffected",
+      "why": "Platform-generic; with W3 the first id found is the only one.",
+      "origin": "planned"
+    },
+    {
+      "id": "changes-canvas",
+      "target": "file:src/reel/changes-canvas.ts",
+      "disposition": "unaffected",
+      "why": "Dropped web pages as a component's story only because ids collided; W3 ends that.",
+      "origin": "planned"
+    },
+    {
+      "id": "today",
+      "target": "file:src/design/today.ts",
+      "disposition": "unaffected",
+      "why": "Refused a web page as a component state only because ids collided; W3 ends that.",
+      "origin": "planned"
+    },
+    {
+      "id": "recapture",
+      "target": "file:src/sigma/recapture.ts",
+      "disposition": "unaffected",
+      "why": "Kind-agnostic: rewrites the canvas wherever sigma.json exists.",
+      "origin": "planned"
+    },
+    {
+      "id": "refresh",
+      "target": "file:src/sigma/gate/refresh.ts",
+      "disposition": "unaffected",
+      "why": "Kind-agnostic; with W5 it gives the variants init gave.",
+      "origin": "planned"
+    },
+    {
+      "id": "pr",
+      "target": "file:src/sigma/canvas/pr.ts",
+      "disposition": "unaffected",
+      "why": "Kind-agnostic; with W5 it gives the variants init gave.",
+      "origin": "planned"
+    },
+    {
+      "id": "refs",
+      "target": "file:src/sigma/refs.ts",
+      "disposition": "unaffected",
+      "why": "Already accepts web references.",
+      "origin": "planned"
+    },
+    {
+      "id": "board",
+      "target": "file:src/sigma/build.ts",
+      "disposition": "change",
+      "why": "W5: the board's web variants are keyed by look alone, named in S2's PR.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "reach-variants",
+      "target": "file:src/sigma/reach.ts",
+      "disposition": "unaffected",
+      "why": "Reads each catalog variant's storyId as a state to capture: on the web it stays the page's state id, and the canvas's variant id is the writer's alone (W3).",
+      "origin": "planned"
+    },
+    {
+      "id": "design-check",
+      "target": "file:src/design/check.ts",
+      "disposition": "unaffected",
+      "why": "Collects the catalog's variant ids as the states a design may name: the pages', as before (W3).",
+      "origin": "planned"
+    },
+    {
+      "id": "init-carried",
+      "target": "def:src/sigma/canvas/init.ts#carriedThrough",
+      "disposition": "change",
+      "why": "`--only` refused a web app's component variants, which no capture takes: they are carried with the pages (S3).",
+      "origin": "planned"
+    },
+    {
+      "id": "catalog-from-code",
+      "target": "def:src/sigma/build.ts#catalogFromCode",
+      "disposition": "change",
+      "why": "A web app's components are found on the pages carried from the journal too, else `--only` drops the variants of the pages it did not capture (S3).",
+      "origin": "planned"
+    }
+  ]
+}
