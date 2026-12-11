@@ -105,8 +105,9 @@ test('without the owner’s yes in the hub, nothing is replayed: the pages that 
     [
       ['en-about--390x844', 'captured', null],
       ['en-team-ada--filled--390x844', 'captured', null],
-      ['lng-news', 'quarantined', 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)'],
+      // Pages are listed in code-point order of their routes, the same on every platform: guild before news.
       ['lng-guild-slug', 'quarantined', 'needs data: reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts), which captures do not replay (sigma setup asks)'],
+      ['lng-news', 'quarantined', 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)'],
     ],
   )
 })

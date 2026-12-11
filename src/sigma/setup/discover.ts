@@ -14,6 +14,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { plural } from '../compare.ts'
+import { byCodePoint } from '../types.ts'
 import type {
   AppKind,
   CreativeCandidate,
@@ -607,7 +608,7 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
 export type DiscoveredPage = { route: string; file: string; reaches: string[]; renders: string[] }
 
 /**
- * Every page of the app at `root` (sorted by route), its data sources and its router's folder: what
+ * Every page of the app at `root` (sorted by route in code-point order, so every platform lists them alike), its data sources and its router's folder: what
  * the web driver plans its states from, and the React Native driver its route states. A page reaches what it imports, and what the layouts and templates of its
  * folders import (they wrap it), transitively.
  */
@@ -656,7 +657,7 @@ export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSour
       .map((page) => {
         const starts = [page.file, ...wrappers(page.file)]
         return { route: page.route, file: page.file, reaches: reachOf(starts), renders: directOf(starts) }
-      }).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
+      }).sort((a, b) => byCodePoint(a.route, b.route) || byCodePoint(a.file, b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
     routesDir: routeFiles.dir,
   }

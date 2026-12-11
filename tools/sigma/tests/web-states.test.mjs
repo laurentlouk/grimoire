@@ -173,3 +173,9 @@ test('a page reaching a source captures do not replay, or named by no scenario, 
     ['u-id--filled', 'scenario filled gives 2 values for [id] of /u/[id], which takes one'],
   ])
 })
+
+test('discoverPages lists the pages in code-point order of their routes, the same on every platform (no locale-aware compare)', () => {
+  const routes = sigma.discoverPages(path.join(FIXTURES, 'web-data-app')).pages.map((page) => page.route)
+  assert.deepEqual(routes, ['/[lng]/about', '/[lng]/guild/[[...slug]]', '/[lng]/news', '/[lng]/team/[member]'])
+  assert.deepEqual(routes, [...routes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+})

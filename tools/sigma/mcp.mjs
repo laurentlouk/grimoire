@@ -481,6 +481,26 @@ function readExplanations(file) {
   return value.map((entry) => ({ section: entry.section, key: entry.key, reason: entry.reason }))
 }
 
+// ── src/sigma/types.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · the shapes a capture folder holds
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  A capture folder: `manifest.json` (one record per story and platform), the element tree of
+//  each captured story (`trees/<platform>/<id>.json`), the screenshots (`images/<hash>.png`) and
+//  the clips (`clips/<hash>.mp4`). Boxes are in points, in window coordinates: the screenshot's
+//  pixels divided by the device's density. On the web a point is a CSS pixel, and the window is
+//  the whole page (a page is captured full length), its top left at the document's.
+
+/** Every platform, in the order every list of the board shows them. */
+const PLATFORMS = ['ios', 'android', 'web']
+
+/** The native platforms `sigma capture` takes when no one platform is given (`--platform both`, its default). */
+const BOTH_NATIVE = ['ios', 'android']
+
+/** Code-point order, as every sorted list of the catalog is. */
+const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
 // ── src/sigma/setup/discover.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · setup · discover: what each app of a hub is, read from its files
@@ -1062,7 +1082,7 @@ function discoverApp(root, name, repo, skip = []) {
 // ── a web app's pages, and what each reaches ──
 
 /**
- * Every page of the app at `root` (sorted by route), its data sources and its router's folder: what
+ * Every page of the app at `root` (sorted by route in code-point order, so every platform lists them alike), its data sources and its router's folder: what
  * the web driver plans its states from, and the React Native driver its route states. A page reaches what it imports, and what the layouts and templates of its
  * folders import (they wrap it), transitively.
  */
@@ -1111,7 +1131,7 @@ function discoverPages(root) {
       .map((page) => {
         const starts = [page.file, ...wrappers(page.file)]
         return { route: page.route, file: page.file, reaches: reachOf(starts), renders: directOf(starts) }
-      }).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
+      }).sort((a, b) => byCodePoint(a.route, b.route) || byCodePoint(a.file, b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
     routesDir: routeFiles.dir,
   }
@@ -1529,26 +1549,6 @@ const cropRaster = (raster, rect) => {
   }
   return { width, height, rgba }
 }
-
-// ── src/sigma/types.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · the shapes a capture folder holds
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A capture folder: `manifest.json` (one record per story and platform), the element tree of
-//  each captured story (`trees/<platform>/<id>.json`), the screenshots (`images/<hash>.png`) and
-//  the clips (`clips/<hash>.mp4`). Boxes are in points, in window coordinates: the screenshot's
-//  pixels divided by the device's density. On the web a point is a CSS pixel, and the window is
-//  the whole page (a page is captured full length), its top left at the document's.
-
-/** Every platform, in the order every list of the board shows them. */
-const PLATFORMS = ['ios', 'android', 'web']
-
-/** The native platforms `sigma capture` takes when no one platform is given (`--platform both`, its default). */
-const BOTH_NATIVE = ['ios', 'android']
-
-/** Code-point order, as every sorted list of the catalog is. */
-const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 // ── src/sigma/reach.ts
 // ════════════════════════════════════════════════════════════════════════════
@@ -2537,4 +2537,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 479f4c55a407cd2d3dcf6eafaa6b4ba1f9eec0e5829cc477469659f96da442f1 · body e6d3d6daf5ee602fb8163f3de8e4964be79c5de38bc69bc1d61793d17468f466 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 1640cbd3343738d779988e3f78b6cdf927fbd91377790b89bdf907880e274185 · body 627a4bc46632c96a8bf2476d35731502a45d19c6706671c3c691f83e1be3132d · from src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

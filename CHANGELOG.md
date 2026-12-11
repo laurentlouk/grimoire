@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.118.0 — Sigma: the web capture lists quarantined states in the same order on every platform
+
+`discoverPages` (`src/sigma/setup/discover.ts`) sorted pages by `localeCompare`, whose order of punctuation such as `[[...slug]]` depends on the platform's ICU data. On macOS the quarantined `guild` page came after `news`, on Linux before it, so a test failed on one and passed on the other.
+
+- Pages are sorted by route, then file, in code-point order (`byCodePoint`), the same everywhere.
+- `web-data-capture.test.mjs` expected the order the Linux locale produced. It now expects code-point order (guild before news), and `web-states.test.mjs` pins the order without needing Chromium.
+
 ## 0.115.0 — Prototypes' designs and measured deltas: video in draws what each variant changed
 
 A prototype's variants were shown by their screens and their decisions alone. Now each variant's branch is measured into a delta, and video in draws it (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D11; issue #237, slice 7 of #230).
