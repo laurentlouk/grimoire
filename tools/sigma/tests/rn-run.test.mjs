@@ -77,9 +77,10 @@ const CHANNEL = { assetHosts: ['asset.example.com'], screenTitles: ['Screens/'],
 /**
  * A launcher over fakes that log every step: `selectFails` selects fail before the app answers;
  * `coldFor` selects time out (408) as the control server answers before the app first connects, its
- * bundle still building.
+ * bundle still building; `coldEach` selects after every launch time out the same way, as a
+ * relaunched app loads its bundle again (the control server answers it as it answers a hung one).
  */
-const launcherWith = ({ selectFails = 0, configure = async () => undefined, launchFails = false, unrendered = [], connectAfter = 0, coldFor = 0 } = {}) => {
+const launcherWith = ({ selectFails = 0, configure = async () => undefined, launchFails = false, unrendered = [], connectAfter = 0, coldFor = 0, coldEach = 0 } = {}) => {
   const steps = []
   let selects = 0
   // Selects since the app was last launched: the first `connectAfter` find no app connected yet.
@@ -104,7 +105,7 @@ const launcherWith = ({ selectFails = 0, configure = async () => undefined, laun
         steps.push(`select ${id}`)
         sinceLaunch += 1
         if (selects <= selectFails || sinceLaunch <= connectAfter) throw new Error('select-story-sync failed (503): no app connected')
-        if (selects <= coldFor) throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
+        if (selects <= coldFor || sinceLaunch <= connectAfter + coldEach) throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
         // A story that never renders leaves the app hung until it is launched again.
         if (unrendered.includes(id)) hung = true
         if (hung) throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
@@ -161,21 +162,37 @@ describe('createLauncher', () => {
     )
   })
 
-  it('relaunches an app that showed a story before and probes the next story when the probe story does not render (408): the run is not ended by it', async () => {
+  it('relaunches an app that showed a story before and probes the next story when the probe story does not render (408) in 60 s: the run is not ended by it', async () => {
     const unrendered = []
     const { launch, steps } = launcherWith({ unrendered })
-    // The first launch: the app shows its probe story, so it is connected.
+    // The first launch: the app shows its probe story.
     await launch()
     steps.length = 0
     unrendered.push('atoms-pill--time')
+    await launch()
+    const launchSteps = ['run xcrun simctl terminate UDID com.example.app', 'run xcrun simctl openurl UDID example://expo-development-client/']
+    // 12 time-outs of the probe, 5 s apart (11 waits), then the app launched again and the next probe asked.
+    const waited = Array.from({ length: 11 }, () => ['select atoms-pill--time', 'sleep 5000']).flat()
+    assert.deepEqual(steps, [...launchSteps, ...waited, 'select atoms-pill--time', ...launchSteps, 'select atoms-badge--default', `configure ${JSON.stringify(CHANNEL)}`])
+  })
+
+  it('waits for a relaunched app to load its bundle: once the app showed a story, the time-outs (408) after a relaunch are the cold app, not a hang', async () => {
+    // Every launch, the first 3 selects time out while the app loads its bundle again.
+    const { launch, steps } = launcherWith({ coldEach: 3 })
+    await launch()
+    steps.length = 0
+    // The capture loop's restart (restartEvery): the app showed stories, and is launched again.
     await launch()
     assert.deepEqual(steps, [
       'run xcrun simctl terminate UDID com.example.app',
       'run xcrun simctl openurl UDID example://expo-development-client/',
       'select atoms-pill--time',
-      'run xcrun simctl terminate UDID com.example.app',
-      'run xcrun simctl openurl UDID example://expo-development-client/',
-      'select atoms-badge--default',
+      'sleep 5000',
+      'select atoms-pill--time',
+      'sleep 5000',
+      'select atoms-pill--time',
+      'sleep 5000',
+      'select atoms-pill--time',
       `configure ${JSON.stringify(CHANNEL)}`,
     ])
   })
@@ -187,9 +204,14 @@ describe('createLauncher', () => {
     steps.length = 0
     unrendered.push('atoms-pill--time', 'atoms-badge--default')
     await assert.rejects(launch(), {
-      message: `The app rendered no story after 3 relaunches: each probe story timed out (last: select-story-sync 'atoms-badge--default' failed (408): Story "atoms-badge--default" did not render in time)`,
+      message: `The app rendered no story after 3 relaunches, each waited 60 s: each probe story timed out (last: select-story-sync 'atoms-badge--default' failed (408): Story "atoms-badge--default" did not render in time)`,
     })
-    assert.deepEqual(steps.filter((step) => step.startsWith('select')), ['select atoms-pill--time', 'select atoms-badge--default', 'select atoms-pill--time', 'select atoms-badge--default'])
+    // 4 launches, each asking its probe 12 times: the probes rotate.
+    const twelve = (id) => Array.from({ length: 12 }, () => `select ${id}`)
+    assert.deepEqual(
+      steps.filter((step) => step.startsWith('select')),
+      [...twelve('atoms-pill--time'), ...twelve('atoms-badge--default'), ...twelve('atoms-pill--time'), ...twelve('atoms-badge--default')],
+    )
     assert.equal(steps.filter((step) => step.includes('terminate')).length, 4)
   })
 
@@ -224,7 +246,7 @@ describe('createLauncher', () => {
     assert.deepEqual([...new Set(never.steps.filter((step) => step.startsWith('select')))], ['select atoms-pill--time', 'select atoms-badge--default'])
   })
 
-  it('gives a relaunched app all 30 tries to connect: the tries before a probe timed out are not counted against it', async () => {
+  it('gives a relaunched app all 30 tries to connect and 60 s to show its probe: the two waits are counted apart', async () => {
     // 29 tries before the app connects, on each launch. Once it showed a story, the first probe of a relaunch does not render.
     const unrendered = []
     const { launch, steps } = launcherWith({ connectAfter: 29, unrendered })
@@ -233,7 +255,9 @@ describe('createLauncher', () => {
     unrendered.push('atoms-pill--time')
     await launch()
     assert.equal(steps.filter((step) => step.includes('terminate')).length, 2)
-    assert.equal(steps.filter((step) => step === 'sleep 5000').length, 58)
+    // 29 waits to connect and 11 between the probe's 12 time-outs, then 29 waits to connect again.
+    assert.equal(steps.filter((step) => step === 'sleep 5000').length, 29 + 11 + 29)
+    assert.equal(steps.filter((step) => step === 'select atoms-pill--time').length, 29 + 12)
     assert.deepEqual(steps.slice(-2), ['select atoms-badge--default', `configure ${JSON.stringify(CHANNEL)}`])
   })
 

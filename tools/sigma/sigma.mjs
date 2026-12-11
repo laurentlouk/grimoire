@@ -8284,12 +8284,13 @@ const failedStates = (manifest, keys) =>
  * sign the app was stuck on one screen (an error left over every story captured after it), not
  * that the stories look alike. Hidden or empty stories that are far apart share a blank image
  * legitimately, so only a run counts, and only one of at least `minRun` stories with 3
- * different titles.
+ * different titles. `platforms`: only the runs on these, the platforms a capture took; the manifest
+ * also holds the journal's results of the others, each checked when it was captured.
  */
-const repeatedImageRuns = (stories, minRun = 5) => {
+const repeatedImageRuns = (stories, minRun = 5, platforms) => {
   const runs = []
   let current = null
-  for (const entry of stories) {
+  for (const entry of platforms === undefined ? stories : stories.filter((story) => platforms.includes(story.platform))) {
     const hash = entry.status === 'captured' ? (entry.image?.hash ?? null) : null
     if (hash === null) {
       current = null
@@ -8553,25 +8554,43 @@ const createHttpControl = (baseUrl, fetchFn) => ({
 /** How a screenshot command runs: stopped with `signal`, and past `limitMs` (the longest settling takes). */
 const bounded = (signal, limitMs) => ({ ...(signal === undefined ? {} : { signal }), ...(limitMs === undefined ? {} : { timeoutMs: limitMs }) })
 
+/** How many times a screenshot command is tried: a device under load can fail one (`adb exec-out` killed at its limit), and the next works. */
+const SCREENSHOT_TRIES = 3
+
+/**
+ * `once`, tried again when it fails, up to SCREENSHOT_TRIES in a row; the last failure is thrown.
+ * Once `signal` aborts (settle gave up on the call), it is not tried again.
+ */
+async function tried(signal, once) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await once()
+    } catch (error) {
+      if (attempt >= SCREENSHOT_TRIES || signal?.aborted === true) throw error
+    }
+  }
+}
+
 const createIosDevice = (simulator, run, scratch, limitMs) => ({
   platform: 'ios',
   label: simulator.label,
-  screenshot: async (signal) => {
-    const file = scratch()
-    try {
-      await run('xcrun', ['simctl', 'io', simulator.udid, 'screenshot', '--type=png', file.path], bounded(signal, limitMs))
-    } catch (error) {
-      file.discard?.()
-      throw error
-    }
-    return file.take()
-  },
+  screenshot: (signal) =>
+    tried(signal, async () => {
+      const file = scratch()
+      try {
+        await run('xcrun', ['simctl', 'io', simulator.udid, 'screenshot', '--type=png', file.path], bounded(signal, limitMs))
+      } catch (error) {
+        file.discard?.()
+        throw error
+      }
+      return file.take()
+    }),
 })
 
 const createAndroidDevice = (emulator, run, limitMs) => ({
   platform: 'android',
   label: emulator.label,
-  screenshot: (signal) => run('adb', ['-s', emulator.serial, 'exec-out', 'screencap', '-p'], bounded(signal, limitMs)),
+  screenshot: (signal) => tried(signal, () => run('adb', ['-s', emulator.serial, 'exec-out', 'screencap', '-p'], bounded(signal, limitMs))),
 })
 
 // ── src/sigma/drivers/rn/discover.ts
@@ -9422,7 +9441,7 @@ const quarantineExclusion = (appRoot, quarantineFile) => {
   return relative.startsWith('..') || path.isAbsolute(relative) ? null : relative.split(path.sep).join('/')
 }
 
-/** How long a launch waits on answers that are not a story nor a time-out (no app connected yet): this many tries, this far apart. */
+/** How long a launch waits on answers that are not a story nor a time-out (no app connected yet, the server down): this many tries, this far apart. */
 const APP_WAIT_TRIES = 30
 const APP_WAIT_MS = 5000
 /**
@@ -9431,17 +9450,14 @@ const APP_WAIT_MS = 5000
  */
 const CONFIGURE_TRIES = 6
 
-/**
- * Launches after a probe story did not render before the launch fails. The app showed a story
- * before, so it is hung on this one: waiting does not help, a relaunch and another story may.
- */
+/** Relaunches a launch makes, each with the next probe story, before it fails. */
 const PROBE_RELAUNCHES = 3
 
 /**
- * Time-outs (408) a launch waits for before the app first showed a story: 12, 5 s apart, so 60 s.
- * The control server answers a cold app (no app connected yet, its bundle still building) and an
- * app hung on its first story alike, and has no other sign of a connection: past them, the app is
- * taken as hung and launched again with the next probe.
+ * Time-outs (408) each launch waits for: 12, 5 s apart, so 60 s. The control server answers a cold
+ * app (its bundle still loading, after the first launch as after every relaunch) and an app hung on
+ * the probe story alike, and has no other sign of a connection: past them, the app is taken as hung
+ * and launched again with the next probe.
  */
 const COLD_WAIT_TRIES = 12
 
@@ -9449,20 +9465,19 @@ const COLD_WAIT_TRIES = 12
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
  * app that was not running, is no error), then a select of a probe story until the app shows it
  * (it connects to the control server a while after it launches), then the project's values sent
- * and applied. Until the app first shows a story, the control server's 408 cannot tell a cold app
- * from one hung on its first story: each launch waits COLD_WAIT_TRIES of them (a bundle still
- * building), then launches the app again and asks the next probe. Once it showed one, a probe that
- * does not render in time left the app hung: it is launched again at once and the next probe story
- * asked. Either way, up to PROBE_RELAUNCHES times. A relaunched
- * app starts with no values, so every launch sends them again, until it takes them. An app that
- * never took them lacks the hook (the channel's reason says so); one that took them on an earlier
- * launch is still loading or stuck, and the error says that instead.
+ * and applied. Every launch starts a cold app, so the control server's 408 cannot tell it from one
+ * hung on the probe: each launch waits COLD_WAIT_TRIES of them, then launches the app again and
+ * asks the next probe, up to PROBE_RELAUNCHES times. An app that showed stories before is no
+ * exception: the capture loop's restarts and its relaunches of a hung app start it cold too. A
+ * relaunched app starts with no values, so every launch sends them again, until it takes them. An
+ * app that never took them lacks the hook (the channel's reason says so); one that took them on an
+ * earlier launch is still loading or stuck, and the error says that instead.
  */
 const createLauncher = (deps
 ) => {
   let configuredBefore = false
-  // Whether the app showed a story since this launcher was made: before, a 408 is no app yet.
-  let connected = false
+  // Whether the app showed a story since this launcher was made: only the error a failed launch ends with reads it.
+  let shownBefore = false
   const launchCommands = async () => {
     for (const [cmd, ...args] of deps.commands) await deps.run(cmd, args).catch(() => undefined)
   }
@@ -9473,44 +9488,39 @@ const createLauncher = (deps
     // launch, and each relaunch the capture loop asks for, has its own PROBE_RELAUNCHES. Using them
     // up throws, and the throw ends the run (its results are saved for --resume).
     let relaunches = 0
-    // Tries of the app since it was last launched: a relaunched app gets all APP_WAIT_TRIES to connect.
-    let attempt = 0
-    // Time-outs since the app was last launched, while it has shown no story yet.
+    // Since the app was last launched: the answers that were neither a story nor a time-out, and
+    // the time-outs. Each has its own count, so neither wait cuts the other short.
+    let waits = 0
     let cold = 0
     for (;;) {
-      attempt += 1
       const probe = deps.probeIds[relaunches % deps.probeIds.length]
       try {
         await deps.control.selectStory(probe)
-        connected = true
+        shownBefore = true
         break
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         if (isRenderTimeout(message)) {
-          if (!connected) cold += 1
-          if (connected || cold >= COLD_WAIT_TRIES) {
+          cold += 1
+          if (cold >= COLD_WAIT_TRIES) {
+            const waited = (COLD_WAIT_TRIES * APP_WAIT_MS) / 1000
             if (relaunches >= PROBE_RELAUNCHES) {
               throw new Error(
-                connected
-                  ? `The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`
-                  : `The app showed no story on ${PROBE_RELAUNCHES + 1} launches, each waited ${(COLD_WAIT_TRIES * APP_WAIT_MS) / 1000} s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: ${message})`,
+                shownBefore
+                  ? `The app rendered no story after ${PROBE_RELAUNCHES} relaunches, each waited ${waited} s: each probe story timed out (last: ${message})`
+                  : `The app showed no story on ${PROBE_RELAUNCHES + 1} launches, each waited ${waited} s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: ${message})`,
               )
             }
             relaunches += 1
-            attempt = 0
+            waits = 0
             cold = 0
             await launchCommands()
             continue
           }
+        } else {
+          waits += 1
+          if (waits >= APP_WAIT_TRIES) throw error
         }
-        // `attempt` counts every try of this launch, time-outs and other answers (no app connected, the
-        // server down) alike; `cold`, the time-outs alone, before the app first showed a story. A
-        // time-out relaunches at once after a story, and at the COLD_WAIT_TRIES-th before one; a
-        // relaunch starts both counts again; past PROBE_RELAUNCHES, one that would relaunch ends the
-        // launch instead. Any try that did not relaunch is followed by a wait, unless it was the
-        // APP_WAIT_TRIES-th: then the launch ends with that try's error as it came. With time-outs and
-        // other answers taking turns, that error can be a time-out: `cold` had not reached its count.
-        if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
     }
@@ -9724,7 +9734,8 @@ const runCapture = async (options) => {
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   if (manifest.timing !== undefined) options.onTiming?.(manifest.timing)
-  const stuck = repeatedImageRuns(manifest.stories)
+  // The platforms this run took: a --platform ios run is not failed by the journal's Android results.
+  const stuck = repeatedImageRuns(manifest.stories, undefined, args.platforms)
   for (const group of stuck) {
     warn(
       `${group.platform}: ${group.ids.length} stories in a row show the same image ${group.hash} (${group.ids[0]} to ${group.ids[group.ids.length - 1]}): the app was probably stuck on one screen`,
@@ -16285,7 +16296,11 @@ function initDeleteBut(dirs, keep) {
 const initListed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
 
 /** What the capture is asked for: the app whole, or only `only`, every other state of the canvas kept. */
-const captureWhat = (only) => (only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`)
+const captureWhat = (only, platform) =>
+  `${only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`}${platform === null ? '' : `, on ${platform}`}`
+
+/** The platform a React Native app is captured on alone, as `--platform` says; null for both, and for a web app. */
+const capturedOn = (app, options) => (initIsWeb(app) ? null : (options.platform ?? null))
 
 /**
  * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
@@ -16329,10 +16344,11 @@ async function initApp(app, hub, options) {
       }
     }
   }
-  log(`${app.name}: capturing ${captureWhat(only)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
+  const platformAlone = capturedOn(app, options)
+  log(`${app.name}: capturing ${captureWhat(only, platformAlone)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
   if (only === null) prepareWholeCapture(app, version.versionKey, resume)
   markCapture(app, version.versionKey, at)
-  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? [] : ['--only', onlyPattern(only)])]
+  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? [] : ['--only', onlyPattern(only)]), ...(platformAlone === null ? [] : ['--platform', platformAlone])]
   const exit = await captureResumingOnce({ capture, args, resume, log, name: app.name })
   if (exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${exit}): nothing written; its pictures are kept for sigma init --resume` }
   endCapture(app)
@@ -16403,7 +16419,7 @@ async function runInit(options) {
       work.push({ at: entries.length, app })
       entries.push(
         options.dryRun
-          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null)}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
+          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null, capturedOn(app, options))}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
           : { name: app.name, skipped: 'not written: the run stopped before it' },
       )
     }
@@ -18923,7 +18939,7 @@ async function runCanvasPr(options) {
 //        it is warned about on stderr, and the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
-//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]
+//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]
 //      → after setup, per app on main with a clean tree (a web app needs Chromium): one whole capture
 //        under the gate's lock, then the app's Design System and screens canvas written as Claude Design files
 //        in <design>/<app>/ (system/, screens/, sigma.json; the sigma block's `design`, default
@@ -19794,7 +19810,7 @@ async function canvasMain(args) {
   }
 }
 
-const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
 
 /** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
 async function initMain(args) {
@@ -19809,7 +19825,7 @@ async function initMain(args) {
       continue
     }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait', '--only'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--only', '--platform'].includes(flag) || value === undefined || value.startsWith('--') || (flag === '--platform' && value !== 'ios' && value !== 'android')) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
@@ -19834,7 +19850,7 @@ async function initMain(args) {
     return 2
   }
   if (switches.has('--cleanup')) {
-    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || only.length > 0) {
+    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || given.has('--platform') || only.length > 0) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
@@ -19854,6 +19870,7 @@ async function initMain(args) {
       resume: switches.has('--resume'),
       dryRun: switches.has('--dry-run'),
       only: only.length === 0 ? null : only,
+      platform: given.get('--platform') === 'ios' ? 'ios' : given.get('--platform') === 'android' ? 'android' : null,
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,
@@ -19991,4 +20008,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 be83ff4d18e741972aa5a75c8995a30c54a747b90caa6c90f8c9249a18602c31 · body ac3858f6d7bdbc6eb11e3c85d197d09bba5817e36b8f4e5cf0ebd4a1b7c375a6 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 91e43771e36dd9b083c655ec80bcab73ac79c696e60fc483d1e684d6578dc807 · body f9733e9a39c9e7d5d712534c1ad243b5b468f27881ff1bd30a8369c8055d7734 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

@@ -63,7 +63,7 @@
 //        it is warned about on stderr, and the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
-//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]
+//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]
 //      → after setup, per app on main with a clean tree (a web app needs Chromium): one whole capture
 //        under the gate's lock, then the app's Design System and screens canvas written as Claude Design files
 //        in <design>/<app>/ (system/, screens/, sigma.json; the sigma block's `design`, default
@@ -1033,7 +1033,7 @@ async function canvasMain(args: string[]): Promise<number> {
   }
 }
 
-const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
 
 /** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
 async function initMain(args: string[]): Promise<number> {
@@ -1048,7 +1048,7 @@ async function initMain(args: string[]): Promise<number> {
       continue
     }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait', '--only'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--only', '--platform'].includes(flag) || value === undefined || value.startsWith('--') || (flag === '--platform' && value !== 'ios' && value !== 'android')) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
@@ -1073,7 +1073,7 @@ async function initMain(args: string[]): Promise<number> {
     return 2
   }
   if (switches.has('--cleanup')) {
-    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || only.length > 0) {
+    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || given.has('--platform') || only.length > 0) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
@@ -1093,6 +1093,7 @@ async function initMain(args: string[]): Promise<number> {
       resume: switches.has('--resume'),
       dryRun: switches.has('--dry-run'),
       only: only.length === 0 ? null : only,
+      platform: given.get('--platform') === 'ios' ? 'ios' : given.get('--platform') === 'android' ? 'android' : null,
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,

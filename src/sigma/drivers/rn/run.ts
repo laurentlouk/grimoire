@@ -103,7 +103,7 @@ export const quarantineExclusion = (appRoot: string, quarantineFile: string | nu
   return relative.startsWith('..') || path.isAbsolute(relative) ? null : relative.split(path.sep).join('/')
 }
 
-/** How long a launch waits on answers that are not a story nor a time-out (no app connected yet): this many tries, this far apart. */
+/** How long a launch waits on answers that are not a story nor a time-out (no app connected yet, the server down): this many tries, this far apart. */
 const APP_WAIT_TRIES = 30
 const APP_WAIT_MS = 5000
 /**
@@ -112,17 +112,14 @@ const APP_WAIT_MS = 5000
  */
 const CONFIGURE_TRIES = 6
 
-/**
- * Launches after a probe story did not render before the launch fails. The app showed a story
- * before, so it is hung on this one: waiting does not help, a relaunch and another story may.
- */
+/** Relaunches a launch makes, each with the next probe story, before it fails. */
 const PROBE_RELAUNCHES = 3
 
 /**
- * Time-outs (408) a launch waits for before the app first showed a story: 12, 5 s apart, so 60 s.
- * The control server answers a cold app (no app connected yet, its bundle still building) and an
- * app hung on its first story alike, and has no other sign of a connection: past them, the app is
- * taken as hung and launched again with the next probe.
+ * Time-outs (408) each launch waits for: 12, 5 s apart, so 60 s. The control server answers a cold
+ * app (its bundle still loading, after the first launch as after every relaunch) and an app hung on
+ * the probe story alike, and has no other sign of a connection: past them, the app is taken as hung
+ * and launched again with the next probe.
  */
 const COLD_WAIT_TRIES = 12
 
@@ -130,14 +127,13 @@ const COLD_WAIT_TRIES = 12
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
  * app that was not running, is no error), then a select of a probe story until the app shows it
  * (it connects to the control server a while after it launches), then the project's values sent
- * and applied. Until the app first shows a story, the control server's 408 cannot tell a cold app
- * from one hung on its first story: each launch waits COLD_WAIT_TRIES of them (a bundle still
- * building), then launches the app again and asks the next probe. Once it showed one, a probe that
- * does not render in time left the app hung: it is launched again at once and the next probe story
- * asked. Either way, up to PROBE_RELAUNCHES times. A relaunched
- * app starts with no values, so every launch sends them again, until it takes them. An app that
- * never took them lacks the hook (the channel's reason says so); one that took them on an earlier
- * launch is still loading or stuck, and the error says that instead.
+ * and applied. Every launch starts a cold app, so the control server's 408 cannot tell it from one
+ * hung on the probe: each launch waits COLD_WAIT_TRIES of them, then launches the app again and
+ * asks the next probe, up to PROBE_RELAUNCHES times. An app that showed stories before is no
+ * exception: the capture loop's restarts and its relaunches of a hung app start it cold too. A
+ * relaunched app starts with no values, so every launch sends them again, until it takes them. An
+ * app that never took them lacks the hook (the channel's reason says so); one that took them on an
+ * earlier launch is still loading or stuck, and the error says that instead.
  */
 export const createLauncher = (deps: {
   run: RunFn
@@ -150,8 +146,8 @@ export const createLauncher = (deps: {
   sleep: (ms: number) => Promise<void>
 }): (() => Promise<void>) => {
   let configuredBefore = false
-  // Whether the app showed a story since this launcher was made: before, a 408 is no app yet.
-  let connected = false
+  // Whether the app showed a story since this launcher was made: only the error a failed launch ends with reads it.
+  let shownBefore = false
   const launchCommands = async (): Promise<void> => {
     for (const [cmd, ...args] of deps.commands) await deps.run(cmd as string, args).catch(() => undefined)
   }
@@ -162,44 +158,39 @@ export const createLauncher = (deps: {
     // launch, and each relaunch the capture loop asks for, has its own PROBE_RELAUNCHES. Using them
     // up throws, and the throw ends the run (its results are saved for --resume).
     let relaunches = 0
-    // Tries of the app since it was last launched: a relaunched app gets all APP_WAIT_TRIES to connect.
-    let attempt = 0
-    // Time-outs since the app was last launched, while it has shown no story yet.
+    // Since the app was last launched: the answers that were neither a story nor a time-out, and
+    // the time-outs. Each has its own count, so neither wait cuts the other short.
+    let waits = 0
     let cold = 0
     for (;;) {
-      attempt += 1
       const probe = deps.probeIds[relaunches % deps.probeIds.length] as string
       try {
         await deps.control.selectStory(probe)
-        connected = true
+        shownBefore = true
         break
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         if (isRenderTimeout(message)) {
-          if (!connected) cold += 1
-          if (connected || cold >= COLD_WAIT_TRIES) {
+          cold += 1
+          if (cold >= COLD_WAIT_TRIES) {
+            const waited = (COLD_WAIT_TRIES * APP_WAIT_MS) / 1000
             if (relaunches >= PROBE_RELAUNCHES) {
               throw new Error(
-                connected
-                  ? `The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`
-                  : `The app showed no story on ${PROBE_RELAUNCHES + 1} launches, each waited ${(COLD_WAIT_TRIES * APP_WAIT_MS) / 1000} s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: ${message})`,
+                shownBefore
+                  ? `The app rendered no story after ${PROBE_RELAUNCHES} relaunches, each waited ${waited} s: each probe story timed out (last: ${message})`
+                  : `The app showed no story on ${PROBE_RELAUNCHES + 1} launches, each waited ${waited} s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: ${message})`,
               )
             }
             relaunches += 1
-            attempt = 0
+            waits = 0
             cold = 0
             await launchCommands()
             continue
           }
+        } else {
+          waits += 1
+          if (waits >= APP_WAIT_TRIES) throw error
         }
-        // `attempt` counts every try of this launch, time-outs and other answers (no app connected, the
-        // server down) alike; `cold`, the time-outs alone, before the app first showed a story. A
-        // time-out relaunches at once after a story, and at the COLD_WAIT_TRIES-th before one; a
-        // relaunch starts both counts again; past PROBE_RELAUNCHES, one that would relaunch ends the
-        // launch instead. Any try that did not relaunch is followed by a wait, unless it was the
-        // APP_WAIT_TRIES-th: then the launch ends with that try's error as it came. With time-outs and
-        // other answers taking turns, that error can be a time-out: `cold` had not reached its count.
-        if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
     }
@@ -416,7 +407,8 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   if (manifest.timing !== undefined) options.onTiming?.(manifest.timing)
-  const stuck = repeatedImageRuns(manifest.stories)
+  // The platforms this run took: a --platform ios run is not failed by the journal's Android results.
+  const stuck = repeatedImageRuns(manifest.stories, undefined, args.platforms)
   for (const group of stuck) {
     warn(
       `${group.platform}: ${group.ids.length} stories in a row show the same image ${group.hash} (${group.ids[0]} to ${group.ids[group.ids.length - 1]}): the app was probably stuck on one screen`,

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.123.0 — Sigma init on one platform; a relaunched app waited for, a failed screenshot tried again
+
+Since 0.114.0, a React Native capture of more than `restartEvery` stories (100 by default) stopped at the first restart: "The app rendered no story after 3 relaunches: each probe story timed out". On an app of 952 stories, `sigma init` stopped twice at story 100, and a capture with `restartEvery: 3` stopped at story 3.
+
+- **The cause.** Once the app had shown a story, the launcher took a time-out (408) on the probe story as a hung app and relaunched it at once. A relaunched app is cold: it loads its bundle again, and the control server answers a cold app with the same 408. So each relaunch was killed before it could connect, three times, and the run ended. The capture loop's relaunch of a hung app went the same way.
+- **Now every launch waits for a cold app,** the first one as each relaunch: 12 time-outs, 5 s apart, then the app is launched again and asked the next probe story, up to 3 times (`createLauncher`, `src/sigma/drivers/rn/run.ts`). A probe that really hangs the app now costs 60 s per relaunch, where it cost nothing.
+- **The two waits are counted apart.** The answers that are not a time-out (no app connected yet, the server down) keep their 30 tries, and the time-outs their 12. Before, the time-outs counted against the 30 tries as well.
+- **The error says how long each launch waited:** "The app rendered no story after 3 relaunches, each waited 60 s".
+- Checked on an iPhone simulator: 8 stories with `restartEvery: 3` are all captured, the relaunched app showing its probe in 5 to 10 s.
+- **`sigma init --platform ios|android`** captures a React Native app on that platform alone. The canvas is drawn from one platform, iOS before Android: capturing the other only cost time. For an app whose platforms draw the same design, it halves init's capture. A web app is captured in Chromium whatever it says.
+- **A capture on one platform is checked on that platform alone.** Its manifest also holds the journal's results of the other platform, and the check for an app stuck on one screen read them too: a `--platform ios` run failed on 15 Android stories an earlier run had left stuck (`repeatedImageRuns`, `src/sigma/capture/manifest.ts`).
+- **A screenshot command the device fails is tried again,** up to 3 times in a row, before the capture stops. On a loaded machine an emulator's `adb exec-out screencap` took up to 15 s, and one went past its 60 s limit: the whole capture stopped, its resume stopped the same way 50 stories later, and `sigma init` of a 952-story app failed. A call settle gave up on (its signal aborted) is not tried again. On the simulator, each try takes a new scratch file, and the failed one is removed (`src/sigma/drivers/rn/devices.ts`).
+
+**Tests** (`tools/sigma/tests/rn-run.test.mjs`):
+- new: a relaunch of an app that showed stories waits through its bundle's time-outs, then sends the project values, with no extra relaunch;
+- the probe that does not render after the app showed stories is asked 12 times before the next probe;
+- giving up takes 4 launches of 12 probes each, the probes rotating, and its message says each waited 60 s;
+- a relaunched app gets its 30 tries to connect and its 12 time-outs, counted apart.
+
+**Tests** (`tools/sigma/tests/capture-manifest.test.mjs`), new: the stuck check lists only the runs on the platforms a capture took.
+
+**Tests** (`tools/sigma/tests/init.test.mjs`), new: `--platform ios` asks the capture for iOS alone and draws from it; `--dry-run` says so; another platform is refused.
+
+**Tests** (`tools/sigma/tests/rn-devices.test.mjs`), new: a failed screencap is tried again; 3 failures in a row fail with the last; a call settle stopped is not tried again; on the simulator each try takes a new scratch file.
+
 ## 0.122.0 — Sigma init draws web apps
 
 `sigma init` no longer skips a web app. It writes a web app's Design System and screens canvas in `sigma/design/<app>/` from its Chromium capture. The model pass then draws each page and each component variant from its code and its screenshot. The spec is `docs/specs/2026-12-11-sigma-web-canvas-design.md`.

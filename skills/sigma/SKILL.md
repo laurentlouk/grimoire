@@ -37,7 +37,7 @@ node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> --dry-run    # the plan; nothing is captured or written
-node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--only <state>[,<state>…]] [--resume] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--lock-wait <seconds>]
 ```
 
 Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canvas-design.md` in the plugin. Then run the model pass (below): init leaves each screen and each component story to draw.
@@ -45,6 +45,7 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 - **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state the canvas holds is carried through as it was drawn, from the tree the capture folder's journal keeps of it, whatever code that capture was taken from.
   - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`, or run init whole.
   - On a web app, name pages: a component's variant is drawn from its page, never captured itself, and is carried with the pages.
+- **`--platform ios|android`** captures a React Native app on that platform alone. The canvas is drawn from one platform: without it, init captures both and draws from the first that captured a state, iOS before Android. Use it when the app's two platforms draw the same design. A web app is captured in Chromium whatever it says.
 
 - **It needs main with a clean tree.** An app on another branch, or with uncommitted changes, is skipped with why.
 - **It captures each app whole once,** under the gate's lock: a React Native app on its devices, a web app in Chromium.
@@ -153,7 +154,7 @@ node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --
   - Show the owner CONTRACT.md's route-mode section before writing a project module: it is the project's code, in the hub, never in the app.
 - **A story that never renders can leave the app hung.** Once two stories in a row do not render in time, the app is relaunched and the second is asked again. A story the run skips (quarantined, or resumed) neither counts nor breaks the row: it never touches the app. After 3 relaunches in a row that did not help, the run stops relaunching for them and says so: the end-of-run retry takes them. Once 5 stories in a row get an answer from the app, it relaunches for them again. Each launch probes a story of the run. Until the app has shown a story once, a probe that times out may be a cold app whose bundle is still building, or an app the probe hung: Storybook's control server says nothing to tell them apart. So each launch waits 60 s, 12 tries 5 s apart. Then it relaunches the app and probes the next story, up to 3 times. Once the app has shown one, a probe that does not render relaunches the app at once and probes the next, up to 3 times.
 - **A story with motion records a clip after its still.** Its `parameters.designCanvas.motion` is `{ duration, trigger: 'mount' }`, at most 8 s. The clip is `<capture>/clips/<hash>.mp4`, named in the manifest, and video out plays it. A web page records none.
-- **A state settles once `settle.identical` screenshots in a row match.** On a slow device the timeout also waits for 2 screenshots more than that. It stops at 6 times `settle.timeoutMs`, however few it took, even mid-screenshot: a hung `simctl` or `adb` is killed. The `did not settle` message names the time that elapsed, not `settle.timeoutMs`: `did not settle: 5 screenshots in 30600 ms without 3 identical in a row`.
+- **A state settles once `settle.identical` screenshots in a row match.** On a slow device the timeout also waits for 2 screenshots more than that. It stops at 6 times `settle.timeoutMs`, however few it took, even mid-screenshot: a hung `simctl` or `adb` is killed. A screenshot command that fails is tried again, up to 3 times in a row, before the capture stops. The `did not settle` message names the time that elapsed, not `settle.timeoutMs`: `did not settle: 5 screenshots in 30600 ms without 3 identical in a row`.
 - **Metro's cache is cleared only when it must be.** That is when one of these changed since the last start: Sigma's generated config, the app's lockfile, its `metro.config.js` or Babel config (with the local files each requires), or the environment the bundle inlines (the capture config's `metro.env`, any `EXPO_PUBLIC_` variable). A route run's fixture server keeps its port from run to run, so its seams' URLs do not change. The run says which. `SIGMA_METRO_CLEAR=1` clears it anyway, for a cache you suspect.
 - **Never start a capture while another one uses the simulators or Metro.**
 - **The pinned simulator** is the capture config's `devices.ios`: its name, or its UDID when two simulators share a name.
