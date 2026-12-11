@@ -30,6 +30,10 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
 import path from 'node:path'
 import { FIXTURES, REEL, ROOT, reel, runCli, temp } from './support.mjs'
 
+/** A folder's entries but a released lock's aside (`.<name>.lock.gone-<token>`), which the run lock keeps an hour (src/sigma/gate/run-lock.ts). */
+const listed = (dir) => readdirSync(dir).filter((entry) => !/\.lock\.gone-[0-9a-f]{16}$/.test(entry))
+
+
 const RUN = '20261201-090000-ledger-clean'
 const CAPTURE = path.join(FIXTURES, 'sigma', 'capture')
 const FAKE = path.join(FIXTURES, 'sigma', 'fake-sigma.mjs')
@@ -680,13 +684,13 @@ test("a run killed mid-write: its old canvas, under another run's pid, is put ba
   const later = await screensOut({ hub: makeHub().hub, root, env: () => ({ FAKE_SIGMA_STATES: none }) })
   assert.equal(readJson(path.join(later.changes, 'design.json')).canvas.slug, 'c0ffee')
   assert.deepEqual(readJson(path.join(later.changes, 'canvas.json')).notes, { nothing: { x: 0, y: 0, w: 360, text: reel.CV_NOTHING } })
-  assert.deepEqual(readdirSync(design).filter((entry) => entry.startsWith('.changes')), [])
+  assert.deepEqual(listed(design).filter((entry) => entry.startsWith('.changes')), [])
   // leftovers beside a live canvas: both go, the canvas stays
   mkdirSync(path.join(design, `.changes.old-${killed}-1765447200001`))
   mkdirSync(path.join(design, `.changes.part-${killed}`))
   const again = await screensOut({ hub: makeHub().hub, root, env: () => ({ FAKE_SIGMA_STATES: none }) })
   assert.equal(readJson(path.join(again.changes, 'design.json')).canvas.slug, 'c0ffee')
-  assert.deepEqual(readdirSync(design).filter((entry) => entry.startsWith('.changes')), [])
+  assert.deepEqual(listed(design).filter((entry) => entry.startsWith('.changes')), [])
   assert.equal(designCheck(design).status, 0)
 })
 

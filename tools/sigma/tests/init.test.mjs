@@ -14,6 +14,9 @@ import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mj
 import { appRepo, featureFolderOf, git, versionKeyOf } from './gate-support.mjs'
 import { AT, CDN, CDN_A, FONT, TITLES, TREES, WINDOW, bytesUnder, captureArgs, cdnFetch, filesUnder, init, json, initApp, initCapture, initHub, node, redraw, DRAWN_HOME, DRAWN_PILL, briefIn, drawAll, drawFrameIn, renderValsOf, sha256, text, treeHash } from './canvas-support.mjs'
 
+/** A folder's entries but a released lock's aside (`.<name>.lock.gone-<token>`), which the run lock keeps an hour (src/sigma/gate/run-lock.ts). */
+const listed = (dir) => readdirSync(dir).filter((entry) => !/\.lock\.gone-[0-9a-f]{16}$/.test(entry))
+
 const EXPECTED = path.join(FIXTURES, 'init-expected')
 
 test('sigma init writes the Design System, the screens canvas and sigma.json byte for byte, each screen and component story a frame to draw with its brief, prints the size report and deletes the run’s pictures but the screenshots the briefs name', { skip: NEEDS_DEPS }, async () => {
@@ -109,7 +112,7 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
   assert.equal(existsSync(path.join(dir, 'clips')), false)
   assert.equal(existsSync(path.join(dir, 'trees', 'ios', 'screens-home--default.json')), true)
   assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
-  assert.deepEqual(readdirSync(path.join(hub, 'sigma', 'design')), ['mobile'])
+  assert.deepEqual(listed(path.join(hub, 'sigma', 'design')), ['mobile'])
 })
 
 test('a state’s tree hash covers the bundled images and fonts it names: a texture replaced under the same name changes it, and only the states that draw it', { skip: NEEDS_DEPS }, async () => {
@@ -630,7 +633,7 @@ test('a leftover named after a run that still runs is its write in progress: ini
     mkdirSync(path.join(design, `.mobile.writing-${live.pid}`), { recursive: true })
     const { report } = await init(hub, initCapture(dir, app, []))
     assert.equal(report.status, 'done')
-    assert.deepEqual(readdirSync(design).sort(), [`.mobile.old-${live.pid}`, `.mobile.writing-${live.pid}`, 'mobile'])
+    assert.deepEqual(listed(design).sort(), [`.mobile.old-${live.pid}`, `.mobile.writing-${live.pid}`, 'mobile'])
     assert.equal(readFileSync(path.join(design, `.mobile.old-${live.pid}`, 'sigma.json'), 'utf8'), '{"version":1}\n')
   } finally {
     live.kill()
@@ -645,7 +648,7 @@ test('a half-written design folder a stopped run left beside the app’s is remo
   mkdirSync(path.join(design, `.mobile.writing-${deadPid()}`), { recursive: true })
   const { report } = await init(hub, initCapture(dir, app, []))
   assert.equal(report.status, 'done')
-  assert.deepEqual(readdirSync(design), ['mobile'])
+  assert.deepEqual(listed(design), ['mobile'])
 })
 
 test('a design folder a stopped run moved aside is put back before the capture, even when the capture then fails', { skip: NEEDS_DEPS }, async () => {
@@ -658,7 +661,7 @@ test('a design folder a stopped run moved aside is put back before the capture, 
   writeFileSync(path.join(design, stopped, 'sigma.json'), '{"version":1}\n')
   const { report } = await init(hub, initCapture(dir, app, [], { stops: 2 }))
   assert.equal(report.status, 'failed')
-  assert.deepEqual(readdirSync(design), ['mobile'])
+  assert.deepEqual(listed(design), ['mobile'])
   assert.equal(readFileSync(path.join(design, 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
 })
 
@@ -676,7 +679,7 @@ test('a leftover named after a live pid that started at another time (the pid re
     const { report } = await init(hub, initCapture(dir, app, [], { stops: 2 }))
     assert.equal(report.status, 'failed')
     // a reused pid's copy comes back as the app's folder; this run's own is never touched
-    assert.deepEqual(readdirSync(design).sort(), kept ? [left] : ['mobile'])
+    assert.deepEqual(listed(design).sort(), kept ? [left] : ['mobile'])
     assert.equal(readFileSync(path.join(design, kept ? left : 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
   }
 })
@@ -706,7 +709,7 @@ test('two runs never swap the design folder at once: a live run’s lock refuses
     assert.equal(again.report.status, 'done', again.text)
     assert.equal(readFileSync(path.join(design, `.mobile.lock.gone-${holder.split(' ')[2]}`, 'owner'), 'utf8'), `${holder}\n`)
   }
-  assert.deepEqual(readdirSync(design).sort(), ['.mobile.lock.gone-a2', '.mobile.lock.gone-a3', 'mobile'])
+  assert.deepEqual(listed(design).sort(), ['.mobile.lock.gone-a2', '.mobile.lock.gone-a3', 'mobile'])
   // an hour on, the next run's recovery removes them
   sigma.clearFolderLock(path.join(design, 'mobile'), {}, { now: Date.now() + 61 * 60 * 1000 })
   assert.deepEqual(readdirSync(design), ['mobile'])

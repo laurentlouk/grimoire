@@ -12269,15 +12269,16 @@ function formatSetupReport(report) {
 //  and a token of its own. It is made aside and renamed into place, so it never stands without its
 //  owner, and a rename onto a lock that holds one fails.
 //
-//  A lock whose run stopped is broken by renaming it aside to a name its token decides,
-//  `.<name>.lock.gone-<token>`. Two breakers of one stopped run aim at that one name: the first
-//  rename moves it, and the second finds that folder in its way and fails. So a breaker that read
-//  the stopped run's lock, then paused while another broke it and took a new one, can never move
-//  the new one. That holds while the aside stands, so it is kept an hour (GONE_KEEP_MS) before the
-//  recovery removes it.
+//  A lock leaves its place one way only: renamed to a name its token decides,
+//  `.<name>.lock.gone-<token>`, by its run's release or by a breaker once that run stopped. That
+//  name stays taken an hour (GONE_KEEP_MS) after the lock left, whichever way it left: only the
+//  next run's recovery removes it, past that hour. So a breaker whose read of a lock is stale, one
+//  that paused after its read while the lock was released or broken and another taken, aims at a
+//  name already taken, and its rename fails: it never moves the lock taken since. The bound is that
+//  hour: a breaker paused longer is outside it.
 //
-//  A live run's lock is never broken: a breaker reads the lock again after it finds the run stopped,
-//  and a stopped run can no longer release it. So a released lock's aside goes at once.
+//  A run that still runs but is judged stopped (its pid seen from another pid namespace, its start
+//  read otherwise) loses its lock: the pid and start check is what guards against that.
 
 import { randomBytes } from 'node:crypto'
 import { lstatSync, rmdirSync, utimesSync } from 'node:fs'
@@ -12297,8 +12298,9 @@ function procStatState(stat) {
 
 /**
  * Whether a process lives: signal 0 checks without sending anything; EPERM is a live process of
- * another user. On Linux a zombie (state `Z`, or `X`) has ended: it only waits to be reaped. Elsewhere
- * a zombie counts as live: telling one there would take a `ps` on every check, and it is reaped soon.
+ * another user. On Linux a zombie (state `Z`, or `X`) has ended: it only waits to be reaped, and
+ * /proc says so, whatever `ps` the system has (a busybox one too). Elsewhere a zombie counts as
+ * live, by design: telling one there would take a `ps` on every check, and it is reaped soon.
  */
 const processAlive = (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return false
@@ -12332,8 +12334,8 @@ const startTag = (text) => createHash('sha256').update(text).digest('hex').slice
 /**
  * When the process `pid` started, as a short tag (8 hex digits): on Linux from `/proc/<pid>/stat`'s
  * `starttime`, which never moves; elsewhere, and on a Linux with no /proc, a hash of what
- * `ps -o lstart=` says, read in UTC. Null when it does not run, or when neither can say: a caller
- * then never takes it for a stopped run.
+ * `ps -o lstart=` says, read in UTC. Null when it does not run, or when neither can say (a busybox
+ * `ps` has no `lstart`): a caller then never takes it for a stopped run.
  */
 function processStartOf(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return null
@@ -12478,7 +12480,8 @@ function breakStale(lock, seen, hooks) {
  * Takes the lock of the folder `target`, for the run `pid` (this process by default): a live holder
  * is waited for, up to `wait` ms, then refused with an error that says `busy`, then `again`, and
  * names the lock and how to remove it safely. A holder that stopped, or whose pid another process
- * has now, loses its lock (breakStale). Returns the release, which removes only this run's lock.
+ * has now, loses its lock (breakStale). Returns the release, which sets only this run's lock aside,
+ * to `.<name>.lock.gone-<token>`, kept an hour as any lock's.
  */
 function takeFolderLock(
   target,
@@ -12498,14 +12501,20 @@ function takeFolderLock(
     // lock) would replace it, so one is broken first, as any stopped run's
     if (seen.kind === 'none') {
       const made = join(parent, `.${basename(target)}.lock.tmp-${named}-${randomBytes(4).toString('hex')}`)
-      mkdirSync(made)
-      writeFileSync(join(made, 'owner'), own)
+      const writeOwner = hooks.writeOwner ?? writeFileSync
+      try {
+        mkdirSync(made)
+        writeOwner(join(made, 'owner'), own)
+      } catch (error) {
+        rmSync(made, { recursive: true, force: true })
+        throw error
+      }
       try {
         renameSync(made, lock)
         return () => {
           const holder = readLock(lock)
-          // no breaker breaks a live run's lock, so its aside needs no keeping
-          if (holder.kind === 'owned' && holder.text === own && setAside(lock, token)) rmSync(`${lock}.gone-${token}`, { recursive: true, force: true })
+          // its aside is kept, as a broken lock's: a breaker that read this lock and paused finds that name taken
+          if (holder.kind === 'owned' && holder.text === own) setAside(lock, token)
         }
       } catch (error) {
         rmSync(made, { recursive: true, force: true })
@@ -12517,10 +12526,11 @@ function takeFolderLock(
       hooks.staleSeen?.()
       const inTheWay = breakStale(lock, seen, hooks)
       if (inTheWay === null) continue
+      // both paths named: the lock that cannot be set aside, and the aside in its way, which is the one to remove
       throw new Error(`${busy}: its lock ${lock} was left by a run that stopped, and ${inTheWay} stands where it is set aside: remove ${inTheWay}, then try again`)
     }
     if (Date.now() >= deadline) {
-      if (seen.kind === 'ownerless') throw new Error(`${busy} (a run starting up): ${again}. Its lock is ${lock}: if it is older than a minute, remove that folder, then try again`)
+      if (seen.kind === 'ownerless') throw new Error(`${busy} (a run starting up): ${again}. Its lock is ${lock}: if it is older than ${OWNERLESS_MS / 1000} s, remove that folder, then try again`)
       throw new Error(`${busy} (pid ${seen.pid}): ${again}. Its lock is ${lock}: if pid ${seen.pid} is not that run (ps -p ${seen.pid} says what it is), remove that folder, then try again`)
     }
     sleep(Math.min(LOCK_POLL_MS, deadline - Date.now()))
@@ -12530,37 +12540,46 @@ function takeFolderLock(
 /**
  * What runs that stopped left of the lock of the folder `target`: the lock itself, once its holder
  * stopped (broken as takeFolderLock breaks it), a folder made aside to be renamed into place
- * (`.<name>.lock.tmp-<run>-…`) once its run no longer runs, and a broken lock's aside
- * (`.<name>.lock.gone-<key>`) once it is older than GONE_KEEP_MS (`now`: a test's clock).
+ * (`.<name>.lock.tmp-<run>-…`) once its run no longer runs, and a lock's aside
+ * (`.<name>.lock.gone-<key>`) once it is older than GONE_KEEP_MS (`now`: a test's clock). It never
+ * throws: what it cannot read or remove stays as it is, and `warn` says so.
  */
-function clearFolderLock(target, check = {}, { now = Date.now() } = {}) {
+function clearFolderLock(
+  target,
+  check = {},
+  { now = Date.now(), warn = (line) => process.stderr.write(`${line}\n`) } = {},
+) {
   const parent = dirname(target)
   const name = basename(target)
   const lock = join(parent, `.${name}.lock`)
+  const left = (at, error) => warn(`run lock: ${at} is left as it is, it could not be read or removed: ${(error).message}`)
   let entries
   try {
     entries = readdirSync(parent)
   } catch {
     return
   }
-  const seen = readLock(lock)
-  if (lockStale(seen, check, now)) breakStale(lock, seen, {})
+  try {
+    const seen = readLock(lock)
+    if (lockStale(seen, check, now)) breakStale(lock, seen, {})
+  } catch (error) {
+    left(lock, error)
+  }
   for (const entry of entries) {
     const made = /^\.(.+)\.lock\.(tmp|gone)-(.+)$/.exec(entry)
     if (made === null || made[1] !== name) continue
     const at = join(parent, entry)
-    if (made[2] === 'tmp') {
-      const { pid, start } = leftoverName(made[3] ?? '')
-      if (!runsNow(pid, start, check)) rmSync(at, { recursive: true, force: true })
-      continue
-    }
-    let info
     try {
-      info = lstatSync(at)
-    } catch {
-      continue
+      if (made[2] === 'tmp') {
+        const { pid, start } = leftoverName(made[3] ?? '')
+        if (!runsNow(pid, start, check)) rmSync(at, { recursive: true, force: true })
+        continue
+      }
+      const info = lstatSync(at)
+      if (now - Math.max(info.mtimeMs, info.ctimeMs) > GONE_KEEP_MS) rmSync(at, { recursive: true, force: true })
+    } catch (error) {
+      if (codeOf(error) !== 'ENOENT') left(at, error)
     }
-    if (now - Math.max(info.mtimeMs, info.ctimeMs) > GONE_KEEP_MS) rmSync(at, { recursive: true, force: true })
   }
 }
 
@@ -19173,4 +19192,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 d881399e5d1cc4eed3f2a8226090646d43a88771b556e42d04cbf3f2c30aef3d · body 9ab7d264fda7b61582ac82b45d09798c72242054808c5b0f9fb8e577a4cc6d9e · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 08858033bb7aeb635d051fd0952bbd140afb2ded6501c22819444a97eda5bf23 · body dfe31224d55de6186e77506025ae3e5b01c8206ae7b3a6dd49db4532d6ab8292 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
