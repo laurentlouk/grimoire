@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.119.0 — Sigma: one writer at a time in an app's design folder
+
+Sigma's own runs never write one app's design files at once. Before, only `sigma init`'s swap took the folder's lock. A recapture's canvas rewrite, `sigma canvas --pr --write` and the canvas rewrite of `sigma baseline --refresh` took none. So two of them could write one app's files at the same time, or write while init swapped the folder. Grimoire's own Sigma user flows map found it: its rule "two runs never write one design folder at once" broke.
+
+- **Every writer takes the lock** (`src/sigma/canvas/rewrite.ts`): the same folder lock init's swap takes (`src/sigma/gate/run-lock.ts`). It is held while the rewrite reads the folder, draws and writes.
+  - `sigma canvas --pr --write` and the refresh hold each app's lock through their hub commit, so a commit never takes another run's half-written file.
+  - A live holder is waited for up to 60 s, then the run is refused. The refusal names the holder's pid and the lock, and says to run it again once that run is done.
+  - A stopped holder's lock is broken, as for init. What stopped runs left of it is cleared first, so a hub that only recaptures does not pile them up.
+  - Saying what it would write (`sigma canvas --pr` without `--write`) takes no lock.
+  - The model pass that draws frames edits artboards with the agent's own tools: it is outside the lock.
+- **What the user sees when it is refused:**
+  - The refused app's canvas is left as it is, saying why, and nothing is committed for it. The other apps go on.
+  - A recapture and the refresh already reported a canvas that could not be drawn again this way. `sigma canvas --pr --write` now does too. Any other error still stops the command, as before.
+- **Init's refusal names any Sigma run**: "another Sigma run is writing <folder>", since the holder may now be a recapture, the PR's canvas or the refresh.
+
+**Tests:**
+- `tools/sigma/tests/init.test.mjs`, for a recapture:
+  - Another live run holds the folder: refused with the full message, every design file byte for byte as it was.
+  - The holder stops during the default wait: it is waited for, its lock is set aside, the recapture writes, and no lock of its own is left.
+  - A stopped run's lock is broken, and the recapture writes.
+- `tools/sigma/tests/canvas-commit.test.mjs`:
+  - `sigma canvas --pr` and the refresh after a merge, while the folder is held. The lock lives in the hub's git folder. A dry run still reports. Nothing is written or committed. Once it is released, the refresh writes and commits.
+  - `sigma canvas --pr --write` over two apps, one of them held: that one is left with the full refusal, and the other is written and committed alone.
+
+Each fails on 0.118.0.
+
 ## 0.118.0 — Seeing a change 6: the offline renderer, and designed beside built
 
 Grimoire draws a design's artboards itself, offline, and checks the build against them: each designed screen beside the picture of its state after the build (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D5 and D9; issue #236).

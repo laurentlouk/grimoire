@@ -22,7 +22,7 @@ import { STAMP_FILE, parseStamp } from '../gate/stamp.ts'
 import type { Manifest } from '../types.ts'
 import type { CdnFetch } from './cdn.ts'
 import { canvasCommitBlock, commitCanvas, type DrawnApp, type HubCommit } from './commit.ts'
-import { canvasChanges, designDirOf, readCanvasRecord } from './rewrite.ts'
+import { canvasChanges, designDirOf, readCanvasRecord, takeDesignFolder } from './rewrite.ts'
 import type { CanvasState } from './types.ts'
 
 /** One app: skipped (with why), not gated at the PR's head, or what its canvas changes on (and, written, the files). */
@@ -41,7 +41,16 @@ export type CanvasPrReport = {
   commit: HubCommit | null
 }
 
-export type CanvasPrOptions = { hub: string; app: string | null; ref: string; write: boolean; commit: boolean; fetch?: CdnFetch }
+export type CanvasPrOptions = {
+  hub: string
+  app: string | null
+  ref: string
+  write: boolean
+  commit: boolean
+  fetch?: CdnFetch
+  /** How long writing waits for another run's hold on an app's design folder, in ms (canvas/rewrite.ts). */
+  folderWait?: number
+}
 
 /** The capture folder's manifest; null when it has none. */
 const prManifestOf = (captureDir: string): Manifest | null => {
@@ -73,38 +82,53 @@ export async function runCanvasPr(options: CanvasPrOptions): Promise<CanvasPrRep
   }
   const report: CanvasPrApp[] = []
   const drawn: DrawnApp[] = []
-  for (const app of apps) {
-    if (readCanvasRecord(hub.design, app.name) === null) {
-      report.push({ name: app.name, skipped: `no ${path.join(designDirOf(hub.design, app.name), 'sigma.json')}: run sigma init on main first` })
-      continue
+  // Writing, each app's design folder is held from its rewrite through the commit (rewrite.ts step 5).
+  const releases: (() => void)[] = []
+  try {
+    for (const app of apps) {
+      if (readCanvasRecord(hub.design, app.name) === null) {
+        report.push({ name: app.name, skipped: `no ${path.join(designDirOf(hub.design, app.name), 'sigma.json')}: run sigma init on main first` })
+        continue
+      }
+      const head = commitOf(app.root, ref)
+      if (head === null) {
+        report.push({ name: app.name, skipped: `its repo has no ${ref}` })
+        continue
+      }
+      const repo = repoState(app.root)
+      if (repo.commit !== head) {
+        report.push({ name: app.name, skipped: `its repo is at ${repo.commit.slice(0, 7)}, not ${ref}'s ${head.slice(0, 7)}: check out ${ref}, then run again` })
+        continue
+      }
+      if (repo.dirty.length > 0) {
+        report.push({ name: app.name, skipped: `its repo has uncommitted changes: the canvas is drawn from ${ref}'s committed code, so commit them and run sigma gate first` })
+        continue
+      }
+      if (!gatedAt(app, repo, head)) {
+        report.push({ name: app.name, ungated: `no gate capture of ${ref} at ${head.slice(0, 7)}: run sigma gate on it first` })
+        continue
+      }
+      if (options.write) {
+        try {
+          releases.push(takeDesignFolder(hub.design, app.name, options.folderWait === undefined ? {} : { wait: options.folderWait }))
+        } catch (error) {
+          // Another run holds the app's design folder past the wait: this app is left, the others go on.
+          report.push({ name: app.name, skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` })
+          continue
+        }
+      }
+      const { rewrite, kinds } = await canvasChanges(app, hub.design, { fetch: fetchOf, write: options.write, held: options.write })
+      if ('skipped' in rewrite) {
+        report.push({ name: app.name, skipped: rewrite.skipped })
+        continue
+      }
+      report.push({ name: app.name, head, changed: rewrite.changed.map((id) => ({ id, kind: kinds.get(id) ?? 'screen' })), written: rewrite.written, removed: rewrite.removed, toDraw: rewrite.toDraw, wrote: options.write })
+      drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit: head })
     }
-    const head = commitOf(app.root, ref)
-    if (head === null) {
-      report.push({ name: app.name, skipped: `its repo has no ${ref}` })
-      continue
-    }
-    const repo = repoState(app.root)
-    if (repo.commit !== head) {
-      report.push({ name: app.name, skipped: `its repo is at ${repo.commit.slice(0, 7)}, not ${ref}'s ${head.slice(0, 7)}: check out ${ref}, then run again` })
-      continue
-    }
-    if (repo.dirty.length > 0) {
-      report.push({ name: app.name, skipped: `its repo has uncommitted changes: the canvas is drawn from ${ref}'s committed code, so commit them and run sigma gate first` })
-      continue
-    }
-    if (!gatedAt(app, repo, head)) {
-      report.push({ name: app.name, ungated: `no gate capture of ${ref} at ${head.slice(0, 7)}: run sigma gate on it first` })
-      continue
-    }
-    const { rewrite, kinds } = await canvasChanges(app, hub.design, { fetch: fetchOf, write: options.write })
-    if ('skipped' in rewrite) {
-      report.push({ name: app.name, skipped: rewrite.skipped })
-      continue
-    }
-    report.push({ name: app.name, head, changed: rewrite.changed.map((id) => ({ id, kind: kinds.get(id) ?? 'screen' })), written: rewrite.written, removed: rewrite.removed, toDraw: rewrite.toDraw, wrote: options.write })
-    drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit: head })
+    const changed = report.some((entry) => 'wrote' in entry && entry.wrote && entry.written.length + entry.removed.length > 0)
+    const commit = options.write && options.commit ? commitCanvas(hub.hub, drawn, ref, changed) : null
+    return { status: 'done', message: '', ref, apps: report, commit }
+  } finally {
+    for (const release of releases.reverse()) release()
   }
-  const changed = report.some((entry) => 'wrote' in entry && entry.wrote && entry.written.length + entry.removed.length > 0)
-  const commit = options.write && options.commit ? commitCanvas(hub.hub, drawn, ref, changed) : null
-  return { status: 'done', message: '', ref, apps: report, commit }
 }

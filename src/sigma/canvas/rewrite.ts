@@ -25,6 +25,14 @@
 //     writer no longer writes is removed; every other file is left untouched, `sigma.json` last.
 //     Without writing (`write: false`), it says the same and touches nothing: what `sigma canvas
 //     --pr` reports before the owner's yes.
+//  5. Writing, it holds the app's design folder lock (gate/run-lock.ts, the one sigma init's swap
+//     takes) while it reads the folder, draws and writes: Sigma's own writers (a recapture, the PR's
+//     canvas, main's refresh, init's swap) never write one app's design files at once. A caller that
+//     commits what it wrote (the PR's canvas, the refresh) takes the lock itself (takeDesignFolder)
+//     and holds it through its commit, so no other run's half-written file is committed with it. A
+//     live holder is waited for up to `wait` ms, then this run is refused, naming it; a stopped one's
+//     lock is broken, and what stopped runs left of it is cleared first. Without writing, it takes no
+//     lock. The model pass that draws frames edits artboards with the agent's own tools: outside it.
 //  The files are written into the hub's working tree; committing them is canvas/commit.ts's, after
 //  `land`'s question or `sigma baseline --refresh` (spec D6). The capture folder it draws from is the
 //  app's (a recapture, a PR's gate) or main's baseline (the refresh): both hold a manifest, a journal
@@ -35,6 +43,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import path from 'node:path'
 import { createFsStore } from '../capture/store.ts'
 import { readCaptureManifest } from '../generator/site.ts'
+import { clearFolderLock, takeFolderLock, type RunCheck } from '../gate/run-lock.ts'
 import type { HubApp } from '../hub.ts'
 import { byCodePoint, type NativePlatform } from '../types.ts'
 import type { CdnFetch } from './cdn.ts'
@@ -153,16 +162,48 @@ function rewriteWhole(file: string, bytes: Buffer): void {
 /** A rewrite, and the kind of each state it names: a screen (an artboard) or a component. */
 export type CanvasChanges = { rewrite: CanvasRewrite; kinds: ReadonlyMap<string, CanvasState['kind']> }
 
+/** How long a writer waits for another run's hold on the app's design folder, as sigma init's swap does. */
+export const DESIGN_FOLDER_WAIT_MS = 60_000
+
+/** What a rewrite is given: the CDN's reader, the limits, whether it writes, how it waits for the design folder's lock, and whether its caller already holds that lock. */
+export type CanvasChangesOptions = { fetch: CdnFetch; limits?: CanvasLimits; write?: boolean; wait?: number; check?: RunCheck; held?: boolean }
+
+/**
+ * Takes the app's design folder lock (step 5), after clearing what stopped runs left of it; the
+ * release. Throws, naming the holder, when another run keeps it past `wait`. The wait blocks this
+ * process (takeFolderLock's synchronous wait): safe because no caller runs two rewrites at once in
+ * one process, whose holder's own awaits could then never finish.
+ */
+export function takeDesignFolder(design: string, app: string, { wait = DESIGN_FOLDER_WAIT_MS, check = {} }: { wait?: number; check?: RunCheck } = {}): () => void {
+  const dir = designDirOf(design, app)
+  clearFolderLock(dir, check)
+  return takeFolderLock(dir, { wait, check, busy: `another Sigma run is writing ${dir}`, again: 'run it again once that one is done' })
+}
+
 /** Draws the app again from its capture folder, and writes only the files that differ from its design folder. */
-export async function rewriteCanvas(app: HubApp, design: string, options: { fetch: CdnFetch; limits?: CanvasLimits }): Promise<CanvasRewrite> {
+export async function rewriteCanvas(app: HubApp, design: string, options: Omit<CanvasChangesOptions, 'write'>): Promise<CanvasRewrite> {
   return (await canvasChanges(app, design, options)).rewrite
 }
 
 /**
  * Draws the app again from `app.captureDir`, and writes only the files that differ from its design
- * folder; with `write: false`, says which it would write and remove, and touches nothing.
+ * folder; with `write: false`, says which it would write and remove, and touches nothing. Writing, it
+ * holds the folder's lock while it reads, draws and writes (step 5), unless `held` says its caller
+ * holds it, and throws when another run keeps it past `wait`.
  */
-export async function canvasChanges(app: HubApp, design: string, options: { fetch: CdnFetch; limits?: CanvasLimits; write?: boolean }): Promise<CanvasChanges> {
+export async function canvasChanges(app: HubApp, design: string, options: CanvasChangesOptions): Promise<CanvasChanges> {
+  if (options.write === false) return drawChanges(app, design, options, false)
+  if (options.held === true) return drawChanges(app, design, options, true)
+  const release = takeDesignFolder(design, app.name, { ...(options.wait === undefined ? {} : { wait: options.wait }), ...(options.check === undefined ? {} : { check: options.check }) })
+  try {
+    return await drawChanges(app, design, options, true)
+  } finally {
+    release()
+  }
+}
+
+/** canvasChanges's drawing and writing, the lock already held when it writes. */
+async function drawChanges(app: HubApp, design: string, options: CanvasChangesOptions, write: boolean): Promise<CanvasChanges> {
   const record = readCanvasRecord(design, app.name)
   if (record === null) return { rewrite: { skipped: `no ${path.join(designDirOf(design, app.name), 'sigma.json')}: run sigma init on main first` }, kinds: new Map() }
   if (record.version !== 1) return { rewrite: { skipped: `its sigma.json is version ${record.version}, not one this Sigma writes: run sigma init on main` }, kinds: new Map() }
@@ -185,7 +226,6 @@ export async function canvasChanges(app: HubApp, design: string, options: { fetc
   const kinds = new Map<string, CanvasState['kind']>([...record.states, ...drawn].map((state) => [state.id, state.kind]))
 
   const dir = designDirOf(design, app.name)
-  const write = options.write !== false
   const produced = new Set(output.files.map((file) => file.path))
   const written: string[] = []
   // sigma.json last: until it is written, the next run still sees what this one did not finish.

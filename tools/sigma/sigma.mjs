@@ -15406,6 +15406,14 @@ function screenshotsOf(captureDir, stories) {
 //     writer no longer writes is removed; every other file is left untouched, `sigma.json` last.
 //     Without writing (`write: false`), it says the same and touches nothing: what `sigma canvas
 //     --pr` reports before the owner's yes.
+//  5. Writing, it holds the app's design folder lock (gate/run-lock.ts, the one sigma init's swap
+//     takes) while it reads the folder, draws and writes: Sigma's own writers (a recapture, the PR's
+//     canvas, main's refresh, init's swap) never write one app's design files at once. A caller that
+//     commits what it wrote (the PR's canvas, the refresh) takes the lock itself (takeDesignFolder)
+//     and holds it through its commit, so no other run's half-written file is committed with it. A
+//     live holder is waited for up to `wait` ms, then this run is refused, naming it; a stopped one's
+//     lock is broken, and what stopped runs left of it is cleared first. Without writing, it takes no
+//     lock. The model pass that draws frames edits artboards with the agent's own tools: outside it.
 //  The files are written into the hub's working tree; committing them is canvas/commit.ts's, after
 //  `land`'s question or `sigma baseline --refresh` (spec D6). The capture folder it draws from is the
 //  app's (a recapture, a PR's gate) or main's baseline (the refresh): both hold a manifest, a journal
@@ -15509,6 +15517,21 @@ function rewriteWhole(file, bytes) {
   renameSync(temp, file)
 }
 
+/** How long a writer waits for another run's hold on the app's design folder, as sigma init's swap does. */
+const DESIGN_FOLDER_WAIT_MS = 60_000
+
+/**
+ * Takes the app's design folder lock (step 5), after clearing what stopped runs left of it; the
+ * release. Throws, naming the holder, when another run keeps it past `wait`. The wait blocks this
+ * process (takeFolderLock's synchronous wait): safe because no caller runs two rewrites at once in
+ * one process, whose holder's own awaits could then never finish.
+ */
+function takeDesignFolder(design, app, { wait = DESIGN_FOLDER_WAIT_MS, check = {} } = {}) {
+  const dir = designDirOf(design, app)
+  clearFolderLock(dir, check)
+  return takeFolderLock(dir, { wait, check, busy: `another Sigma run is writing ${dir}`, again: 'run it again once that one is done' })
+}
+
 /** Draws the app again from its capture folder, and writes only the files that differ from its design folder. */
 async function rewriteCanvas(app, design, options) {
   return (await canvasChanges(app, design, options)).rewrite
@@ -15516,9 +15539,23 @@ async function rewriteCanvas(app, design, options) {
 
 /**
  * Draws the app again from `app.captureDir`, and writes only the files that differ from its design
- * folder; with `write: false`, says which it would write and remove, and touches nothing.
+ * folder; with `write: false`, says which it would write and remove, and touches nothing. Writing, it
+ * holds the folder's lock while it reads, draws and writes (step 5), unless `held` says its caller
+ * holds it, and throws when another run keeps it past `wait`.
  */
 async function canvasChanges(app, design, options) {
+  if (options.write === false) return drawChanges(app, design, options, false)
+  if (options.held === true) return drawChanges(app, design, options, true)
+  const release = takeDesignFolder(design, app.name, { ...(options.wait === undefined ? {} : { wait: options.wait }), ...(options.check === undefined ? {} : { check: options.check }) })
+  try {
+    return await drawChanges(app, design, options, true)
+  } finally {
+    release()
+  }
+}
+
+/** canvasChanges's drawing and writing, the lock already held when it writes. */
+async function drawChanges(app, design, options, write) {
   const record = readCanvasRecord(design, app.name)
   if (record === null) return { rewrite: { skipped: `no ${path.join(designDirOf(design, app.name), 'sigma.json')}: run sigma init on main first` }, kinds: new Map() }
   if (record.version !== 1) return { rewrite: { skipped: `its sigma.json is version ${record.version}, not one this Sigma writes: run sigma init on main` }, kinds: new Map() }
@@ -15541,7 +15578,6 @@ async function canvasChanges(app, design, options) {
   const kinds = new Map([...record.states, ...drawn].map((state) => [state.id, state.kind]))
 
   const dir = designDirOf(design, app.name)
-  const write = options.write !== false
   const produced = new Set(output.files.map((file) => file.path))
   const written = []
   // sigma.json last: until it is written, the next run still sees what this one did not finish.
@@ -15983,7 +16019,7 @@ async function runRecapture(options
     let canvas = null
     if (canvasRecord !== null) {
       try {
-        canvas = await rewriteCanvas(app, hub.design, { fetch: fetchOf })
+        canvas = await rewriteCanvas(app, hub.design, { fetch: fetchOf, ...(options.folderWait === undefined ? {} : { wait: options.folderWait }) })
       } catch (error) {
         canvas = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
       }
@@ -16083,7 +16119,7 @@ function initRecover(target, check) {
  * leftovers are named `.<name>.writing-<pid>-<start>` and `.<name>.old-<pid>-<start>`.
  */
 function initWriteWhole(target, files, pid, wait, check) {
-  const release = takeFolderLock(target, { pid, wait, check, busy: `another sigma init is writing ${target}`, again: 'run it again once that one is done' })
+  const release = takeFolderLock(target, { pid, wait, check, busy: `another Sigma run is writing ${target}`, again: 'run it again once that one is done' })
   try {
     initRecover(target, check)
     const parent = path.dirname(target)
@@ -18486,24 +18522,31 @@ async function refreshApp(app, baseline, to, hub, options, notes) {
 /** Draws each app's canvas again from its baseline at the ref, deletes the done features' pictures, and commits the canvas once. */
 async function settleCanvas(hub, apps, options, report) {
   const drawn = []
-  for (const { app, baseline, commit } of apps) {
-    if (readCanvasRecord(hub.design, app.name) !== null) {
-      let rewrite
-      try {
-        // main's baseline is a capture folder of main's HEAD: its manifest, journal and trees.
-        rewrite = (await canvasChanges({ ...app, captureDir: baseline }, hub.design, { fetch: options.fetch ?? ((url, init) => fetch(url, init)) })).rewrite
-      } catch (error) {
-        rewrite = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
+  // Each app's design folder is held from its rewrite through the commit (canvas/rewrite.ts step 5).
+  const releases = []
+  try {
+    for (const { app, baseline, commit } of apps) {
+      if (readCanvasRecord(hub.design, app.name) !== null) {
+        let rewrite
+        try {
+          releases.push(takeDesignFolder(hub.design, app.name, options.folderWait === undefined ? {} : { wait: options.folderWait }))
+          // main's baseline is a capture folder of main's HEAD: its manifest, journal and trees.
+          rewrite = (await canvasChanges({ ...app, captureDir: baseline }, hub.design, { fetch: options.fetch ?? ((url, init) => fetch(url, init)), held: true })).rewrite
+        } catch (error) {
+          rewrite = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
+        }
+        report.canvas.push({ name: app.name, ...rewrite })
+        if (!('skipped' in rewrite)) drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit })
       }
-      report.canvas.push({ name: app.name, ...rewrite })
-      if (!('skipped' in rewrite)) drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit })
+      const pictures = await deleteDonePictures(app.root, app.captureDir, options.ref, options.gh ?? null)
+      if (pictures.deleted.length > 0) report.pictures.push({ name: app.name, deleted: pictures.deleted })
+      report.notes.push(...pictures.notes.map((note) => `${app.name}: ${note}`))
     }
-    const pictures = await deleteDonePictures(app.root, app.captureDir, options.ref, options.gh ?? null)
-    if (pictures.deleted.length > 0) report.pictures.push({ name: app.name, deleted: pictures.deleted })
-    report.notes.push(...pictures.notes.map((note) => `${app.name}: ${note}`))
+    const changed = report.canvas.some((entry) => !('skipped' in entry) && entry.written.length + entry.removed.length > 0)
+    report.commit = commitCanvas(hub.hub, drawn, options.ref, changed)
+  } finally {
+    for (const release of releases.reverse()) release()
   }
-  const changed = report.canvas.some((entry) => !('skipped' in entry) && entry.written.length + entry.removed.length > 0)
-  report.commit = commitCanvas(hub.hub, drawn, options.ref, changed)
 }
 
 /** Brings each app's baseline (or the one `app` names) up to the ref's HEAD, capturing again only what the ref changed since it; then the canvas and the pictures. */
@@ -18620,40 +18663,55 @@ async function runCanvasPr(options) {
   }
   const report = []
   const drawn = []
-  for (const app of apps) {
-    if (readCanvasRecord(hub.design, app.name) === null) {
-      report.push({ name: app.name, skipped: `no ${path.join(designDirOf(hub.design, app.name), 'sigma.json')}: run sigma init on main first` })
-      continue
+  // Writing, each app's design folder is held from its rewrite through the commit (rewrite.ts step 5).
+  const releases = []
+  try {
+    for (const app of apps) {
+      if (readCanvasRecord(hub.design, app.name) === null) {
+        report.push({ name: app.name, skipped: `no ${path.join(designDirOf(hub.design, app.name), 'sigma.json')}: run sigma init on main first` })
+        continue
+      }
+      const head = commitOf(app.root, ref)
+      if (head === null) {
+        report.push({ name: app.name, skipped: `its repo has no ${ref}` })
+        continue
+      }
+      const repo = repoState(app.root)
+      if (repo.commit !== head) {
+        report.push({ name: app.name, skipped: `its repo is at ${repo.commit.slice(0, 7)}, not ${ref}'s ${head.slice(0, 7)}: check out ${ref}, then run again` })
+        continue
+      }
+      if (repo.dirty.length > 0) {
+        report.push({ name: app.name, skipped: `its repo has uncommitted changes: the canvas is drawn from ${ref}'s committed code, so commit them and run sigma gate first` })
+        continue
+      }
+      if (!gatedAt(app, repo, head)) {
+        report.push({ name: app.name, ungated: `no gate capture of ${ref} at ${head.slice(0, 7)}: run sigma gate on it first` })
+        continue
+      }
+      if (options.write) {
+        try {
+          releases.push(takeDesignFolder(hub.design, app.name, options.folderWait === undefined ? {} : { wait: options.folderWait }))
+        } catch (error) {
+          // Another run holds the app's design folder past the wait: this app is left, the others go on.
+          report.push({ name: app.name, skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` })
+          continue
+        }
+      }
+      const { rewrite, kinds } = await canvasChanges(app, hub.design, { fetch: fetchOf, write: options.write, held: options.write })
+      if ('skipped' in rewrite) {
+        report.push({ name: app.name, skipped: rewrite.skipped })
+        continue
+      }
+      report.push({ name: app.name, head, changed: rewrite.changed.map((id) => ({ id, kind: kinds.get(id) ?? 'screen' })), written: rewrite.written, removed: rewrite.removed, toDraw: rewrite.toDraw, wrote: options.write })
+      drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit: head })
     }
-    const head = commitOf(app.root, ref)
-    if (head === null) {
-      report.push({ name: app.name, skipped: `its repo has no ${ref}` })
-      continue
-    }
-    const repo = repoState(app.root)
-    if (repo.commit !== head) {
-      report.push({ name: app.name, skipped: `its repo is at ${repo.commit.slice(0, 7)}, not ${ref}'s ${head.slice(0, 7)}: check out ${ref}, then run again` })
-      continue
-    }
-    if (repo.dirty.length > 0) {
-      report.push({ name: app.name, skipped: `its repo has uncommitted changes: the canvas is drawn from ${ref}'s committed code, so commit them and run sigma gate first` })
-      continue
-    }
-    if (!gatedAt(app, repo, head)) {
-      report.push({ name: app.name, ungated: `no gate capture of ${ref} at ${head.slice(0, 7)}: run sigma gate on it first` })
-      continue
-    }
-    const { rewrite, kinds } = await canvasChanges(app, hub.design, { fetch: fetchOf, write: options.write })
-    if ('skipped' in rewrite) {
-      report.push({ name: app.name, skipped: rewrite.skipped })
-      continue
-    }
-    report.push({ name: app.name, head, changed: rewrite.changed.map((id) => ({ id, kind: kinds.get(id) ?? 'screen' })), written: rewrite.written, removed: rewrite.removed, toDraw: rewrite.toDraw, wrote: options.write })
-    drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit: head })
+    const changed = report.some((entry) => 'wrote' in entry && entry.wrote && entry.written.length + entry.removed.length > 0)
+    const commit = options.write && options.commit ? commitCanvas(hub.hub, drawn, ref, changed) : null
+    return { status: 'done', message: '', ref, apps: report, commit }
+  } finally {
+    for (const release of releases.reverse()) release()
   }
-  const changed = report.some((entry) => 'wrote' in entry && entry.wrote && entry.written.length + entry.removed.length > 0)
-  const commit = options.write && options.commit ? commitCanvas(hub.hub, drawn, ref, changed) : null
-  return { status: 'done', message: '', ref, apps: report, commit }
 }
 
 // ── src/sigma/cli.ts
@@ -19792,4 +19850,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 b93f664a7fcd83fe0921c665d8768bcf3ff19c5014f7b8b7fc87954c7fa25da0 · body a57c7346cedffc5dc3f295b9b3a02f0f0be35f07632232d90d6b5055ede630d2 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 420f00e80a272aa30a2d07a46f8b8f0d28cc59192bfeb562b25f1eb301bbe7b9 · body 7d54283235517d14ee9b23ec373729bee0c7e2a09cfb8940560e990cc8f5ecff · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
