@@ -2,10 +2,12 @@
 
 ## 0.118.0 — Sigma: the web capture lists quarantined states in the same order on every platform
 
-`discoverPages` (`src/sigma/setup/discover.ts`) sorted pages by `localeCompare`, whose order of punctuation such as `[[...slug]]` depends on the platform's ICU data. On macOS the quarantined `guild` page came after `news`, on Linux before it, so a test failed on one and passed on the other.
+The test "without the owner's yes in the hub, nothing is replayed…" failed wherever Chromium runs, not only on macOS. Release 0.84.3 renamed the fixture page `orbit` to `guild` in place, so the expectation stayed news, then guild. That order was right for news before orbit and is wrong for guild before news. The pages are listed by route, and `guild` sorts before `news` on every platform.
 
-- Pages are sorted by route, then file, in code-point order (`byCodePoint`), the same everywhere.
-- `web-data-capture.test.mjs` expected the order the Linux locale produced. It now expects code-point order (guild before news), and `web-states.test.mjs` pins the order without needing Chromium.
+- `web-data-capture.test.mjs` expects guild, then news. `web-states.test.mjs` pins the route order of `discoverPages` without Chromium.
+- Hardening: sorts whose output is persisted or compared moved from `localeCompare` to `byCodePoint`, so their order never depends on the platform's ICU data: `discoverPages` (routes, files), the manifest and loop story order (`manifest.ts`, `loop.ts`), the catalog entries, `usedBy` and unmatched stories (`build-catalog.ts`, `web-catalog.ts`), the creative map of `setup.ts`, and the two sorted entry lists in `discover.ts`.
+- A hub written before may see a one-time reorder of those lists on its next run, in the files they feed: `manifest.json`, the catalog (`catalog.json`), and the sigma block `setup` writes in `grimoire.config.json`. The content is the same; only ids or names that differ by case or punctuation move.
+- Left as they are: `assets.ts` (a fixed `en` locale, numeric on purpose) and the simulator list in `discover.ts` (display only).
 
 ## 0.115.0 — Prototypes' designs and measured deltas: video in draws what each variant changed
 

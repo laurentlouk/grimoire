@@ -423,7 +423,7 @@ function dataSourcesOf(sources: readonly SourceFile[], resolveFrom: (from: strin
     }
   }
   const viaClients: DataSource[] = [...clients.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => byCodePoint(a, b))
     .map(([client, { kind, files }]) => {
       const keyword = SDK_ENV_KEYWORD[kind]
       const seam = sortedUnique([...files].flatMap(envNear).filter((name) => isEndpointVar(name) || (keyword !== undefined && name.includes(keyword))))
@@ -523,7 +523,7 @@ function creativeOf(
   }
   const reaches = routeFiles.map((page) => ({ route: page.route, files: reachOf(page.file) }))
   return [...found.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => byCodePoint(a, b))
     .map(([folder, entry]) => ({
       folder,
       signals: [...entry.signals].sort(),
@@ -608,9 +608,10 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
 export type DiscoveredPage = { route: string; file: string; reaches: string[]; renders: string[] }
 
 /**
- * Every page of the app at `root` (sorted by route in code-point order, so every platform lists them alike), its data sources and its router's folder: what
- * the web driver plans its states from, and the React Native driver its route states. A page reaches what it imports, and what the layouts and templates of its
- * folders import (they wrap it), transitively.
+ * Every page of the app at `root` (sorted by route in code-point order, so every platform lists
+ * them alike), its data sources and its router's folder: what the web driver plans its states
+ * from, and the React Native driver its route states. A page reaches what it imports, and what
+ * the layouts and templates of its folders import (they wrap it), transitively.
  */
 export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSources: DataSource[]; routesDir: string } {
   const pkg = readPackageJson(root)

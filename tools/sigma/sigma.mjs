@@ -881,7 +881,7 @@ function dataSourcesOf(sources, resolveFrom, localModules) {
     }
   }
   const viaClients = [...clients.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => byCodePoint(a, b))
     .map(([client, { kind, files }]) => {
       const keyword = SDK_ENV_KEYWORD[kind]
       const seam = sortedUnique([...files].flatMap(envNear).filter((name) => isEndpointVar(name) || (keyword !== undefined && name.includes(keyword))))
@@ -981,7 +981,7 @@ function creativeOf(
   }
   const reaches = routeFiles.map((page) => ({ route: page.route, files: reachOf(page.file) }))
   return [...found.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => byCodePoint(a, b))
     .map(([folder, entry]) => ({
       folder,
       signals: [...entry.signals].sort(),
@@ -1058,9 +1058,10 @@ function discoverApp(root, name, repo, skip = []) {
 // ── a web app's pages, and what each reaches ──
 
 /**
- * Every page of the app at `root` (sorted by route in code-point order, so every platform lists them alike), its data sources and its router's folder: what
- * the web driver plans its states from, and the React Native driver its route states. A page reaches what it imports, and what the layouts and templates of its
- * folders import (they wrap it), transitively.
+ * Every page of the app at `root` (sorted by route in code-point order, so every platform lists
+ * them alike), its data sources and its router's folder: what the web driver plans its states
+ * from, and the React Native driver its route states. A page reaches what it imports, and what
+ * the layouts and templates of its folders import (they wrap it), transitively.
  */
 function discoverPages(root) {
   const pkg = readPackageJson(root)
@@ -4601,11 +4602,11 @@ const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets, asset
   // The library's levels in the config's order, then `other`.
   const levelOrder = [...layout.components.levels, 'other']
   const rank = (level) => levelOrder.indexOf(level)
-  entries.sort((a, b) => rank(a.level) - rank(b.level) || a.file.localeCompare(b.file) || a.name.localeCompare(b.name))
-  unmatched.sort((a, b) => a.storyId.localeCompare(b.storyId))
+  entries.sort((a, b) => rank(a.level) - rank(b.level) || byCodePoint(a.file, b.file) || byCodePoint(a.name, b.name))
+  unmatched.sort((a, b) => byCodePoint(a.storyId, b.storyId))
   for (const entry of entries) {
     entry.composes.sort()
-    entry.usedBy.sort((a, b) => a.file.localeCompare(b.file))
+    entry.usedBy.sort((a, b) => byCodePoint(a.file, b.file))
   }
 
   const byLevel = {}
@@ -5550,10 +5551,10 @@ const buildWebCatalog = (options) => {
   }
 
   const levelOrder = [...layout.components.levels, 'other', ROUTE_LEVEL]
-  entries.sort((a, b) => levelOrder.indexOf(a.level) - levelOrder.indexOf(b.level) || a.file.localeCompare(b.file) || a.name.localeCompare(b.name))
+  entries.sort((a, b) => levelOrder.indexOf(a.level) - levelOrder.indexOf(b.level) || byCodePoint(a.file, b.file) || byCodePoint(a.name, b.name))
   for (const entry of entries) {
     entry.composes.sort()
-    entry.usedBy.sort((a, b) => a.file.localeCompare(b.file))
+    entry.usedBy.sort((a, b) => byCodePoint(a.file, b.file))
   }
   const byLevel = {}
   for (const entry of entries) {
@@ -8137,7 +8138,7 @@ const captureAll = async (deps) => {
     if (!ids.has(held.id)) throw new Error(`${quarantineLabel} lists '${held.id}', which is not in the story index`)
   }
   const quarantined = new Map(deps.quarantine.map((held) => [held.id, held]))
-  const stories = [...deps.stories].sort((a, b) => a.id.localeCompare(b.id))
+  const stories = [...deps.stories].sort((a, b) => byCodePoint(a.id, b.id))
 
   const results = []
   let silent = 0
@@ -8294,7 +8295,7 @@ const buildManifest = (input) => {
   const stories = []
 
   for (const platform of PLATFORMS) {
-    const mine = current.filter((result) => result.platform === platform).sort((a, b) => a.id.localeCompare(b.id))
+    const mine = current.filter((result) => result.platform === platform).sort((a, b) => byCodePoint(a.id, b.id))
     const device = input.devices[platform]
     if (mine.length === 0 || device === undefined) continue
     platforms[platform] = {
@@ -8369,7 +8370,7 @@ const median = (values) => {
 const clipReport = (stories) => {
   const lines = []
   for (const platform of PLATFORMS) {
-    const animated = stories.filter((s) => s.platform === platform && s.clipMs !== undefined).sort((a, b) => a.id.localeCompare(b.id))
+    const animated = stories.filter((s) => s.platform === platform && s.clipMs !== undefined).sort((a, b) => byCodePoint(a.id, b.id))
     if (animated.length === 0) continue
     for (const entry of animated) {
       const added = secondsOf(entry.clipMs ?? 0)
@@ -12120,7 +12121,7 @@ function runSetup({ hub, discovery, only, answers, yes }) {
     )
     const excludedNow = [...decidedNow].filter(([, decision]) => decision === 'exclude').map(([folder]) => folder)
     const creative = new Map([...creativeDecisionsOf(entry), ...decidedNow])
-    const creativeKey = creative.size === 0 ? {} : { creative: Object.fromEntries([...creative].sort(([a], [b]) => a.localeCompare(b))) }
+    const creativeKey = creative.size === 0 ? {} : { creative: Object.fromEntries([...creative].sort(([a], [b]) => byCodePoint(a, b))) }
     const build = entry?.build ?? `sigma/${app.name}/build.json`
     const capture = entry === undefined ? (capturable(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
     const snapshot = path.posix.join(path.posix.dirname(capture ?? build), 'assets.json')
@@ -18850,4 +18851,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 b118dd7045fa75b86ec35a694322841e3ce5bf8e21deca1f3f6ebf516f1cf35e · body 45207513065af08c865c35894ec738803765a5cb6f9c104e1d8a68bdb25cae2f · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 9ae921c25fce4ce8dc27de88cac5c956a482f0e8e2287c1cc0da9cef99f21cc0 · body 56299c4502571a3a7818e7ad6abbbc7711f01e20be0b3c831da4db9563af159d · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

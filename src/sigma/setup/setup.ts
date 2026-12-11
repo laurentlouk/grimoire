@@ -30,6 +30,7 @@ import { dataBlockProblems, dataSourceId, isDataSource, noSeamAdvice, redirectSe
 import { recordingRefusal } from '../data/record.ts'
 import { DEFAULT_DESIGN } from '../hub.ts'
 import { GRIMOIRE_ROOT, readHubConfig } from './discover.ts'
+import { byCodePoint } from '../types.ts'
 import type { DataSource, DiscoveredApp, FileOutcome, LaterItem, PublishTarget, SetupAnswers, SetupQuestion, SetupReport, SigmaAppEntry, SigmaBlock, SigmaDiscovery } from './types.ts'
 
 /** A refusal of the call or its answers: the command exits 2. */
@@ -604,7 +605,7 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
     )
     const excludedNow = [...decidedNow].filter(([, decision]) => decision === 'exclude').map(([folder]) => folder)
     const creative = new Map([...creativeDecisionsOf(entry), ...decidedNow])
-    const creativeKey = creative.size === 0 ? {} : { creative: Object.fromEntries([...creative].sort(([a], [b]) => a.localeCompare(b))) }
+    const creativeKey = creative.size === 0 ? {} : { creative: Object.fromEntries([...creative].sort(([a], [b]) => byCodePoint(a, b))) }
     const build = entry?.build ?? `sigma/${app.name}/build.json`
     const capture = entry === undefined ? (capturable(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
     const snapshot = path.posix.join(path.posix.dirname(capture ?? build), 'assets.json')

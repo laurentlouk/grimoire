@@ -905,7 +905,7 @@ function dataSourcesOf(sources, resolveFrom, localModules) {
     }
   }
   const viaClients = [...clients.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => byCodePoint(a, b))
     .map(([client, { kind, files }]) => {
       const keyword = SDK_ENV_KEYWORD[kind]
       const seam = sortedUnique([...files].flatMap(envNear).filter((name) => isEndpointVar(name) || (keyword !== undefined && name.includes(keyword))))
@@ -1005,7 +1005,7 @@ function creativeOf(
   }
   const reaches = routeFiles.map((page) => ({ route: page.route, files: reachOf(page.file) }))
   return [...found.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => byCodePoint(a, b))
     .map(([folder, entry]) => ({
       folder,
       signals: [...entry.signals].sort(),
@@ -1082,9 +1082,10 @@ function discoverApp(root, name, repo, skip = []) {
 // ── a web app's pages, and what each reaches ──
 
 /**
- * Every page of the app at `root` (sorted by route in code-point order, so every platform lists them alike), its data sources and its router's folder: what
- * the web driver plans its states from, and the React Native driver its route states. A page reaches what it imports, and what the layouts and templates of its
- * folders import (they wrap it), transitively.
+ * Every page of the app at `root` (sorted by route in code-point order, so every platform lists
+ * them alike), its data sources and its router's folder: what the web driver plans its states
+ * from, and the React Native driver its route states. A page reaches what it imports, and what
+ * the layouts and templates of its folders import (they wrap it), transitively.
  */
 function discoverPages(root) {
   const pkg = readPackageJson(root)
@@ -2537,4 +2538,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 1640cbd3343738d779988e3f78b6cdf927fbd91377790b89bdf907880e274185 · body 627a4bc46632c96a8bf2476d35731502a45d19c6706671c3c691f83e1be3132d · from src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 29ecd16a6a4bf947538dfdb916b8cf098151b15e810357570c852f7366acaeac · body 5e6d0c2212a49334fbc63f8493285a13c85c6d42b1a0892e88250ab7bd5fa0b4 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

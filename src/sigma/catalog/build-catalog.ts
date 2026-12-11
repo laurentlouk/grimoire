@@ -4,7 +4,7 @@ import type { SigmaBuildConfig } from '../config.ts'
 import { ROUTE_STATE_PREFIX } from '../drivers/rn/route-states.ts'
 import type { Toolchain } from '../toolchain.ts'
 import { ts } from '../ts-api.ts'
-import { PLATFORMS, type CollectedTree, type Manifest, type ManifestStory, type Platform } from '../types.ts'
+import { PLATFORMS, byCodePoint, type CollectedTree, type Manifest, type ManifestStory, type Platform } from '../types.ts'
 import { assetBuilderFacts, type AssetBuilders } from './asset-builders.ts'
 import { buildAssetCatalog } from './assets.ts'
 import { captureClipOf, windowResolver } from './clip.ts'
@@ -283,11 +283,11 @@ export const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets
   // The library's levels in the config's order, then `other`.
   const levelOrder: CatalogLevel[] = [...layout.components.levels, 'other']
   const rank = (level: CatalogLevel) => levelOrder.indexOf(level)
-  entries.sort((a, b) => rank(a.level) - rank(b.level) || a.file.localeCompare(b.file) || a.name.localeCompare(b.name))
-  unmatched.sort((a, b) => a.storyId.localeCompare(b.storyId))
+  entries.sort((a, b) => rank(a.level) - rank(b.level) || byCodePoint(a.file, b.file) || byCodePoint(a.name, b.name))
+  unmatched.sort((a, b) => byCodePoint(a.storyId, b.storyId))
   for (const entry of entries) {
     entry.composes.sort()
-    entry.usedBy.sort((a, b) => a.file.localeCompare(b.file))
+    entry.usedBy.sort((a, b) => byCodePoint(a.file, b.file))
   }
 
   const byLevel: Catalog['summary']['byLevel'] = {}
