@@ -116,6 +116,9 @@ const styleOf = (css: Record<string, string>, hasText: boolean): Record<string, 
     if (lineHeight !== null) style['lineHeight'] = lineHeight
     const letterSpacing = pixels(css$('letter-spacing'))
     if (letterSpacing !== null && letterSpacing !== 0) style['letterSpacing'] = letterSpacing
+    // How the page smooths its type (macOS draws it heavier without antialiased): the browser's default left out.
+    const smoothing = css$('-webkit-font-smoothing')
+    if (smoothing !== '' && smoothing !== 'auto') style['fontSmoothing'] = smoothing
   }
 
   const opacity = Number(css$('opacity'))

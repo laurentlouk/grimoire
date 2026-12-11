@@ -61,6 +61,7 @@ export const WEB_CSS_PROPERTIES = [
   'line-height',
   'letter-spacing',
   'box-shadow',
+  '-webkit-font-smoothing',
 ]
 
 /** One owner of an element: a component's name, and a key shared by every element one instance of it renders. */

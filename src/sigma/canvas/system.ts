@@ -393,7 +393,8 @@ export function systemFiles(input: SystemInput): { path: string; bytes: Buffer }
     text('components/bundle.js', bundleJs(input)),
     ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component, input.improvements)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
     text('components/Cover/preview.html', coverHtml(input, tables)),
-    ...input.fonts.map((font) => ({ path: font.file, bytes: font.bytes })),
+    // A file once, however many faces name it.
+    ...[...new Map(input.fonts.map((font) => [font.file, font.bytes])).entries()].map(([file, bytes]) => ({ path: file, bytes })),
     ...input.images.map((image) => ({ path: `assets/Images/${image.name}`, bytes: image.bytes })),
   ]
   if (input.images.length > 0) files.push(text('assets/Images/README.md', `# Images\n\nThe app's bundled images, copied as they are. An artboard paints them as its elements' backgrounds.\n`))
