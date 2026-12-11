@@ -85,11 +85,14 @@
 //        or done.
 //        Writes nothing. Exit 0, 2 on a bad call.
 //
-//  node tools/sigma/sigma.mjs to-draw --hub <dir> [--app <name>] [--json]
+//  node tools/sigma/sigma.mjs to-draw --hub <dir> [--app <name> [--file <artboard>]] [--by-file] [--json]
 //      → each state whose frame is still to draw, screens and components, with its artboard and
 //        its brief. A screen story that is also a component's story is listed once, in the
 //        component's preview; once a model drew it there, its screen is listed as a copy
-//        (`copyOf`), for `sigma twins`. Exit 0, 2 on a bad call.
+//        (`copyOf`), for `sigma twins`. `--file` lists one file's, by its path in the app's
+//        design folder. `--by-file` counts, per app and file, the frames a model draws there,
+//        then the copies and the frames with no brief: what the draw workflow takes.
+//        Exit 0, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs publish --hub <dir> [--app <name>] [--json]
 //      → per app, its Design System and its screens canvas: the document recorded in
@@ -191,7 +194,7 @@ import { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, checkTexts, co
 import { EXCERPT_LINES, REDACTED_LINE, excerptOf, readBrief, safeAreaInsetsOf } from './canvas/brief.ts'
 import { TO_DRAW_MARK, frameOf, frameToDraw, toDrawFrame } from './canvas/frames.ts'
 import { formatTwins, runTwins, twinsOf } from './canvas/twins.ts'
-import { toDrawOf } from './canvas/to-draw.ts'
+import { formatToDrawByFile, toDrawByFile, toDrawOf, toDrawOfFile } from './canvas/to-draw.ts'
 import { formatInitStatus, initStatusOf } from './canvas/status.ts'
 import { PUBLISH_DOCS, formatPublishPlan, planPublish, publishBatches, readPublished, recordPublish, withPublished, type PublishDoc, type PublishPlanApp } from './canvas/publish.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
@@ -1173,18 +1176,26 @@ function commandFlags(args: readonly string[], valued: readonly string[], bare: 
   return { given, switches }
 }
 
-const TO_DRAW_USAGE = 'usage: sigma to-draw --hub <dir> [--app <name>] [--json]\n'
+const TO_DRAW_USAGE = 'usage: sigma to-draw --hub <dir> [--app <name> [--file <artboard>]] [--by-file] [--json]\n'
 
-/** `sigma to-draw`: the frames a model still has to draw, each with its brief. */
+/** `sigma to-draw`: the frames a model still has to draw, each with its brief; or, `--by-file`, their count per file. */
 function toDrawMain(args: string[]): number {
-  const flags = commandFlags(args, ['--hub', '--app'], ['--json'])
+  const flags = commandFlags(args, ['--hub', '--app', '--file'], ['--json', '--by-file'])
   const hub = flags?.given.get('--hub')
-  if (flags === null || hub === undefined) {
+  const app = flags?.given.get('--app') ?? null
+  const file = flags?.given.get('--file') ?? null
+  if (flags === null || hub === undefined || (file !== null && (app === null || flags.switches.has('--by-file')))) {
     process.stderr.write(TO_DRAW_USAGE)
     return 2
   }
   try {
-    const list = toDrawOf(hub, flags.given.get('--app') ?? null)
+    if (flags.switches.has('--by-file')) {
+      const byFile = toDrawByFile(hub, app)
+      if (flags.switches.has('--json')) process.stdout.write(`${JSON.stringify(byFile, null, 2)}\n`)
+      else process.stdout.write(formatToDrawByFile(byFile))
+      return 0
+    }
+    const list = file === null ? toDrawOf(hub, app) : toDrawOfFile(hub, app ?? '', file)
     if (flags.switches.has('--json')) process.stdout.write(`${JSON.stringify(list, null, 2)}\n`)
     else if (list.length === 0) process.stdout.write('every frame is drawn: none to draw\n')
     else for (const entry of list) process.stdout.write(`${entry.app}/${entry.state} (${entry.kind}): ${entry.artboard}, ${entry.copyOf !== undefined ? `a copy of its component's drawing in ${entry.copyOf}: run sigma twins` : entry.brief === null ? 'no brief: run sigma init again, or capture the state' : `brief ${entry.brief}`}\n`)

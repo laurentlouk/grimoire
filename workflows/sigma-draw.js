@@ -1,32 +1,38 @@
 export const meta = {
   name: 'sigma-draw',
-  description: 'Sigma: draw every frame sigma to-draw lists, one agent per file at a time, a few files at once',
-  whenToUse: 'Run by the sigma skill after sigma init, with the frames `sigma to-draw --json` prints: each screen and component story drawn from its code and screenshot, checked with sigma compare-artboard.',
-  phases: [{ title: 'Draw', detail: 'one agent per file still to draw, its frames one after the other' }],
+  description: 'Sigma: draw every frame sigma to-draw counts, one agent per file at a time, a few files at once',
+  whenToUse: 'Run by the sigma skill after sigma init, with the files `sigma to-draw --by-file --json` counts: each screen and component story drawn from its code and screenshot, checked with sigma compare-artboard.',
+  phases: [{ title: 'Draw', detail: 'one agent per file still to draw, a few of its frames each, one after the other' }],
 }
 
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma-draw — the model pass of `sigma init`, run unattended (spec 2026-12-11 D2)
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  args: { pluginRoot, hub, frames, concurrency?, statesPerAgent? }
-//    frames          the JSON array `sigma to-draw --json` prints. A copy (`copyOf`) is no agent's:
-//                    `sigma twins` writes it. A frame with no brief cannot be drawn.
+//  args: { pluginRoot, hub, files, concurrency?, statesPerAgent? }
+//    files           the `files` object `sigma to-draw --by-file --json` prints: per app, each
+//                    file's path in the app's design folder and the frames a model draws there.
+//                    A copy is `sigma twins`'s, a frame with no brief cannot be drawn: neither
+//                    is counted. It stays small whatever the canvas's size.
 //    concurrency     the files drawn at once, 4 by default, at most 8 (the runtime's cap). Each
 //                    agent runs Chromium for its compares.
 //    statesPerAgent  the frames one agent draws, 6 by default: a file of more is drawn by agents
 //                    in turn, so no agent's context holds a whole component's stories.
 //
-//  1. Frames are grouped by file, in the order to-draw lists them (screens, then components).
+//  1. Each agent lists its own file's frames (`sigma to-draw --file`) and draws the first few.
+//     A frame drawn leaves the list, so the next agent of the file takes the next ones. A frame an
+//     agent could not draw (BLOCKED) is left to no other agent of this run.
 //  2. Two agents never hold one file at once: a file's agents run one after the other.
-//  3. Each agent reads the plugin's skills/sigma/draw.md, its brief, then draws its frames in turn.
-//  4. Running it again draws what is still to draw: to-draw lists only that. The skill relaunches
-//     with a fresh list, not a cached run.
+//  3. An agent that dies leaves its frames to draw: the next agent of its file, or the next run,
+//     takes them. Running it again draws what is still to draw. The skill relaunches with a fresh
+//     count, not a cached run.
 //
-//  Returns { files, frames: [{ app, state, artboard, status, share, note }], skipped }.
+//  Returns { files, frames: [{ app, file, state, status, share, note }], unanswered: [{ app, file, agent }] }.
 
-const USAGE = 'sigma-draw: args must be { pluginRoot, hub, frames: the JSON array sigma to-draw --json prints }'
-if (args === null || typeof args !== 'object' || typeof args.pluginRoot !== 'string' || typeof args.hub !== 'string' || !Array.isArray(args.frames)) throw new Error(USAGE)
+const USAGE = 'sigma-draw: args must be { pluginRoot, hub, files: the files object sigma to-draw --by-file --json prints }'
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isCounts = (value) => isObject(value) && Object.values(value).every((n) => Number.isInteger(n) && n > 0)
+if (!isObject(args) || typeof args.pluginRoot !== 'string' || typeof args.hub !== 'string' || !isObject(args.files) || !Object.values(args.files).every(isCounts)) throw new Error(USAGE)
 
 const ROUNDS = 4
 const concurrency = Math.max(1, Math.min(8, Number.isInteger(args.concurrency) ? args.concurrency : 4))
@@ -52,74 +58,62 @@ const RESULT = {
   required: ['results'],
 }
 
-// 1. The frames an agent draws, by file; the others, skipped with why.
-const skipped = []
-const files = []
-const byFile = new Map()
-for (const entry of args.frames) {
-  if (typeof entry.copyOf === 'string') {
-    skipped.push({ app: entry.app, state: entry.state, why: `a copy of its component's drawing in ${entry.copyOf}: sigma twins writes it` })
-    continue
-  }
-  if (typeof entry.brief !== 'string') {
-    skipped.push({ app: entry.app, state: entry.state, why: 'no brief: run sigma init again, or capture the state' })
-    continue
-  }
-  const key = `${entry.app}\n${entry.artboard}`
-  if (!byFile.has(key)) {
-    const file = { app: entry.app, artboard: entry.artboard, frames: [] }
-    byFile.set(key, file)
-    files.push(file)
-  }
-  byFile.get(key).frames.push(entry)
-}
+// 1. The files, in the order to-draw counted them (screens, then components), app by app.
+const files = Object.entries(args.files).flatMap(([app, counts]) => Object.entries(counts).map(([file, frames]) => ({ app, file, frames })))
 
 /** A file's short name: a screen's artboard, or a component's folder and preview. */
-const shortName = (artboard) => {
-  const parts = artboard.split('/')
+const shortName = (file) => {
+  const parts = file.split('/')
   return parts.at(-1) === 'preview.html' ? parts.slice(-2).join('/') : parts.at(-1)
 }
 
-const header = (file, chunk) =>
+const header = (entry, count, leave) =>
   [
-    `Sigma draw. Plugin root: ${args.pluginRoot}. Hub: ${args.hub}. App: ${file.app}. Round cap: ${ROUNDS}.`,
-    `Read ${args.pluginRoot}/skills/sigma/draw.md first: it is your brief, whole. Then draw each state below, one after the other, each to its own compare.`,
-    `Your file: ${file.artboard}`,
-    'Edit only the frames named here: another agent may draw the others of this file after you, never at the same time.',
-    ...chunk.map((entry, at) => `${at + 1}. ${entry.state} (${entry.kind}): brief ${entry.brief}`),
-    'Return one result per state: its status (DONE, DONE_WITH_CONCERNS or BLOCKED), its last share in percent or null, and a line on what is left.',
+    `Sigma draw. Plugin root: ${args.pluginRoot}. Hub: ${args.hub}. App: ${entry.app}. Round cap: ${ROUNDS}.`,
+    `Read ${args.pluginRoot}/skills/sigma/draw.md first: it is your brief, whole.`,
+    `Your file: ${entry.file}, in the app's design folder.`,
+    `List its frames still to draw: node ${args.pluginRoot}/tools/sigma/sigma.mjs to-draw --hub ${args.hub} --app ${entry.app} --file ${entry.file} --json`,
+    `Draw the first ${count} of them that ${count === 1 ? 'is not a copy' : 'are not copies'} (copyOf), one after the other, each to its own compare.`,
+    ...(leave.length === 0 ? [] : [`Leave these: an agent before you could not draw them: ${leave.join(', ')}.`]),
+    'Edit only the frames you draw: another agent may draw the others of this file after you, never at the same time.',
+    'Return one result per state you drew or tried: its status (DONE, DONE_WITH_CONCERNS or BLOCKED), its last share in percent or null, and a line on what is left.',
   ].join('\n')
 
 // 2. Each file's agents in turn; `concurrency` files at once, taken in order.
 phase('Draw')
-const results = new Map()
+const drawn = files.map(() => [])
+const unanswered = []
 let next = 0
 let filesDone = 0
-const drawFile = async (file) => {
-  const chunks = []
-  for (let at = 0; at < file.frames.length; at += perAgent) chunks.push(file.frames.slice(at, at + perAgent))
-  for (const [at, chunk] of chunks.entries()) {
-    const label = `draw ${file.app} ${shortName(file.artboard)}${chunks.length > 1 && at > 0 ? ` (${at + 1}/${chunks.length})` : ''}`
-    const answer = await agent(header(file, chunk), { label, phase: 'Draw', schema: RESULT })
-    const answered = new Map((answer?.results ?? []).map((result) => [result.state, result]))
-    for (const entry of chunk) {
-      const result = answered.get(entry.state)
-      results.set(`${entry.app}\n${entry.state}`, result === undefined ? { status: 'NO_ANSWER', share: null, note: 'the agent returned nothing: run the workflow again' } : { status: result.status, share: typeof result.share === 'number' ? result.share : null, note: result.note })
+const drawFile = async (entry, at) => {
+  const agents = Math.ceil(entry.frames / perAgent)
+  const blocked = []
+  for (let turn = 0; turn < agents; turn += 1) {
+    const count = Math.min(perAgent, entry.frames - turn * perAgent)
+    const label = `draw ${entry.app} ${shortName(entry.file)}${turn > 0 ? ` (${turn + 1}/${agents})` : ''}`
+    const answer = await agent(header(entry, count, blocked), { label, phase: 'Draw', schema: RESULT })
+    if (answer === null || !Array.isArray(answer.results)) {
+      unanswered.push({ app: entry.app, file: entry.file, agent: label })
+      continue
+    }
+    for (const result of answer.results) {
+      if (result.status === 'BLOCKED') blocked.push(result.state)
+      drawn[at].push({ app: entry.app, file: entry.file, state: result.state, status: result.status, share: typeof result.share === 'number' ? result.share : null, note: result.note })
     }
   }
   filesDone += 1
 }
 const worker = async () => {
   while (next < files.length) {
-    const file = files[next]
+    const at = next
     next += 1
-    await drawFile(file)
+    await drawFile(files[at], at)
   }
 }
 await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => worker()))
 
 // 3. One line per frame, in the order the files were listed.
-const frames = files.flatMap((file) => file.frames.map((entry) => ({ app: entry.app, state: entry.state, artboard: entry.artboard, ...results.get(`${entry.app}\n${entry.state}`) })))
+const frames = drawn.flat()
 const count = (status) => frames.filter((entry) => entry.status === status).length
-log(`${filesDone}/${files.length} files: ${count('DONE')} frames drawn, ${count('DONE_WITH_CONCERNS')} with concerns, ${count('BLOCKED')} blocked, ${count('NO_ANSWER')} with no answer`)
-return { files: files.length, frames, skipped }
+log(`${filesDone}/${files.length} files: ${count('DONE')} frames drawn, ${count('DONE_WITH_CONCERNS')} with concerns, ${count('BLOCKED')} blocked; ${unanswered.length === 0 ? 'every agent answered' : `${unanswered.length} ${unanswered.length === 1 ? 'agent' : 'agents'} with no answer: run sigma init --status, then the workflow again`}`)
+return { files: files.length, frames, unanswered }

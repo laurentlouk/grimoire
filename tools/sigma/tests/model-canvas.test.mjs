@@ -75,7 +75,7 @@ test('sigma to-draw lists each frame still to draw, screens first, each with its
   ])
   drawAll(hub)
   assert.deepEqual(cli('to-draw', '--hub', hub), [0, 'every frame is drawn: none to draw\n', ''])
-  const usage = 'usage: sigma to-draw --hub <dir> [--app <name>] [--json]\n'
+  const usage = 'usage: sigma to-draw --hub <dir> [--app <name> [--file <artboard>]] [--by-file] [--json]\n'
   assert.deepEqual(cli('to-draw'), [2, '', usage])
   assert.deepEqual(cli('to-draw', '--hub', hub, '--state', HOME), [2, '', usage])
 })

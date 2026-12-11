@@ -3,7 +3,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { hubApp, readHub } from '../hub.ts'
 import { briefFileOf, readBrief } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
@@ -53,3 +53,46 @@ export function toDrawOf(hubDir: string, only: string | null): ToDraw[] {
   })
 }
 
+/**
+ * What the draw workflow takes (`sigma to-draw --by-file`): per app, each file's frames a model
+ * draws there, by the file's path in the app's design folder. A copy is `sigma twins`'s, and a
+ * frame with no brief cannot be drawn: they are counted apart. Small enough to pass to a workflow
+ * whatever the canvas's size; each agent lists its own file's frames with `--file`.
+ */
+export type ToDrawByFile = { files: Record<string, Record<string, number>>; copies: number; noBrief: { app: string; state: string }[] }
+
+export function toDrawByFile(hubDir: string, only: string | null): ToDrawByFile {
+  const hub = readHub(hubDir)
+  const apps = only === null ? hub.apps : [hubApp(hub, only)]
+  const files: Record<string, Record<string, number>> = Object.fromEntries(apps.map((app) => [app.name, {}]))
+  let copies = 0
+  const noBrief: { app: string; state: string }[] = []
+  for (const frame of toDrawOf(hubDir, only)) {
+    if (frame.copyOf !== undefined) copies += 1
+    else if (frame.brief === null) noBrief.push({ app: frame.app, state: frame.state })
+    else {
+      const counts = files[frame.app] ?? {}
+      const file = relative(join(hub.design, frame.app), frame.artboard)
+      counts[file] = (counts[file] ?? 0) + 1
+      files[frame.app] = counts
+    }
+  }
+  return { files, copies, noBrief }
+}
+
+/** One file's frames still to draw (`sigma to-draw --app <name> --file <artboard>`), its path in the app's design folder. */
+export function toDrawOfFile(hubDir: string, app: string, file: string): ToDraw[] {
+  const artboard = join(readHub(hubDir).design, app, file)
+  return toDrawOf(hubDir, app).filter((frame) => frame.artboard === artboard)
+}
+
+/** What `sigma to-draw --by-file` prints: a line per file, then the copies and the frames with no brief. */
+export function formatToDrawByFile(byFile: ToDrawByFile): string {
+  const lines = Object.entries(byFile.files).flatMap(([app, files]) => Object.entries(files).map(([file, n]) => `${app} ${file}: ${n} ${n === 1 ? 'frame' : 'frames'} to draw`))
+  if (lines.length === 0) lines.push('every frame is drawn: none to draw')
+  const rest = [
+    ...(byFile.copies === 0 ? [] : [`${byFile.copies} ${byFile.copies === 1 ? 'copy' : 'copies'} for sigma twins`]),
+    ...(byFile.noBrief.length === 0 ? [] : [`${byFile.noBrief.length} ${byFile.noBrief.length === 1 ? 'frame' : 'frames'} with no brief: ${byFile.noBrief.map((frame) => `${frame.app}/${frame.state}`).join(', ')}`]),
+  ]
+  return `${[...lines, ...(rest.length === 0 ? [] : [rest.join('; ')])].join('\n')}\n`
+}

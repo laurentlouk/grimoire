@@ -72,13 +72,13 @@ The session runs it with the Workflow tool. It draws every frame `sigma to-draw`
    mkdir -p <hub>/.grimoire && cp "$P/workflows/sigma-draw.js" <hub>/.grimoire/sigma-draw-$V.js
    ```
 
-2. **List the frames** with `sigma to-draw --hub <hub> --app <name> --json`.
-3. **Launch it:** `Workflow({ scriptPath: "<hub>/.grimoire/sigma-draw-<version>.js", args: { pluginRoot, hub, frames, concurrency } })`.
-   - `frames` is the JSON array to-draw printed, as is, never as a string.
+2. **Count the frames per file** with `sigma to-draw --hub <hub> --by-file --json`. It stays small whatever the canvas's size: each agent lists its own file's frames with `sigma to-draw --file`.
+3. **Launch it:** `Workflow({ scriptPath: "<hub>/.grimoire/sigma-draw-<version>.js", args: { pluginRoot, hub, files, concurrency } })`.
+   - `files` is the `files` object `--by-file` printed, as is, never as a string.
    - `concurrency` is the hub's `sigma.draw.concurrency`, 4 when it names none, at most 8. Each agent runs Chromium for its compares, so keep it low on a machine that also captures.
-   - A copy (`copyOf`) is no agent's: `sigma twins` writes it. A frame with no brief is skipped, and named.
-4. **Read its result:** each frame's status, `DONE`, `DONE_WITH_CONCERNS` (with its share), `BLOCKED`, or `NO_ANSWER` when its agent died. Show the owner what still fails.
-5. **Run it again** while the status says `draw`: to-draw lists only what is left. Launch it with a fresh list, never a resume of the last run.
+   - A copy is no agent's: `sigma twins` writes it. A frame with no brief is not counted: `--by-file` names it.
+4. **Read its result:** each frame's status, `DONE`, `DONE_WITH_CONCERNS` (with its share) or `BLOCKED`, and the agents that died (`unanswered`). A dead agent's frames stay to draw. Show the owner what still fails.
+5. **Run it again** while the status says `draw`: to-draw counts only what is left. Launch it with a fresh count, never a resume of the last run.
 
 ```json
 "sigma": { "draw": { "concurrency": 4 } }
@@ -154,7 +154,8 @@ node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> --app <name> --reco
 ### The model pass: each frame drawn from its code and its screenshot
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> [--app <name>] [--json]          # the frames still to draw, screens first, each with its brief
+node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> [--app <name> [--file <artboard>]] [--json]   # the frames still to draw, screens first, each with its brief
+node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> [--app <name>] --by-file [--json]               # per file, the frames a model draws there
 node <plugin root>/tools/sigma/sigma.mjs compare-artboard --hub <hub> --app <name> --state <id> [--insets <top>,<bottom>[,<left>,<right>]] [--json]
 node <plugin root>/tools/sigma/sigma.mjs twins --hub <hub> [--app <name>] [--json]            # each screen whose component is drawn gets that drawing
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] --cleanup [--force]  # once drawn: the kept screenshots and the briefs deleted

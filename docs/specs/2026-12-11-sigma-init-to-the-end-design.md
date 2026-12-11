@@ -35,13 +35,13 @@ The owner ran init on a real app and published the result. Of 82 screens, 81 wer
 - Rejected: **leave the steps to the session, as today.** The owner saw empty boxes and did not know a step was left.
 
 **D2. A workflow shipped with grimoire draws every frame.** *(owner: "everything", 2026-12-11)*
-- `workflows/sigma-draw.js` takes the frames `sigma to-draw --json` lists and draws them, one agent per file:
+- `workflows/sigma-draw.js` takes the per-file counts `sigma to-draw --by-file --json` prints and draws them, one agent per file. Each agent lists its own file's frames with `sigma to-draw --file`: the frames themselves are too large to pass to a workflow (434 KB for 1,008 frames, against 15 KB of counts). Drawing one:
   - a screen's artboard;
-  - a component's preview, with all its stories in turn. Two writers never share a file.
-- Each agent gets the same header as today (plugin root, hub, app, states, brief, round cap 4) and reads `skills/sigma/draw.md`. It returns `DONE`, `DONE_WITH_CONCERNS` (with the share) or `BLOCKED`, as today.
+  - a component's preview, its stories in turn, at most 6 an agent, a file's agents one after the other. Two writers never share a file.
+- Each agent gets a header (plugin root, hub, app, its file and how to list its frames, how many to draw, round cap 4) and reads `skills/sigma/draw.md`. It returns `DONE`, `DONE_WITH_CONCERNS` (with the share) or `BLOCKED`, as today.
 - It runs `sigma.draw.concurrency` agents at once, 4 by default. Each one runs Chromium for its compare, and the hub's machine also runs captures.
 - Everything is drawn: every screen and every component story. On the app measured, that is 871 frames in 229 files: 269 agents of at most 6 frames, about 57 M tokens by the status's estimate.
-- A stopped workflow is resumed, or run again: `to-draw` lists only what is still to draw.
+- A stopped workflow is run again with a fresh count: `to-draw` counts only what is still to draw. A dead agent's frames stay to draw.
 - Rejected:
   - **The CLI calls `claude -p`.** The drawings are the session's subagents (the sigma skill's rule), and a process outside the session would bill outside it.
   - **All subagents in one message.** That works for a sample. 230 agents need a scheduler.

@@ -6,13 +6,15 @@
 
 - **`sigma init --status [--json]`** says where each app stands, from the files alone, and names its next step: `init`, `recapture`, `draw`, `twins`, `publish`, `cleanup` or `done`. It counts the frames to draw, the agents the draw takes and their estimated tokens (210 k an agent, the mean of the first five drawings), the copies, each document's publish state and the pictures kept. It writes nothing (`src/sigma/canvas/status.ts`).
   - An app whose code moved on since its capture is sent to `recapture --since <captured commit>`: only what changed is captured again, never the whole app.
-- **A workflow draws every frame,** `workflows/sigma-draw.js`. It takes the frames `sigma to-draw --json` lists, one agent per file, its frames in turn (at most 6 an agent), `sigma.draw.concurrency` files at once (4 by default, at most 8). Two agents never hold one file at once. Each agent reads `skills/sigma/draw.md` and returns each frame's status; an agent that dies leaves its frames `NO_ANSWER`. A copy and a frame with no brief are skipped, and named.
+- **A workflow draws every frame,** `workflows/sigma-draw.js`. It takes the per-file counts `sigma to-draw --by-file --json` prints, one agent per file, at most 6 frames an agent, `sigma.draw.concurrency` files at once (4 by default, at most 8). Two agents never hold one file at once. Each agent lists its own file's frames with `sigma to-draw --file`, reads `skills/sigma/draw.md`, and returns each frame's status.
+  - The counts stay small whatever the canvas's size: 15 KB for 1,008 frames, where the frames themselves are 434 KB, too much to pass to a workflow.
+  - A drawn frame leaves the list, so a file's next agent takes the next ones. A frame an agent could not draw is left to no other agent of the run. An agent that dies leaves its frames to draw, for the next agent of its file or the next run, and is named.
 - **A tree is drawn once.** A state that is both a screen and a component's story, with one tree, is listed once by `sigma to-draw`: its component while that is to draw, then its screen as a copy (`copyOf`). **`sigma twins`** writes that copy: the component's frame in its screen, its links into the system made the canvas's (`ds/<folder>/`). A component drawn in a box that is not its window is placed in the window by its brief. It never writes over a drawn screen (`src/sigma/canvas/twins.ts`). On the app measured, 62 states are twins.
 - **`sigma publish`** plans what to send of each app's Design System and screens canvas: the type by its title, the slug recorded, the files whose bytes changed in batches of at most 255 paths and 15 MiB, the index last, and the paths to remove. The screens' index is staged to name the published Design System. A document past its type's cap (4,080 files, 512) is refused before anything is sent (`src/sigma/canvas/publish.ts`).
   - **`sigma publish --record`** writes each publish in `<design>/<app>/published.json`: its slug, url, version, time, and each file's hash. The next plan sends only what changed. Without `--plan`, it adopts a document published by hand.
   - Init's whole write and every rewrite keep `published.json` byte for byte.
 - **The sigma skill's Init section is the chain:** read the status, show the owner the estimate, run the next step, until `done`. The draw workflow is copied into the hub's `.grimoire/` and run with the Workflow tool. The publish sends the Design System first, then the canvas that names it, with pictures and fonts as files.
-- `sigma to-draw`'s listing moved into `src/sigma/canvas/to-draw.ts`, shared by the CLI and the status.
+- **`sigma to-draw --by-file`** counts, per app and file, the frames a model draws there, then the copies and the frames with no brief. **`--app <name> --file <artboard>`** lists one file's frames. The listing moved into `src/sigma/canvas/to-draw.ts`, shared by the CLI and the status.
 
 **Tests** (`tools/sigma/tests/twins.test.mjs`, new): a twin listed once, in its component, then its screen as a copy; the copy written with its links made the canvas's, a sheet placed in its window by its brief; a drawn screen kept; a twin with no brief whose sizes differ named, not copied.
 
@@ -22,7 +24,9 @@
 
 **Tests** (`tools/sigma/tests/init.test.mjs`), new: `published.json` survives a recapture and a second init, byte for byte.
 
-**Tests** (`workflows/tests/sigma-draw.test.mjs`, new): one agent per file, the header naming each brief; a file of many frames drawn by agents in turn, never two files past the concurrency, never one file twice at once; a dead agent's frames left with no answer; bad arguments refused.
+**Tests** (`workflows/tests/sigma-draw.test.mjs`, new): one agent per file, told to list its file's frames and draw the first few; a file of many frames drawn by agents in turn, a blocked frame left to no other, never past the concurrency, never one file twice at once; a dead agent named with its file; bad arguments refused.
+
+**Tests** (`tools/sigma/tests/twins.test.mjs`), new: `to-draw --by-file` counts per file, apart from the copies and the frames with no brief; `--file` lists one file's frames.
 
 ## 0.123.0 — Sigma init on one platform; a relaunched app waited for, a failed screenshot tried again
 

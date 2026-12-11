@@ -1,9 +1,10 @@
 # Brief · sigma draw: one frame, drawn from the code and its screenshot
 
-The sigma skill sends this to one subagent per frame still to draw, all of them at once. A frame is one captured state: a screen, or a component's story in its Design System preview. The header gives you:
+The sigma skill's draw workflow sends this to one subagent per file still to draw, a few of its frames each. A frame is one captured state: a screen, or a component's story in its Design System preview. The header gives you:
 
 - the plugin root, the hub and the app;
-- the state's id, its kind (`screen` or `component`), and its brief: `<capture folder>/draw/<state>/index.json`;
+- your file, and the `sigma to-draw --file` command that lists its frames still to draw. Each comes with its state's id, its kind (`screen` or `component`) and its brief: `<capture folder>/draw/<state>/index.json`;
+- how many to draw: the first ones that are not copies (`copyOf`), in turn, each to its own compare. Leave the ones the header says an agent before you could not draw;
 - the round cap: 4.
 
 This file is the rest. The brief and this file are all you need: nothing else from the session reaches you.

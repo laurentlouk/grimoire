@@ -18174,6 +18174,7 @@ function formatTwins(apps) {
 //  sigma · canvas · the frames still to draw, each with its brief (`sigma to-draw`)
 // ════════════════════════════════════════════════════════════════════════════
 
+import { relative } from 'node:path'
 
 /**
  * Each state of the hub's canvases (or one app's) whose frame is still to draw, screens first. A
@@ -18209,6 +18210,42 @@ function toDrawOf(hubDir, only) {
       ...(copyOf === undefined ? {} : { copyOf }),
     }))
   })
+}
+
+function toDrawByFile(hubDir, only) {
+  const hub = readHub(hubDir)
+  const apps = only === null ? hub.apps : [hubApp(hub, only)]
+  const files = Object.fromEntries(apps.map((app) => [app.name, {}]))
+  let copies = 0
+  const noBrief = []
+  for (const frame of toDrawOf(hubDir, only)) {
+    if (frame.copyOf !== undefined) copies += 1
+    else if (frame.brief === null) noBrief.push({ app: frame.app, state: frame.state })
+    else {
+      const counts = files[frame.app] ?? {}
+      const file = relative(join(hub.design, frame.app), frame.artboard)
+      counts[file] = (counts[file] ?? 0) + 1
+      files[frame.app] = counts
+    }
+  }
+  return { files, copies, noBrief }
+}
+
+/** One file's frames still to draw (`sigma to-draw --app <name> --file <artboard>`), its path in the app's design folder. */
+function toDrawOfFile(hubDir, app, file) {
+  const artboard = join(readHub(hubDir).design, app, file)
+  return toDrawOf(hubDir, app).filter((frame) => frame.artboard === artboard)
+}
+
+/** What `sigma to-draw --by-file` prints: a line per file, then the copies and the frames with no brief. */
+function formatToDrawByFile(byFile) {
+  const lines = Object.entries(byFile.files).flatMap(([app, files]) => Object.entries(files).map(([file, n]) => `${app} ${file}: ${n} ${n === 1 ? 'frame' : 'frames'} to draw`))
+  if (lines.length === 0) lines.push('every frame is drawn: none to draw')
+  const rest = [
+    ...(byFile.copies === 0 ? [] : [`${byFile.copies} ${byFile.copies === 1 ? 'copy' : 'copies'} for sigma twins`]),
+    ...(byFile.noBrief.length === 0 ? [] : [`${byFile.noBrief.length} ${byFile.noBrief.length === 1 ? 'frame' : 'frames'} with no brief: ${byFile.noBrief.map((frame) => `${frame.app}/${frame.state}`).join(', ')}`]),
+  ]
+  return `${[...lines, ...(rest.length === 0 ? [] : [rest.join('; ')])].join('\n')}\n`
 }
 
 // ── src/sigma/canvas/status.ts
@@ -19482,11 +19519,14 @@ async function runCanvasPr(options) {
 //        or done.
 //        Writes nothing. Exit 0, 2 on a bad call.
 //
-//  node tools/sigma/sigma.mjs to-draw --hub <dir> [--app <name>] [--json]
+//  node tools/sigma/sigma.mjs to-draw --hub <dir> [--app <name> [--file <artboard>]] [--by-file] [--json]
 //      → each state whose frame is still to draw, screens and components, with its artboard and
 //        its brief. A screen story that is also a component's story is listed once, in the
 //        component's preview; once a model drew it there, its screen is listed as a copy
-//        (`copyOf`), for `sigma twins`. Exit 0, 2 on a bad call.
+//        (`copyOf`), for `sigma twins`. `--file` lists one file's, by its path in the app's
+//        design folder. `--by-file` counts, per app and file, the frames a model draws there,
+//        then the copies and the frames with no brief: what the draw workflow takes.
+//        Exit 0, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs publish --hub <dir> [--app <name>] [--json]
 //      → per app, its Design System and its screens canvas: the document recorded in
@@ -19516,7 +19556,7 @@ async function runCanvasPr(options) {
 //
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
-import { relative, sep } from 'node:path'
+import { sep } from 'node:path'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
 export {
@@ -20468,18 +20508,26 @@ function commandFlags(args, valued, bare) {
   return { given, switches }
 }
 
-const TO_DRAW_USAGE = 'usage: sigma to-draw --hub <dir> [--app <name>] [--json]\n'
+const TO_DRAW_USAGE = 'usage: sigma to-draw --hub <dir> [--app <name> [--file <artboard>]] [--by-file] [--json]\n'
 
-/** `sigma to-draw`: the frames a model still has to draw, each with its brief. */
+/** `sigma to-draw`: the frames a model still has to draw, each with its brief; or, `--by-file`, their count per file. */
 function toDrawMain(args) {
-  const flags = commandFlags(args, ['--hub', '--app'], ['--json'])
+  const flags = commandFlags(args, ['--hub', '--app', '--file'], ['--json', '--by-file'])
   const hub = flags?.given.get('--hub')
-  if (flags === null || hub === undefined) {
+  const app = flags?.given.get('--app') ?? null
+  const file = flags?.given.get('--file') ?? null
+  if (flags === null || hub === undefined || (file !== null && (app === null || flags.switches.has('--by-file')))) {
     process.stderr.write(TO_DRAW_USAGE)
     return 2
   }
   try {
-    const list = toDrawOf(hub, flags.given.get('--app') ?? null)
+    if (flags.switches.has('--by-file')) {
+      const byFile = toDrawByFile(hub, app)
+      if (flags.switches.has('--json')) process.stdout.write(`${JSON.stringify(byFile, null, 2)}\n`)
+      else process.stdout.write(formatToDrawByFile(byFile))
+      return 0
+    }
+    const list = file === null ? toDrawOf(hub, app) : toDrawOfFile(hub, app ?? '', file)
     if (flags.switches.has('--json')) process.stdout.write(`${JSON.stringify(list, null, 2)}\n`)
     else if (list.length === 0) process.stdout.write('every frame is drawn: none to draw\n')
     else for (const entry of list) process.stdout.write(`${entry.app}/${entry.state} (${entry.kind}): ${entry.artboard}, ${entry.copyOf !== undefined ? `a copy of its component's drawing in ${entry.copyOf}: run sigma twins` : entry.brief === null ? 'no brief: run sigma init again, or capture the state' : `brief ${entry.brief}`}\n`)
@@ -20612,4 +20660,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 462af3a2b7fe08bcd1648cb609b20965b095f7c19db83348f411822b4f4e896a · body db51e21afca0ad425f7540afdb6fd94ae940b19995ad286d09fd282d18eda234 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 92177201a26ca059b2988a458364f4424c06ee6b04e07f4af71e1464339c2890 · body 6c23c93e35a4ecd63d96848c87350bf90961c9c5978f310396b4ed92561bc25e · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
