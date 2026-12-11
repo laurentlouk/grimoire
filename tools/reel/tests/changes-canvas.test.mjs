@@ -7,12 +7,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { reel, temp } from './support.mjs'
 
-/** A folder's entries but a released lock's aside (`.<name>.lock.gone-<token>`), which the run lock keeps an hour (src/sigma/gate/run-lock.ts). */
-const listed = (dir) => readdirSync(dir).filter((entry) => !/\.lock\.gone-[0-9a-f]{16}$/.test(entry))
 
 
 const OUTLINE = '[data-sigma-changed]{outline:3px solid #e5484d;outline-offset:-3px}'
@@ -168,12 +167,12 @@ test('the folder is written whole: the old one put aside, then put back when the
   }
   assert.throws(() => reel.cvWriteFolder(dir, files, { rename: failing }), /EXDEV: a rename failed/)
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the old canvas')
-  assert.deepEqual(listed(design), ['changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
   // and once it can, the new folder takes its place, whole
   reel.cvWriteFolder(dir, files)
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the new canvas')
   assert.ok(existsSync(path.join(dir, 'ds', 'shop', 'tokens.css')))
-  assert.deepEqual(listed(design), ['changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
 })
 
 test('a restore that fails too keeps the first error, names the second, and the next write puts the old canvas back', () => {
@@ -195,7 +194,7 @@ test('a restore that fails too keeps the first error, names the second, and the 
   // the next run's recovery (this process has ended by then) puts it back before anything else
   reel.cvRecover(dir, { isAlive: () => false })
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the old canvas')
-  assert.deepEqual(listed(design), ['changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
 })
 
 test('an old copy that cannot be removed once the canvas is in place is a warning, and the next run removes it', () => {
@@ -213,9 +212,9 @@ test('an old copy that cannot be removed once the canvas is in place is a warnin
   assert.match(warned[0], /^reel: the changes canvas is written, but its old copy \S+\.changes\.old-\d+-[0-9a-f]{8}-\d+ could not be removed \(the next run removes it\): EPERM: not removed$/)
   // this run still runs: its old copy is kept; the next run removes it
   reel.cvRecover(dir)
-  assert.equal(listed(design).length, 2)
+  assert.equal(readdirSync(design).length, 2)
   reel.cvRecover(dir, { isAlive: () => false })
-  assert.deepEqual(listed(design), ['changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the new canvas')
 })
 
@@ -237,12 +236,12 @@ test("a killed run's leftovers: with no canvas, the newest old copy comes back; 
   leftover(design, '.changes.part-103', 'half a canvas')
   reel.cvRecover(dir, nobodyRuns)
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the newest canvas')
-  assert.deepEqual(listed(design), ['changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
   leftover(design, '.changes.old-104-1765447200001', 'a stale copy')
   leftover(design, '.changes.part-105', 'half a canvas')
   reel.cvRecover(dir, nobodyRuns)
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the newest canvas')
-  assert.deepEqual(listed(design), ['changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
 })
 
 test('a leftover of a run that still runs is its write in progress: never put back, never removed', () => {
@@ -258,12 +257,12 @@ test('a leftover of a run that still runs is its write in progress: never put ba
   reel.cvRecover(dir)
   // the dead run's old copy is the only one recovery may take: it comes back; the live run's stay
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), "a dead run's old canvas")
-  assert.deepEqual(listed(design).sort(), ['.changes.old-' + process.pid + '-1765447200000', '.changes.part-' + process.pid, 'changes'].sort())
+  assert.deepEqual(readdirSync(design).sort(), ['.changes.old-' + process.pid + '-1765447200000', '.changes.part-' + process.pid, 'changes'].sort())
   // with no dead run's copy and no canvas, nothing comes back: the live run puts its own back
   const other = temp('design')
   leftover(other, `.changes.old-${process.pid}-1765447200000`, 'the live run\'s old canvas')
   reel.cvRecover(path.join(other, 'changes'))
-  assert.deepEqual(listed(other), [`.changes.old-${process.pid}-1765447200000`])
+  assert.deepEqual(readdirSync(other), [`.changes.old-${process.pid}-1765447200000`])
 })
 
 test('the newest old copy: by its stamp, not its mtime; a tie, or the form without a stamp, by mtime then by name', () => {
@@ -271,7 +270,7 @@ test('the newest old copy: by its stamp, not its mtime; a tie, or the form witho
     const design = temp('design')
     for (const args of made) leftover(design, ...args)
     reel.cvRecover(path.join(design, 'changes'), nobodyRuns)
-    assert.deepEqual(listed(design), ['changes'])
+    assert.deepEqual(readdirSync(design), ['changes'])
     return readFileSync(path.join(design, 'changes', 'canvas.json'), 'utf8')
   }
   const day = (d) => new Date(`2026-12-${d}T10:00:00Z`)
@@ -290,7 +289,7 @@ test('an entry that is no folder, a dangling link, is never put back, and does n
   leftover(design, '.changes.old-52-1765447200000', 'the real old canvas')
   reel.cvRecover(path.join(design, 'changes'), nobodyRuns)
   assert.equal(readFileSync(path.join(design, 'changes', 'canvas.json'), 'utf8'), 'the real old canvas')
-  assert.deepEqual(listed(design), ['changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
 })
 
 test('past the pairing cap, a sibling list is compared whole: the same marks nothing, a difference marks the parent', () => {
@@ -407,18 +406,18 @@ test('a leftover named after a live pid that started at another time (the pid re
   leftover(design, `.changes.old-${process.pid}-${NO_START}-1765447200000`, 'a stopped run’s old canvas')
   leftover(design, `.changes.part-${process.pid}-${NO_START}`, 'half a canvas')
   reel.cvRecover(path.join(design, 'changes'))
-  assert.deepEqual(listed(design), ['changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
   assert.equal(readFileSync(path.join(design, 'changes', 'canvas.json'), 'utf8'), 'a stopped run’s old canvas')
   // the same pid and start: this run's write, left alone
   const live = temp('design')
   leftover(live, `.changes.old-${process.pid}-${own}-1765447200000`, 'the live run’s old canvas')
   reel.cvRecover(path.join(live, 'changes'))
-  assert.deepEqual(listed(live), [`.changes.old-${process.pid}-${own}-1765447200000`])
+  assert.deepEqual(readdirSync(live), [`.changes.old-${process.pid}-${own}-1765447200000`])
   // a start that cannot be read is no proof the run stopped: left alone
   const unknown = temp('design')
   leftover(unknown, `.changes.old-${process.pid}-${NO_START}-1765447200000`, 'maybe a live run’s')
   reel.cvRecover(path.join(unknown, 'changes'), { startOf: () => null })
-  assert.deepEqual(listed(unknown), [`.changes.old-${process.pid}-${NO_START}-1765447200000`])
+  assert.deepEqual(readdirSync(unknown), [`.changes.old-${process.pid}-${NO_START}-1765447200000`])
 })
 
 /** A process that runs `ms` and is no child of this one (its end is seen while this one waits): its pid. */
@@ -427,13 +426,25 @@ const writerFor = (ms) =>
     spawnSync(process.execPath, ['-e', `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${ms})'], { detached: true, stdio: 'ignore' }); c.unref(); process.stdout.write(String(c.pid))`], { encoding: 'utf8' }).stdout,
   )
 
-/** The lock of the folder `changes` in `design`, as a run holds it: a folder, its owner `text` inside. */
-const holdLock = (design, text) => {
-  const lock = path.join(design, '.changes.lock')
+/** The lock of the folder `changes` in `design`: out of the working tree, in the lock home (src/sigma/gate/run-lock.ts). */
+const lockOf = (design) => {
+  mkdirSync(design, { recursive: true })
+  return reel.folderLockOf(path.join(design, 'changes'))
+}
+/** The lock `lock` as a run holds it: a folder, its owner `text` inside. */
+const holdLock = (lock, text) => {
   mkdirSync(lock, { recursive: true })
   writeFileSync(path.join(lock, 'owner'), `${text}\n`)
   return lock
 }
+/** What stands of the lock `lock` in its home: `` the lock itself, `.gone-<token>` an aside, `.tmp-…` a folder made to be renamed into place. */
+const lockEntries = (lock) =>
+  existsSync(path.dirname(lock))
+    ? readdirSync(path.dirname(lock))
+        .filter((entry) => entry.startsWith(path.basename(lock)))
+        .map((entry) => entry.slice(path.basename(lock).length))
+        .sort()
+    : []
 /** What a writer refused says: who holds the lock, and how to remove it safely. */
 const refused = (dir, lock, pid) =>
   `another video out is writing the changes canvas ${dir} (pid ${pid}): run facts out again once it is done. Its lock is ${lock}: if pid ${pid} is not that run (ps -p ${pid} says what it is), remove that folder, then try again`
@@ -452,37 +463,93 @@ const once = (run) => {
 test('two writers never swap at once: a live writer’s lock is waited for, then refused, naming the lock; one that ends is waited out; a stopped one’s, or a reused pid’s, is broken', () => {
   const design = temp('design')
   const dir = path.join(design, 'changes')
+  const lock = lockOf(design)
   const files = (text) => new Map([['canvas.json', Buffer.from(text)]])
   // a live writer holds it: refused once the wait is over, nothing written, its lock kept
-  const lock = holdLock(design, `${process.pid} ${reel.processStartOf(process.pid)} a1`)
+  holdLock(lock, `${process.pid} ${reel.processStartOf(process.pid)} a1`)
   assert.throws(() => reel.cvWriteFolder(dir, files('refused'), { wait: 0 }), { message: refused(dir, lock, process.pid) })
-  assert.deepEqual(listed(design), ['.changes.lock'])
+  assert.deepEqual(readdirSync(design), [])
+  assert.deepEqual(lockEntries(lock), [''])
   // a lock with no start (one `ps` could not read) is a live run's while its pid runs: the message says how to remove it
   rmSync(lock, { recursive: true })
-  holdLock(design, `${process.pid} - a2`)
+  holdLock(lock, `${process.pid} - a2`)
   assert.throws(() => reel.cvWriteFolder(dir, files('refused'), { wait: 0 }), { message: refused(dir, lock, process.pid) })
   rmSync(lock, { recursive: true })
-  // a writer that ends while this one waits, its lock left: broken then, and set aside by its token; this run's own, released, leaves nothing
+  // a writer that ends while this one waits, its lock left: broken then, and set aside by its token, as this run's own once released
   const writer = writerFor(400)
-  holdLock(design, `${writer} ${reel.processStartOf(writer)} a3`)
+  holdLock(lock, `${writer} ${reel.processStartOf(writer)} a3`)
   reel.cvWriteFolder(dir, files('after the wait'), { wait: 20000 })
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'after the wait')
-  assert.deepEqual(listed(design), ['.changes.lock.gone-a3', 'changes'])
+  assert.deepEqual(readdirSync(design), ['changes'])
+  assert.deepEqual(lockEntries(lock).filter((entry) => !/^\.gone-[0-9a-f]{16}$/.test(entry)), ['.gone-a3'])
   // a stopped writer's lock, and a live pid that is another process than the lock's: broken, set aside by its token
   for (const holder of [`${deadPid()} ${NO_START} a4`, `${process.pid} ${NO_START} a5`]) {
-    holdLock(design, holder)
+    holdLock(lock, holder)
     reel.cvWriteFolder(dir, files(holder), { wait: 0 })
     assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), holder)
   }
-  assert.deepEqual(listed(design).sort(), ['.changes.lock.gone-a3', '.changes.lock.gone-a4', '.changes.lock.gone-a5', 'changes'])
-  assert.equal(ownerOf(path.join(design, '.changes.lock.gone-a5')), `${process.pid} ${NO_START} a5\n`)
+  assert.deepEqual(readdirSync(design), ['changes'])
+  assert.deepEqual(lockEntries(lock).filter((entry) => !/^\.gone-[0-9a-f]{16}$/.test(entry)), ['.gone-a3', '.gone-a4', '.gone-a5'])
+  assert.equal(ownerOf(`${lock}.gone-a5`), `${process.pid} ${NO_START} a5\n`)
+})
+
+test("a run's lock and its asides stay out of the hub's working tree: git sees nothing, the gate's repo state stays clean, two folders get two locks", async () => {
+  const hub = temp('hub')
+  const git = (...args) => spawnSync('git', ['-C', hub, ...args], { encoding: 'utf8' })
+  git('init', '-q')
+  const design = path.join(hub, 'sigma', 'design')
+  mkdirSync(path.join(design, 'changes'), { recursive: true })
+  writeFileSync(path.join(design, 'changes', 'canvas.json'), '{}')
+  git('add', '-A')
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'a hub')
+  const lock = lockOf(design)
+  const common = path.resolve(hub, git('rev-parse', '--git-common-dir').stdout.trim())
+  assert.equal(path.dirname(lock), path.join(realpathSync(common), 'grimoire', 'locks'))
+  // taken and released, then a stopped run's broken: an aside each, all in the git dir
+  reel.takeFolderLock(path.join(design, 'changes'), { ...lockOptions, wait: 0 })()
+  const stopped = deadPid()
+  holdLock(lock, `${stopped} ${NO_START} stopped`)
+  reel.cvWriteFolder(path.join(design, 'changes'), new Map([['canvas.json', Buffer.from('{}')]]), { wait: 0 })
+  assert.equal(lockEntries(lock).length, 3)
+  assert.equal(ownerOf(`${lock}.gone-stopped`), `${stopped} ${NO_START} stopped\n`)
+  assert.equal(git('status', '--porcelain', '--untracked-files=all').stdout, '')
+  assert.deepEqual(readdirSync(design), ['changes'])
+  // the gate's own check of the hub: nothing uncommitted
+  assert.deepEqual((await import('../../sigma/sigma.mjs')).repoState(design).dirty, [])
+  // another folder of the same hub: a lock of its own; its owner names the folder it locks
+  const other = reel.folderLockOf(path.join(hub, 'sigma', 'design', 'mobile'))
+  assert.notEqual(other, lock)
+  assert.equal(path.dirname(other), path.dirname(lock))
+  const release = reel.takeFolderLock(path.join(design, 'mobile'), { ...lockOptions, wait: 0 })
+  assert.equal(ownerOf(other).split('\n')[1], path.join(realpathSync(design), 'mobile'))
+  release()
+})
+
+test('a folder outside a repo has its lock in the user’s state folder: $XDG_STATE_HOME, else the platform’s', () => {
+  const state = temp('state')
+  const was = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = state
+  try {
+    const design = temp('design')
+    const lock = lockOf(design)
+    assert.equal(path.dirname(lock), path.join(state, 'grimoire', 'locks'))
+    assert.match(path.basename(lock), /^[0-9a-f]{16}\.lock$/)
+    reel.cvWriteFolder(path.join(design, 'changes'), new Map([['canvas.json', Buffer.from('{}')]]), { wait: 0 })
+    assert.deepEqual(readdirSync(design), ['changes'])
+    assert.equal(lockEntries(lock).length, 1)
+  } finally {
+    process.env.XDG_STATE_HOME = was
+  }
+  const outside = temp('outside')
+  assert.equal(reel.lockHomeOf(outside, {}), process.platform === 'darwin' ? path.join(homedir(), 'Library', 'Application Support', 'grimoire', 'locks') : path.join(homedir(), '.local', 'state', 'grimoire', 'locks'))
+  assert.equal(reel.lockHomeOf(outside, { XDG_STATE_HOME: 'relative/is/ignored' }), reel.lockHomeOf(outside, {}))
 })
 
 test('two breakers of a stopped run’s lock: one pauses between its read and its rename while the other breaks it and takes a new one; the paused one’s rename fails, and one run holds the lock', () => {
   const design = temp('design')
   const target = path.join(design, 'changes')
   const stopped = deadPid()
-  const lock = holdLock(design, `${stopped} ${NO_START} stopped`)
+  const lock = holdLock(lockOf(design), `${stopped} ${NO_START} stopped`)
   let releaseC = null
   // B reads the stopped run's lock again, finds it the same, and pauses before its rename: C breaks it and takes it
   assert.throws(
@@ -491,22 +558,24 @@ test('two breakers of a stopped run’s lock: one pauses between its read and it
   )
   assert.notEqual(releaseC, null)
   // B's rename aimed at the stopped run's aside, where C's break put it: it failed, and C's lock stands
-  assert.match(ownerOf(lock), new RegExp(`^${process.pid} [0-9a-f]{8} [0-9a-f]{16}\n$`))
-  assert.equal(ownerOf(path.join(design, '.changes.lock.gone-stopped')), `${stopped} ${NO_START} stopped\n`)
-  assert.deepEqual(listed(design).sort(), ['.changes.lock', '.changes.lock.gone-stopped'])
+  assert.match(ownerOf(lock), new RegExp(`^${process.pid} [0-9a-f]{8} [0-9a-f]{16}\n`))
+  assert.equal(ownerOf(`${lock}.gone-stopped`), `${stopped} ${NO_START} stopped\n`)
+  assert.deepEqual(lockEntries(lock), ['', '.gone-stopped'])
+  const cToken = ownerOf(lock).split(' ')[2].split('\n')[0]
   releaseC()
-  assert.deepEqual(listed(design), ['.changes.lock.gone-stopped'])
+  assert.deepEqual(lockEntries(lock), [`.gone-${cToken}`, '.gone-stopped'].sort())
+  assert.deepEqual(readdirSync(design), [])
 })
 
 test('a breaker that judges a live run stopped and pauses after its read, while that run releases and another takes the lock, never moves the new lock: a released lock’s aside stays taken', () => {
   const design = temp('design')
   const target = path.join(design, 'changes')
-  const lock = path.join(design, '.changes.lock')
+  const lock = lockOf(design)
   // A: a live run with a pid of its own; B judges A's pid stopped (as from another pid namespace), and no other
   const aPid = process.ppid
   const releaseA = reel.takeFolderLock(target, { ...lockOptions, wait: 0, pid: aPid })
   const aOwns = ownerOf(lock)
-  const aToken = aOwns.trim().split(' ')[2]
+  const aToken = aOwns.split(' ')[2].split('\n')[0]
   let releaseC = null
   assert.throws(
     () =>
@@ -525,17 +594,18 @@ test('a breaker that judges a live run stopped and pauses after its read, while 
   )
   // B's rename aimed at A's aside, which A's release left taken: it failed, and only C holds the lock
   assert.notEqual(releaseC, null)
-  assert.match(ownerOf(lock), new RegExp(`^${process.pid} [0-9a-f]{8} [0-9a-f]{16}\n$`))
-  assert.equal(ownerOf(path.join(design, `.changes.lock.gone-${aToken}`)), aOwns)
-  assert.deepEqual(readdirSync(design).sort(), ['.changes.lock', `.changes.lock.gone-${aToken}`])
-  const cToken = ownerOf(lock).trim().split(' ')[2]
+  assert.match(ownerOf(lock), new RegExp(`^${process.pid} [0-9a-f]{8} [0-9a-f]{16}\n`))
+  assert.equal(ownerOf(`${lock}.gone-${aToken}`), aOwns)
+  assert.deepEqual(lockEntries(lock), ['', `.gone-${aToken}`])
+  const cToken = ownerOf(lock).split(' ')[2].split('\n')[0]
   releaseC()
-  assert.deepEqual(readdirSync(design).sort(), [`.changes.lock.gone-${aToken}`, `.changes.lock.gone-${cToken}`].sort())
+  assert.deepEqual(lockEntries(lock), [`.gone-${aToken}`, `.gone-${cToken}`].sort())
 })
 
 test('a folder made to be renamed into place goes when its owner cannot be written', () => {
   const design = temp('design')
   const target = path.join(design, 'changes')
+  const lock = lockOf(design)
   const full = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
   assert.throws(
     () =>
@@ -550,13 +620,14 @@ test('a folder made to be renamed into place goes when its owner cannot be writt
       }),
     full,
   )
-  assert.deepEqual(listed(design), [])
+  assert.deepEqual(lockEntries(lock), [])
+  assert.deepEqual(readdirSync(design), [])
 })
 
 test('a recovery never throws: a lock it cannot read is left as it is, with a warning', { skip: process.getuid?.() === 0 ? 'root reads every folder' : false }, () => {
   const design = temp('design')
   const target = path.join(design, 'changes')
-  const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
+  const lock = holdLock(lockOf(design), `${deadPid()} ${NO_START} stopped`)
   chmodSync(lock, 0o000)
   const warned = []
   try {
@@ -566,26 +637,25 @@ test('a recovery never throws: a lock it cannot read is left as it is, with a wa
   }
   assert.equal(warned.length, 1)
   assert.match(warned[0], new RegExp(`^run lock: ${lock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} is left as it is, it could not be read or removed: EACCES`))
-  assert.deepEqual(listed(design), ['.changes.lock'])
+  assert.deepEqual(lockEntries(lock), [''])
 })
 
 test('a breaker that read a stopped run’s lock while another broke it and took a new one reads it again, and never moves the new one', () => {
   const design = temp('design')
   const target = path.join(design, 'changes')
-  const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
+  const lock = holdLock(lockOf(design), `${deadPid()} ${NO_START} stopped`)
   let releaseC = null
   assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0, hooks: { staleSeen: once(() => (releaseC = reel.takeFolderLock(target, { ...lockOptions, wait: 0 }))) } }), /^Error: another writer has it \(pid \d+\): wait for it\. Its lock is /)
-  const cOwns = ownerOf(lock)
-  assert.match(cOwns, new RegExp(`^${process.pid} `))
+  assert.match(ownerOf(lock), new RegExp(`^${process.pid} `))
   releaseC()
-  assert.deepEqual(listed(design), ['.changes.lock.gone-stopped'])
+  assert.deepEqual(lockEntries(lock).filter((entry) => !/^\.gone-[0-9a-f]{16}$/.test(entry)), ['.gone-stopped'])
 })
 
-test('an aside in the way of the very lock it should take is refused, naming that aside', () => {
+test('an aside in the way of the very lock it should take is refused, naming both', () => {
   const design = temp('design')
   const target = path.join(design, 'changes')
-  const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
-  const aside = path.join(design, '.changes.lock.gone-stopped')
+  const lock = holdLock(lockOf(design), `${deadPid()} ${NO_START} stopped`)
+  const aside = `${lock}.gone-stopped`
   mkdirSync(aside)
   writeFileSync(path.join(aside, 'owner'), 'another\n')
   assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0 }), {
@@ -593,33 +663,30 @@ test('an aside in the way of the very lock it should take is refused, naming tha
   })
   rmSync(aside, { recursive: true })
   reel.takeFolderLock(target, { ...lockOptions, wait: 0 })()
-  assert.deepEqual(listed(design), ['.changes.lock.gone-stopped'])
+  assert.deepEqual(lockEntries(lock).filter((entry) => !/^\.gone-[0-9a-f]{16}$/.test(entry)), ['.gone-stopped'])
 })
 
 test('a lock folder with no owner (an earlier form’s) is waited for while young, then broken; nothing is ever renamed onto it', () => {
   const design = temp('design')
   const target = path.join(design, 'changes')
-  const lock = path.join(design, '.changes.lock')
-  mkdirSync(lock)
+  const lock = lockOf(design)
+  mkdirSync(lock, { recursive: true })
   assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0 }), {
     message: `another writer has it (a run starting up): wait for it. Its lock is ${lock}: if it is older than 30 s, remove that folder, then try again`,
   })
-  assert.deepEqual(listed(lock), [])
+  assert.deepEqual(readdirSync(lock), [])
   const old = new Date(Date.now() - 60_000)
   utimesSync(lock, old, old)
   const release = reel.takeFolderLock(target, { ...lockOptions, wait: 0 })
   assert.match(ownerOf(lock), new RegExp(`^${process.pid} `))
   release()
-  assert.deepEqual(listed(design), [])
+  assert.deepEqual(lockEntries(lock).map((entry) => entry.replace(/[0-9a-f]{16}$/, '<token>')), ['.gone-<token>'])
   // one with something in it but no owner: set aside by its inode
   mkdirSync(lock)
   writeFileSync(path.join(lock, 'owner'), '')
   utimesSync(lock, old, old)
   reel.takeFolderLock(target, { ...lockOptions, wait: 0 })()
-  assert.deepEqual(
-    listed(design).map((entry) => entry.replace(/\d+$/, '<inode>')),
-    ['.changes.lock.gone-i<inode>'],
-  )
+  assert.deepEqual(lockEntries(lock).filter((entry) => !/^\.gone-[0-9a-f]{16}$/.test(entry)).map((entry) => entry.replace(/\d+$/, '<inode>')), ['.gone-i<inode>'])
 })
 
 test("a process's start and state on Linux are /proc/<pid>/stat's fields 22 and 3, counted after the command's last bracket", () => {
@@ -646,35 +713,37 @@ test('a run whose start cannot be read is named `<pid>-nostart`, and what follow
   assert.deepEqual(reel.leftoverName('4242-1765447200000'), { pid: 4242, start: null, stamp: 1765447200000 })
   // a folder made aside by a run with no start, then its pid reused: kept while its pid runs
   const design = temp('design')
-  const made = `.changes.lock.tmp-${process.pid}-nostart-0a1b2c3d`
-  mkdirSync(path.join(design, made))
+  const lock = lockOf(design)
+  mkdirSync(`${lock}.tmp-${process.pid}-nostart-0a1b2c3d`, { recursive: true })
   reel.clearFolderLock(path.join(design, 'changes'))
-  assert.deepEqual(listed(design), [made])
+  assert.deepEqual(lockEntries(lock), [`.tmp-${process.pid}-nostart-0a1b2c3d`])
 })
 
-test('what stopped runs left of a lock goes on the next recovery: the lock, the folders made aside; a broken lock’s aside is kept an hour, even one a crash left before its cleanup', () => {
+test('what stopped runs left of a lock goes on the next recovery: the lock, the folders made aside; a lock’s aside is kept an hour, even one a crash left before its cleanup', () => {
   const design = temp('design')
   const dir = path.join(design, 'changes')
+  const lock = lockOf(design)
   const dead = deadPid()
   const own = reel.processStartOf(process.pid)
-  holdLock(design, `${dead} ${NO_START} stopped`)
-  for (const name of [`.changes.lock.tmp-${dead}-${NO_START}-0a0b0c0d`, `.changes.lock.tmp-${dead}-nostart-0c0d0e0f`]) mkdirSync(path.join(design, name))
-  const live = `.changes.lock.tmp-${process.pid}-${own}-2a2b2c2d`
-  mkdirSync(path.join(design, live))
+  holdLock(lock, `${dead} ${NO_START} stopped`)
+  for (const name of [`.tmp-${dead}-${NO_START}-0a0b0c0d`, `.tmp-${dead}-nostart-0c0d0e0f`]) mkdirSync(`${lock}${name}`)
+  const live = `.tmp-${process.pid}-${own}-2a2b2c2d`
+  mkdirSync(`${lock}${live}`)
   // a crash between a release's rename aside and its cleanup
-  const crashed = '.changes.lock.gone-0123456789abcdef'
-  mkdirSync(path.join(design, crashed))
-  writeFileSync(path.join(design, crashed, 'owner'), `${dead} ${NO_START} 0123456789abcdef\n`)
+  const crashed = '.gone-0123456789abcdef'
+  mkdirSync(`${lock}${crashed}`)
+  writeFileSync(path.join(`${lock}${crashed}`, 'owner'), `${dead} ${NO_START} 0123456789abcdef\n`)
   reel.cvRecover(dir)
-  assert.deepEqual(readdirSync(design).sort(), [crashed, '.changes.lock.gone-stopped', live])
+  assert.deepEqual(lockEntries(lock), [crashed, '.gone-stopped', live].sort())
   // a lock taken and released beside them: its aside is kept too
   reel.takeFolderLock(dir, { ...lockOptions, wait: 0 })()
-  const released = readdirSync(design).filter((entry) => ![crashed, '.changes.lock.gone-stopped', live].includes(entry))
+  const released = lockEntries(lock).filter((entry) => ![crashed, '.gone-stopped', live].includes(entry))
   assert.equal(released.length, 1)
-  assert.match(released[0], /^\.changes\.lock\.gone-[0-9a-f]{16}$/)
+  assert.match(released[0], /^\.gone-[0-9a-f]{16}$/)
   // an hour on, the asides go
   reel.clearFolderLock(dir, {}, { now: Date.now() + 61 * 60 * 1000 })
-  assert.deepEqual(readdirSync(design), [live])
+  assert.deepEqual(lockEntries(lock), [live])
+  assert.deepEqual(readdirSync(design), [])
 })
 
 test("main's canvas is read from git with its folder taken literally: a name that reads as pathspec magic; never from outside the hub", () => {

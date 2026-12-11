@@ -2,7 +2,9 @@
 // apps and their layout, the fixture captures, a test PNG encoder, and the built site opened in jsdom.
 // The tests that read a project need Sigma's dependencies (npm ci --prefix tools/sigma): without
 // them they skip, as the graph's tests do without the parser runtime.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { after } from 'node:test'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { deflateSync } from 'node:zlib'
@@ -16,6 +18,11 @@ process.env.SIGMA_GH = path.join(path.sep, 'nonexistent', 'sigma-test-gh')
 export { sigma }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
+
+// the run lock's state folder for a folder outside a repo (src/sigma/gate/run-lock.ts): the test file's own, never the user's
+const LOCK_STATE = mkdtempSync(path.join(tmpdir(), 'sigma-test-state-'))
+process.env.XDG_STATE_HOME = LOCK_STATE
+after(() => rmSync(LOCK_STATE, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
 export const SIGMA = path.join(HERE, '..', 'sigma.mjs')
 export const SITE_DIR = path.join(HERE, '..', 'site')
 export const FIXTURES = path.join(HERE, 'fixtures')

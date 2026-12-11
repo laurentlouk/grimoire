@@ -14,8 +14,6 @@ import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mj
 import { appRepo, featureFolderOf, git, versionKeyOf } from './gate-support.mjs'
 import { AT, CDN, CDN_A, FONT, TITLES, TREES, WINDOW, bytesUnder, captureArgs, cdnFetch, filesUnder, init, json, initApp, initCapture, initHub, node, redraw, DRAWN_HOME, DRAWN_PILL, briefIn, drawAll, drawFrameIn, renderValsOf, sha256, text, treeHash } from './canvas-support.mjs'
 
-/** A folder's entries but a released lock's aside (`.<name>.lock.gone-<token>`), which the run lock keeps an hour (src/sigma/gate/run-lock.ts). */
-const listed = (dir) => readdirSync(dir).filter((entry) => !/\.lock\.gone-[0-9a-f]{16}$/.test(entry))
 
 const EXPECTED = path.join(FIXTURES, 'init-expected')
 
@@ -112,7 +110,7 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
   assert.equal(existsSync(path.join(dir, 'clips')), false)
   assert.equal(existsSync(path.join(dir, 'trees', 'ios', 'screens-home--default.json')), true)
   assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
-  assert.deepEqual(listed(path.join(hub, 'sigma', 'design')), ['mobile'])
+  assert.deepEqual(readdirSync(path.join(hub, 'sigma', 'design')), ['mobile'])
 })
 
 test('a state’s tree hash covers the bundled images and fonts it names: a texture replaced under the same name changes it, and only the states that draw it', { skip: NEEDS_DEPS }, async () => {
@@ -633,7 +631,7 @@ test('a leftover named after a run that still runs is its write in progress: ini
     mkdirSync(path.join(design, `.mobile.writing-${live.pid}`), { recursive: true })
     const { report } = await init(hub, initCapture(dir, app, []))
     assert.equal(report.status, 'done')
-    assert.deepEqual(listed(design).sort(), [`.mobile.old-${live.pid}`, `.mobile.writing-${live.pid}`, 'mobile'])
+    assert.deepEqual(readdirSync(design).sort(), [`.mobile.old-${live.pid}`, `.mobile.writing-${live.pid}`, 'mobile'])
     assert.equal(readFileSync(path.join(design, `.mobile.old-${live.pid}`, 'sigma.json'), 'utf8'), '{"version":1}\n')
   } finally {
     live.kill()
@@ -648,7 +646,7 @@ test('a half-written design folder a stopped run left beside the app’s is remo
   mkdirSync(path.join(design, `.mobile.writing-${deadPid()}`), { recursive: true })
   const { report } = await init(hub, initCapture(dir, app, []))
   assert.equal(report.status, 'done')
-  assert.deepEqual(listed(design), ['mobile'])
+  assert.deepEqual(readdirSync(design), ['mobile'])
 })
 
 test('a design folder a stopped run moved aside is put back before the capture, even when the capture then fails', { skip: NEEDS_DEPS }, async () => {
@@ -661,7 +659,7 @@ test('a design folder a stopped run moved aside is put back before the capture, 
   writeFileSync(path.join(design, stopped, 'sigma.json'), '{"version":1}\n')
   const { report } = await init(hub, initCapture(dir, app, [], { stops: 2 }))
   assert.equal(report.status, 'failed')
-  assert.deepEqual(listed(design), ['mobile'])
+  assert.deepEqual(readdirSync(design), ['mobile'])
   assert.equal(readFileSync(path.join(design, 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
 })
 
@@ -679,20 +677,24 @@ test('a leftover named after a live pid that started at another time (the pid re
     const { report } = await init(hub, initCapture(dir, app, [], { stops: 2 }))
     assert.equal(report.status, 'failed')
     // a reused pid's copy comes back as the app's folder; this run's own is never touched
-    assert.deepEqual(listed(design).sort(), kept ? [left] : ['mobile'])
+    assert.deepEqual(readdirSync(design).sort(), kept ? [left] : ['mobile'])
     assert.equal(readFileSync(path.join(design, kept ? left : 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
   }
 })
 
-test('two runs never swap the design folder at once: a live run’s lock refuses this one past its wait; a stopped run’s is broken', { skip: NEEDS_DEPS }, async () => {
+test('two runs never swap the design folder at once: a live run’s lock refuses this one past its wait; a stopped run’s is broken; nothing of the lock is left beside the folder', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
   const { hub, dir } = initHub(app)
   const design = path.join(hub, 'sigma', 'design')
-  const lock = path.join(design, '.mobile.lock')
+  mkdirSync(design, { recursive: true })
+  // the hub is no repo here: the lock is in the user's state folder (the test's own, support.mjs)
+  const lock = sigma.folderLockOf(path.join(design, 'mobile'))
+  assert.equal(path.dirname(lock), path.join(process.env.XDG_STATE_HOME, 'grimoire', 'locks'))
   const hold = (owner) => {
     mkdirSync(lock, { recursive: true })
     writeFileSync(path.join(lock, 'owner'), `${owner}\n`)
   }
+  const asides = () => readdirSync(path.dirname(lock)).filter((entry) => entry.startsWith(`${path.basename(lock)}.gone-`) && !/-[0-9a-f]{16}$/.test(entry)).sort()
   hold(`${process.pid} ${sigma.processStartOf(process.pid)} a1`)
   const { report } = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
   assert.equal(report.status, 'failed')
@@ -700,19 +702,20 @@ test('two runs never swap the design folder at once: a live run’s lock refuses
     report.message,
     `mobile: another sigma init is writing ${path.join(design, 'mobile')} (pid ${process.pid}): run it again once that one is done. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again: nothing written`,
   )
-  assert.deepEqual(readdirSync(design), ['.mobile.lock'])
+  assert.deepEqual(readdirSync(design), [])
   rmSync(lock, { recursive: true })
   // its holder stopped, or its pid is another process's now: the lock is broken, set aside by its token (kept an hour), the folder written
   for (const holder of [`${deadPid()} 00000000 a2`, `${process.pid} 00000000 a3`]) {
     hold(holder)
     const again = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
     assert.equal(again.report.status, 'done', again.text)
-    assert.equal(readFileSync(path.join(design, `.mobile.lock.gone-${holder.split(' ')[2]}`, 'owner'), 'utf8'), `${holder}\n`)
+    assert.equal(readFileSync(`${lock}.gone-${holder.split(' ')[2]}/owner`, 'utf8'), `${holder}\n`)
   }
-  assert.deepEqual(listed(design).sort(), ['.mobile.lock.gone-a2', '.mobile.lock.gone-a3', 'mobile'])
+  assert.deepEqual(asides(), [`${path.basename(lock)}.gone-a2`, `${path.basename(lock)}.gone-a3`])
+  assert.deepEqual(readdirSync(design), ['mobile'])
   // an hour on, the next run's recovery removes them
   sigma.clearFolderLock(path.join(design, 'mobile'), {}, { now: Date.now() + 61 * 60 * 1000 })
-  assert.deepEqual(readdirSync(design), ['mobile'])
+  assert.deepEqual(asides(), [])
 })
 
 // ── After init: a recapture rewrites only the states whose tree hash changed (spec D1) ────────────

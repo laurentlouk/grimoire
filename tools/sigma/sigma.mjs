@@ -12265,12 +12265,15 @@ function formatSetupReport(report) {
 //  to a later process is not the run's. A start that cannot be read is taken as the same, so what may
 //  be a live run's is never touched.
 //
-//  A folder's lock is a folder beside it, `.<name>.lock/`, with an `owner` file: the pid, the start
-//  and a token of its own. It is made aside and renamed into place, so it never stands without its
-//  owner, and a rename onto a lock that holds one fails.
+//  A folder's lock is a folder of its own, `<key>.lock/` (the key: a hash of the folder's real
+//  path), out of the working tree, so git never sees it: in the folder's repo's git dir
+//  (`<git common dir>/grimoire/locks/`), else in the user's state folder (lockHomeOf). Its `owner`
+//  file holds the pid, the start and a token of its own, then the folder it locks. It is made in the
+//  same place (`<key>.lock.tmp-…`) and renamed into place, so it never stands without its owner, and
+//  a rename onto a lock that holds one fails.
 //
 //  A lock leaves its place one way only: renamed to a name its token decides,
-//  `.<name>.lock.gone-<token>`, by its run's release or by a breaker once that run stopped. That
+//  `<key>.lock.gone-<token>`, by its run's release or by a breaker once that run stopped. That
 //  name stays taken an hour (GONE_KEEP_MS) after the lock left, whichever way it left: only the
 //  next run's recovery removes it, past that hour. So a breaker whose read of a lock is stale, one
 //  that paused after its read while the lock was released or broken and another taken, aims at a
@@ -12282,7 +12285,7 @@ function formatSetupReport(report) {
 
 import { randomBytes } from 'node:crypto'
 import { lstatSync, rmdirSync, utimesSync } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, isAbsolute, resolve } from 'node:path'
 
 /** A `/proc/<pid>/stat` line's fields after the command, which may hold spaces and brackets: counted after its last `)`. */
 const procStatFields = (stat) => {
@@ -12392,6 +12395,36 @@ function runName(pid, startOf = processStartOf) {
   return runNamed(pid, startOf(pid))
 }
 
+/**
+ * Where the locks of the folders in `dir` live, out of any working tree: in the git dir of the repo
+ * `dir` is in (`<git common dir>/grimoire/locks`, which every worktree of it shares); outside a repo,
+ * in the user's state folder: `$XDG_STATE_HOME/grimoire/locks`, else `~/Library/Application
+ * Support/grimoire/locks` on macOS and `~/.local/state/grimoire/locks` elsewhere.
+ */
+function lockHomeOf(dir, env = process.env) {
+  const git = spawnSync('git', ['-C', dir, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' })
+  const common = git.status === 0 && typeof git.stdout === 'string' ? git.stdout.trim() : ''
+  if (common !== '') return join(resolve(dir, common), 'grimoire', 'locks')
+  const state = env.XDG_STATE_HOME ?? ''
+  if (state !== '' && isAbsolute(state)) return join(state, 'grimoire', 'locks')
+  return process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'grimoire', 'locks') : join(homedir(), '.local', 'state', 'grimoire', 'locks')
+}
+
+/** The folder `target` as its lock names it: its folder's real path, then its name. Null when its folder is not there. */
+const realTarget = (target) => {
+  try {
+    return join(realpathSync(dirname(target)), basename(target))
+  } catch {
+    return null
+  }
+}
+
+/** The lock of the folder `target`, whose folder is there: `<lockHomeOf>/<the first 16 hex of the sha256 of its real path>.lock`. */
+function folderLockOf(target, env = process.env) {
+  const real = realTarget(target) ?? resolve(target)
+  return join(lockHomeOf(dirname(real), env), `${createHash('sha256').update(real).digest('hex').slice(0, 16)}.lock`)
+}
+
 /** A lock with no owner, older than this, was left by a run that stopped in between. */
 const OWNERLESS_MS = 30_000
 /** How long a broken lock's aside is kept: longer than any pause of a breaker between its read and its rename. */
@@ -12481,26 +12514,26 @@ function breakStale(lock, seen, hooks) {
  * is waited for, up to `wait` ms, then refused with an error that says `busy`, then `again`, and
  * names the lock and how to remove it safely. A holder that stopped, or whose pid another process
  * has now, loses its lock (breakStale). Returns the release, which sets only this run's lock aside,
- * to `.<name>.lock.gone-<token>`, kept an hour as any lock's.
+ * to `<key>.lock.gone-<token>`, kept an hour as any lock's.
  */
 function takeFolderLock(
   target,
   { pid = process.pid, wait, busy, again, check = {}, hooks = {}, sleep = holdFor },
 ) {
-  const parent = dirname(target)
-  const lock = join(parent, `.${basename(target)}.lock`)
+  mkdirSync(dirname(target), { recursive: true })
+  const lock = folderLockOf(target)
+  mkdirSync(dirname(lock), { recursive: true })
   const start = (check.startOf ?? processStartOf)(pid)
   const named = runNamed(pid, start)
   const token = randomBytes(8).toString('hex')
-  const own = `${pid} ${start ?? '-'} ${token}\n`
+  const own = `${pid} ${start ?? '-'} ${token}\n${realTarget(target) ?? target}\n`
   const deadline = Date.now() + wait
-  mkdirSync(parent, { recursive: true })
   for (;;) {
     const seen = readLock(lock)
     // renamed into place only where nothing stands: a rename onto an empty folder (an older form's
     // lock) would replace it, so one is broken first, as any stopped run's
     if (seen.kind === 'none') {
-      const made = join(parent, `.${basename(target)}.lock.tmp-${named}-${randomBytes(4).toString('hex')}`)
+      const made = `${lock}.tmp-${named}-${randomBytes(4).toString('hex')}`
       const writeOwner = hooks.writeOwner ?? writeFileSync
       try {
         mkdirSync(made)
@@ -12539,23 +12572,23 @@ function takeFolderLock(
 
 /**
  * What runs that stopped left of the lock of the folder `target`: the lock itself, once its holder
- * stopped (broken as takeFolderLock breaks it), a folder made aside to be renamed into place
- * (`.<name>.lock.tmp-<run>-…`) once its run no longer runs, and a lock's aside
- * (`.<name>.lock.gone-<key>`) once it is older than GONE_KEEP_MS (`now`: a test's clock). It never
- * throws: what it cannot read or remove stays as it is, and `warn` says so.
+ * stopped (broken as takeFolderLock breaks it); and, beside it among all the locks there, a folder
+ * made to be renamed into place (`<key>.lock.tmp-<run>-…`) once its run no longer runs, and a lock's
+ * aside (`<key>.lock.gone-<token>`) once it is older than GONE_KEEP_MS (`now`: a test's clock). It
+ * never throws: what it cannot read or remove stays as it is, and `warn` says so.
  */
 function clearFolderLock(
   target,
   check = {},
   { now = Date.now(), warn = (line) => process.stderr.write(`${line}\n`) } = {},
 ) {
-  const parent = dirname(target)
-  const name = basename(target)
-  const lock = join(parent, `.${name}.lock`)
   const left = (at, error) => warn(`run lock: ${at} is left as it is, it could not be read or removed: ${(error).message}`)
+  if (realTarget(target) === null) return
+  const lock = folderLockOf(target)
+  const home = dirname(lock)
   let entries
   try {
-    entries = readdirSync(parent)
+    entries = readdirSync(home)
   } catch {
     return
   }
@@ -12566,12 +12599,12 @@ function clearFolderLock(
     left(lock, error)
   }
   for (const entry of entries) {
-    const made = /^\.(.+)\.lock\.(tmp|gone)-(.+)$/.exec(entry)
-    if (made === null || made[1] !== name) continue
-    const at = join(parent, entry)
+    const made = /^[0-9a-f]{16}\.lock\.(tmp|gone)-(.+)$/.exec(entry)
+    if (made === null) continue
+    const at = join(home, entry)
     try {
-      if (made[2] === 'tmp') {
-        const { pid, start } = leftoverName(made[3] ?? '')
+      if (made[1] === 'tmp') {
+        const { pid, start } = leftoverName(made[2] ?? '')
         if (!runsNow(pid, start, check)) rmSync(at, { recursive: true, force: true })
         continue
       }
@@ -18156,7 +18189,7 @@ async function runCanvasPr(options) {
 //
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
-import { relative, resolve, sep } from 'node:path'
+import { relative, sep } from 'node:path'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
 export { pixelsAround }
@@ -18376,7 +18409,7 @@ export { codeImprovements, renderedLookOf, styledBoxOf }
 export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
 export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
-export { clearFolderLock, procStatStart, procStatState, takeFolderLock }
+export { clearFolderLock, folderLockOf, procStatStart, procStatState, takeFolderLock }
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
 
@@ -19192,4 +19225,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 08858033bb7aeb635d051fd0952bbd140afb2ded6501c22819444a97eda5bf23 · body dfe31224d55de6186e77506025ae3e5b01c8206ae7b3a6dd49db4532d6ab8292 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 4312c57f31dc491cf4661f3d280b39f7552b80d7686d76163f4e137e6feba888 · body a503144298160044b5f58adf9e5fbab4d5905775743c07c79aef27784f265dfc · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

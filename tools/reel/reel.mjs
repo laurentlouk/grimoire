@@ -3222,12 +3222,15 @@ const CHANGES_DIR = 'changes'
 //  to a later process is not the run's. A start that cannot be read is taken as the same, so what may
 //  be a live run's is never touched.
 //
-//  A folder's lock is a folder beside it, `.<name>.lock/`, with an `owner` file: the pid, the start
-//  and a token of its own. It is made aside and renamed into place, so it never stands without its
-//  owner, and a rename onto a lock that holds one fails.
+//  A folder's lock is a folder of its own, `<key>.lock/` (the key: a hash of the folder's real
+//  path), out of the working tree, so git never sees it: in the folder's repo's git dir
+//  (`<git common dir>/grimoire/locks/`), else in the user's state folder (lockHomeOf). Its `owner`
+//  file holds the pid, the start and a token of its own, then the folder it locks. It is made in the
+//  same place (`<key>.lock.tmp-…`) and renamed into place, so it never stands without its owner, and
+//  a rename onto a lock that holds one fails.
 //
 //  A lock leaves its place one way only: renamed to a name its token decides,
-//  `.<name>.lock.gone-<token>`, by its run's release or by a breaker once that run stopped. That
+//  `<key>.lock.gone-<token>`, by its run's release or by a breaker once that run stopped. That
 //  name stays taken an hour (GONE_KEEP_MS) after the lock left, whichever way it left: only the
 //  next run's recovery removes it, past that hour. So a breaker whose read of a lock is stale, one
 //  that paused after its read while the lock was released or broken and another taken, aims at a
@@ -3348,6 +3351,36 @@ function runName(pid, startOf = processStartOf) {
   return runNamed(pid, startOf(pid))
 }
 
+/**
+ * Where the locks of the folders in `dir` live, out of any working tree: in the git dir of the repo
+ * `dir` is in (`<git common dir>/grimoire/locks`, which every worktree of it shares); outside a repo,
+ * in the user's state folder: `$XDG_STATE_HOME/grimoire/locks`, else `~/Library/Application
+ * Support/grimoire/locks` on macOS and `~/.local/state/grimoire/locks` elsewhere.
+ */
+function lockHomeOf(dir, env = process.env) {
+  const git = spawnSync('git', ['-C', dir, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' })
+  const common = git.status === 0 && typeof git.stdout === 'string' ? git.stdout.trim() : ''
+  if (common !== '') return join(resolve(dir, common), 'grimoire', 'locks')
+  const state = env.XDG_STATE_HOME ?? ''
+  if (state !== '' && isAbsolute(state)) return join(state, 'grimoire', 'locks')
+  return process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'grimoire', 'locks') : join(homedir(), '.local', 'state', 'grimoire', 'locks')
+}
+
+/** The folder `target` as its lock names it: its folder's real path, then its name. Null when its folder is not there. */
+const realTarget = (target) => {
+  try {
+    return join(realpathSync(dirname(target)), basename(target))
+  } catch {
+    return null
+  }
+}
+
+/** The lock of the folder `target`, whose folder is there: `<lockHomeOf>/<the first 16 hex of the sha256 of its real path>.lock`. */
+function folderLockOf(target, env = process.env) {
+  const real = realTarget(target) ?? resolve(target)
+  return join(lockHomeOf(dirname(real), env), `${createHash('sha256').update(real).digest('hex').slice(0, 16)}.lock`)
+}
+
 /** A lock with no owner, older than this, was left by a run that stopped in between. */
 const OWNERLESS_MS = 30_000
 /** How long a broken lock's aside is kept: longer than any pause of a breaker between its read and its rename. */
@@ -3437,26 +3470,26 @@ function breakStale(lock, seen, hooks) {
  * is waited for, up to `wait` ms, then refused with an error that says `busy`, then `again`, and
  * names the lock and how to remove it safely. A holder that stopped, or whose pid another process
  * has now, loses its lock (breakStale). Returns the release, which sets only this run's lock aside,
- * to `.<name>.lock.gone-<token>`, kept an hour as any lock's.
+ * to `<key>.lock.gone-<token>`, kept an hour as any lock's.
  */
 function takeFolderLock(
   target,
   { pid = process.pid, wait, busy, again, check = {}, hooks = {}, sleep = holdFor },
 ) {
-  const parent = dirname(target)
-  const lock = join(parent, `.${basename(target)}.lock`)
+  mkdirSync(dirname(target), { recursive: true })
+  const lock = folderLockOf(target)
+  mkdirSync(dirname(lock), { recursive: true })
   const start = (check.startOf ?? processStartOf)(pid)
   const named = runNamed(pid, start)
   const token = randomBytes(8).toString('hex')
-  const own = `${pid} ${start ?? '-'} ${token}\n`
+  const own = `${pid} ${start ?? '-'} ${token}\n${realTarget(target) ?? target}\n`
   const deadline = Date.now() + wait
-  mkdirSync(parent, { recursive: true })
   for (;;) {
     const seen = readLock(lock)
     // renamed into place only where nothing stands: a rename onto an empty folder (an older form's
     // lock) would replace it, so one is broken first, as any stopped run's
     if (seen.kind === 'none') {
-      const made = join(parent, `.${basename(target)}.lock.tmp-${named}-${randomBytes(4).toString('hex')}`)
+      const made = `${lock}.tmp-${named}-${randomBytes(4).toString('hex')}`
       const writeOwner = hooks.writeOwner ?? writeFileSync
       try {
         mkdirSync(made)
@@ -3495,23 +3528,23 @@ function takeFolderLock(
 
 /**
  * What runs that stopped left of the lock of the folder `target`: the lock itself, once its holder
- * stopped (broken as takeFolderLock breaks it), a folder made aside to be renamed into place
- * (`.<name>.lock.tmp-<run>-…`) once its run no longer runs, and a lock's aside
- * (`.<name>.lock.gone-<key>`) once it is older than GONE_KEEP_MS (`now`: a test's clock). It never
- * throws: what it cannot read or remove stays as it is, and `warn` says so.
+ * stopped (broken as takeFolderLock breaks it); and, beside it among all the locks there, a folder
+ * made to be renamed into place (`<key>.lock.tmp-<run>-…`) once its run no longer runs, and a lock's
+ * aside (`<key>.lock.gone-<token>`) once it is older than GONE_KEEP_MS (`now`: a test's clock). It
+ * never throws: what it cannot read or remove stays as it is, and `warn` says so.
  */
 function clearFolderLock(
   target,
   check = {},
   { now = Date.now(), warn = (line) => process.stderr.write(`${line}\n`) } = {},
 ) {
-  const parent = dirname(target)
-  const name = basename(target)
-  const lock = join(parent, `.${name}.lock`)
   const left = (at, error) => warn(`run lock: ${at} is left as it is, it could not be read or removed: ${(error).message}`)
+  if (realTarget(target) === null) return
+  const lock = folderLockOf(target)
+  const home = dirname(lock)
   let entries
   try {
-    entries = readdirSync(parent)
+    entries = readdirSync(home)
   } catch {
     return
   }
@@ -3522,12 +3555,12 @@ function clearFolderLock(
     left(lock, error)
   }
   for (const entry of entries) {
-    const made = /^\.(.+)\.lock\.(tmp|gone)-(.+)$/.exec(entry)
-    if (made === null || made[1] !== name) continue
-    const at = join(parent, entry)
+    const made = /^[0-9a-f]{16}\.lock\.(tmp|gone)-(.+)$/.exec(entry)
+    if (made === null) continue
+    const at = join(home, entry)
     try {
-      if (made[2] === 'tmp') {
-        const { pid, start } = leftoverName(made[3] ?? '')
+      if (made[1] === 'tmp') {
+        const { pid, start } = leftoverName(made[2] ?? '')
         if (!runsNow(pid, start, check)) rmSync(at, { recursive: true, force: true })
         continue
       }
@@ -9033,7 +9066,7 @@ export {
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 // the changes canvas's parts, for their tests
-export { ARTBOARD_SCRIPT, CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, CV_TO_DRAW, changesCanvas, cvFrame, cvFromGit, cvOutline, cvRecover, cvWaits, cvWriteFolder, clearFolderLock, leftoverName, procStatStart, procStatState, processAlive, processStartOf, runName, takeFolderLock }
+export { ARTBOARD_SCRIPT, CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, CV_TO_DRAW, changesCanvas, cvFrame, cvFromGit, cvOutline, cvRecover, cvWaits, cvWriteFolder, clearFolderLock, folderLockOf, leftoverName, lockHomeOf, procStatStart, procStatState, processAlive, processStartOf, runName, takeFolderLock }
 
 const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]\n       reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
@@ -9655,4 +9688,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 175c9c5df45ac0db4f8385749b531b23b5f010b567e04d943920c33a3905bd41 · body 98386e3d84e645b97b2e32c40d7cceaaa83c50c8dfd1f1c8c04b3e7a846b34b0 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 fc5cd27e47b8cce9aaeb8465f97ded7714ac4f3a0b4c39f353dc1c7900d18b0b · body 2e57f26d6cdd6d51beb106354489a840969ed1bd7cf7111077e5eaf5f9412d04 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

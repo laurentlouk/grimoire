@@ -9,12 +9,15 @@
 //  to a later process is not the run's. A start that cannot be read is taken as the same, so what may
 //  be a live run's is never touched.
 //
-//  A folder's lock is a folder beside it, `.<name>.lock/`, with an `owner` file: the pid, the start
-//  and a token of its own. It is made aside and renamed into place, so it never stands without its
-//  owner, and a rename onto a lock that holds one fails.
+//  A folder's lock is a folder of its own, `<key>.lock/` (the key: a hash of the folder's real
+//  path), out of the working tree, so git never sees it: in the folder's repo's git dir
+//  (`<git common dir>/grimoire/locks/`), else in the user's state folder (lockHomeOf). Its `owner`
+//  file holds the pid, the start and a token of its own, then the folder it locks. It is made in the
+//  same place (`<key>.lock.tmp-…`) and renamed into place, so it never stands without its owner, and
+//  a rename onto a lock that holds one fails.
 //
 //  A lock leaves its place one way only: renamed to a name its token decides,
-//  `.<name>.lock.gone-<token>`, by its run's release or by a breaker once that run stopped. That
+//  `<key>.lock.gone-<token>`, by its run's release or by a breaker once that run stopped. That
 //  name stays taken an hour (GONE_KEEP_MS) after the lock left, whichever way it left: only the
 //  next run's recovery removes it, past that hour. So a breaker whose read of a lock is stale, one
 //  that paused after its read while the lock was released or broken and another taken, aims at a
@@ -26,8 +29,9 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 /** A `/proc/<pid>/stat` line's fields after the command, which may hold spaces and brackets: counted after its last `)`. */
 const procStatFields = (stat: string): string[] | null => {
@@ -140,6 +144,36 @@ export function runName(pid: number, startOf: (pid: number) => string | null = p
   return runNamed(pid, startOf(pid))
 }
 
+/**
+ * Where the locks of the folders in `dir` live, out of any working tree: in the git dir of the repo
+ * `dir` is in (`<git common dir>/grimoire/locks`, which every worktree of it shares); outside a repo,
+ * in the user's state folder: `$XDG_STATE_HOME/grimoire/locks`, else `~/Library/Application
+ * Support/grimoire/locks` on macOS and `~/.local/state/grimoire/locks` elsewhere.
+ */
+export function lockHomeOf(dir: string, env: NodeJS.ProcessEnv = process.env): string {
+  const git = spawnSync('git', ['-C', dir, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' })
+  const common = git.status === 0 && typeof git.stdout === 'string' ? git.stdout.trim() : ''
+  if (common !== '') return join(resolve(dir, common), 'grimoire', 'locks')
+  const state = env.XDG_STATE_HOME ?? ''
+  if (state !== '' && isAbsolute(state)) return join(state, 'grimoire', 'locks')
+  return process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'grimoire', 'locks') : join(homedir(), '.local', 'state', 'grimoire', 'locks')
+}
+
+/** The folder `target` as its lock names it: its folder's real path, then its name. Null when its folder is not there. */
+const realTarget = (target: string): string | null => {
+  try {
+    return join(realpathSync(dirname(target)), basename(target))
+  } catch {
+    return null
+  }
+}
+
+/** The lock of the folder `target`, whose folder is there: `<lockHomeOf>/<the first 16 hex of the sha256 of its real path>.lock`. */
+export function folderLockOf(target: string, env: NodeJS.ProcessEnv = process.env): string {
+  const real = realTarget(target) ?? resolve(target)
+  return join(lockHomeOf(dirname(real), env), `${createHash('sha256').update(real).digest('hex').slice(0, 16)}.lock`)
+}
+
 /** A lock with no owner, older than this, was left by a run that stopped in between. */
 const OWNERLESS_MS = 30_000
 /** How long a broken lock's aside is kept: longer than any pause of a breaker between its read and its rename. */
@@ -243,26 +277,26 @@ function breakStale(lock: string, seen: LockSeen, hooks: FolderLockHooks): strin
  * is waited for, up to `wait` ms, then refused with an error that says `busy`, then `again`, and
  * names the lock and how to remove it safely. A holder that stopped, or whose pid another process
  * has now, loses its lock (breakStale). Returns the release, which sets only this run's lock aside,
- * to `.<name>.lock.gone-<token>`, kept an hour as any lock's.
+ * to `<key>.lock.gone-<token>`, kept an hour as any lock's.
  */
 export function takeFolderLock(
   target: string,
   { pid = process.pid, wait, busy, again, check = {}, hooks = {}, sleep = holdFor }: { pid?: number; wait: number; busy: string; again: string; check?: RunCheck; hooks?: FolderLockHooks; sleep?: (ms: number) => void },
 ): () => void {
-  const parent = dirname(target)
-  const lock = join(parent, `.${basename(target)}.lock`)
+  mkdirSync(dirname(target), { recursive: true })
+  const lock = folderLockOf(target)
+  mkdirSync(dirname(lock), { recursive: true })
   const start = (check.startOf ?? processStartOf)(pid)
   const named = runNamed(pid, start)
   const token = randomBytes(8).toString('hex')
-  const own = `${pid} ${start ?? '-'} ${token}\n`
+  const own = `${pid} ${start ?? '-'} ${token}\n${realTarget(target) ?? target}\n`
   const deadline = Date.now() + wait
-  mkdirSync(parent, { recursive: true })
   for (;;) {
     const seen = readLock(lock)
     // renamed into place only where nothing stands: a rename onto an empty folder (an older form's
     // lock) would replace it, so one is broken first, as any stopped run's
     if (seen.kind === 'none') {
-      const made = join(parent, `.${basename(target)}.lock.tmp-${named}-${randomBytes(4).toString('hex')}`)
+      const made = `${lock}.tmp-${named}-${randomBytes(4).toString('hex')}`
       const writeOwner = hooks.writeOwner ?? writeFileSync
       try {
         mkdirSync(made)
@@ -301,23 +335,23 @@ export function takeFolderLock(
 
 /**
  * What runs that stopped left of the lock of the folder `target`: the lock itself, once its holder
- * stopped (broken as takeFolderLock breaks it), a folder made aside to be renamed into place
- * (`.<name>.lock.tmp-<run>-…`) once its run no longer runs, and a lock's aside
- * (`.<name>.lock.gone-<key>`) once it is older than GONE_KEEP_MS (`now`: a test's clock). It never
- * throws: what it cannot read or remove stays as it is, and `warn` says so.
+ * stopped (broken as takeFolderLock breaks it); and, beside it among all the locks there, a folder
+ * made to be renamed into place (`<key>.lock.tmp-<run>-…`) once its run no longer runs, and a lock's
+ * aside (`<key>.lock.gone-<token>`) once it is older than GONE_KEEP_MS (`now`: a test's clock). It
+ * never throws: what it cannot read or remove stays as it is, and `warn` says so.
  */
 export function clearFolderLock(
   target: string,
   check: RunCheck = {},
   { now = Date.now(), warn = (line: string) => process.stderr.write(`${line}\n`) }: { now?: number; warn?: (line: string) => void } = {},
 ): void {
-  const parent = dirname(target)
-  const name = basename(target)
-  const lock = join(parent, `.${name}.lock`)
   const left = (at: string, error: unknown): void => warn(`run lock: ${at} is left as it is, it could not be read or removed: ${(error as Error).message}`)
+  if (realTarget(target) === null) return
+  const lock = folderLockOf(target)
+  const home = dirname(lock)
   let entries: string[]
   try {
-    entries = readdirSync(parent)
+    entries = readdirSync(home)
   } catch {
     return
   }
@@ -328,12 +362,12 @@ export function clearFolderLock(
     left(lock, error)
   }
   for (const entry of entries) {
-    const made = /^\.(.+)\.lock\.(tmp|gone)-(.+)$/.exec(entry)
-    if (made === null || made[1] !== name) continue
-    const at = join(parent, entry)
+    const made = /^[0-9a-f]{16}\.lock\.(tmp|gone)-(.+)$/.exec(entry)
+    if (made === null) continue
+    const at = join(home, entry)
     try {
-      if (made[2] === 'tmp') {
-        const { pid, start } = leftoverName(made[3] ?? '')
+      if (made[1] === 'tmp') {
+        const { pid, start } = leftoverName(made[2] ?? '')
         if (!runsNow(pid, start, check)) rmSync(at, { recursive: true, force: true })
         continue
       }
