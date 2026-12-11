@@ -182,7 +182,8 @@ import { appDataForCapture, dataSourceId, isDataSource, noSeamAdvice, parseDataB
 import { redactAnswers, scanForPersonalData } from './data/pii.ts'
 import { recordedFrom, recordingRefusal, startRecordingProxy } from './data/record.ts'
 import { runRecordCommand } from './data/record-command.ts'
-import { gateLockDir, lockHolderText, processAlive, processStartOf, takeGateLock } from './gate/lock.ts'
+import { gateLockDir, lockHolderText, takeGateLock } from './gate/lock.ts'
+import { clearFolderLock, procStatStart, processAlive, processStartOf, takeFolderLock } from './gate/run-lock.ts'
 import { checkSelected, runGate, type GateReport } from './gate/gate.ts'
 import { publishBoard, urlSlug, type Exec, type ExecResult } from './gate/publish.ts'
 import { changesSince, excludeLocally, mergeBase, repoState, textAt } from './gate/repo.ts'
@@ -415,6 +416,7 @@ export { codeImprovements, renderedLookOf, styledBoxOf }
 export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
 export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
+export { clearFolderLock, procStatStart, takeFolderLock }
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
 

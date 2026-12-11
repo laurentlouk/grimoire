@@ -21,7 +21,8 @@
 //      frames drawn from those artboards while the video renders, then deleted: no picture is kept.
 //      A React Native story's motion clip plays after it. A frame still to draw is a row. What the
 //      preview reached and did not capture is one row: the gate captures it before merge;
-//   5. what the recapture found is kept beside the reel (sigma-pass.json), with the hub's HEAD. Once
+//   5. what the recapture found is kept beside the reel (sigma-pass.json), with the hub's HEAD and
+//      the commit main was read at (`--drawn` reads it there again, whatever a fetch moved). Once
 //      the model pass drew the frames, `--drawn` writes the changes canvas and the chapter again from
 //      it and from the frames as drawn, and captures nothing: a second recapture would find no tree
 //      changed. A hub whose HEAD moved since, or a recapture run since, is refused.
@@ -41,8 +42,8 @@ import type { Json, RunFolder } from './run-folder.ts'
 import { dropPath, holdChild, holdPath, stopping } from './held.ts'
 import { STILLS_PAN_RATIO } from './scenes.ts'
 import { CHANGES_DIR } from '../design/changes-dir.ts'
-import { changesCanvas, cvFromGit, cvRecover, cvFromTree, cvSyncedOf, cvWaits, cvWriteFolder } from './changes-canvas.ts'
-import type { CvAppInput, CvPick } from './changes-canvas.ts'
+import { changesCanvas, cvFromGit, cvMainOf, cvRecover, cvFromTree, cvSyncedOf, cvWaits, cvWriteFolder } from './changes-canvas.ts'
+import type { CvAppInput, CvMain, CvPick } from './changes-canvas.ts'
 import type { Scene } from './types.ts'
 
 /**
@@ -366,10 +367,12 @@ type SigmaPassApp = { app: string; rel: string; picks: CvPick[]; failed: CvAppIn
 
 /**
  * What a recapture found, kept beside the reel (SIGMA_PASS_FILE) for `--drawn`: the hub and design
- * folder it was for, the hub's HEAD then (null: no commit), the chapter's items as they stood before
- * the canvas, the screens waiting for it (each by its item's place), and the apps they belong to.
+ * folder it was for, the hub's HEAD then (null: no commit), main as it was read (its ref and commit,
+ * or why it could not be: `--drawn` reads it again there, never at a ref a fetch moved), the
+ * chapter's items as they stood before the canvas, the screens waiting for it (each by its item's
+ * place), and the apps they belong to.
  */
-type SigmaPass = { version: 1; hub: string; design: string; head: string | null; items: SigmaItem[]; waiting: { at: number; key: string; pick: CvPick; clip: string | null }[]; apps: SigmaPassApp[] }
+type SigmaPass = { version: 1; hub: string; design: string; head: string | null; main: CvMain | string; items: SigmaItem[]; waiting: { at: number; key: string; pick: CvPick; clip: string | null }[]; apps: SigmaPassApp[] }
 
 /** The hub's HEAD commit, in full; null when it has none. */
 const sigmaHeadOf = (hub: string): string | null => sigmaGit(hub, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])
@@ -386,6 +389,8 @@ function sigmaPassOf(reelDir: string, hub: string, design: string, root: string)
   const head = sigmaHeadOf(hub)
   const was = typeof raw.head === 'string' ? raw.head : null
   if (was !== head) return `the hub's HEAD moved since the recapture facts out recorded (from ${was?.slice(0, 12) ?? 'no commit'} to ${head?.slice(0, 12) ?? 'no commit'}): run facts out without --drawn first`
+  const main = sigmaObject(raw.main)
+  if (typeof raw.main !== 'string' && (main === null || typeof main.ref !== 'string' || typeof main.sha !== 'string' || typeof main.from !== 'string')) return SIGMA_NO_PASS
   const pass = raw as unknown as SigmaPass
   for (const app of pass.apps) {
     const at = sigmaString(readJsonObject(app.record)?.at)
@@ -465,7 +470,7 @@ export async function sigmaScreens({
     if (typeof pass === 'string') return unread(pass, null)
     const items = pass.items
     const waiting = pass.waiting.flatMap((w): SigmaWaiting[] => (items[w.at] ? [{ item: items[w.at]!, key: w.key, pick: w.pick, clip: w.clip }] : []))
-    return sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out: items, waiting, apps: pass.apps })
+    return sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out: items, waiting, apps: pass.apps, main: pass.main })
   }
   const configFile = join(hub, 'grimoire.config.json')
   const shownConfig = existsSync(configFile) ? shownPath(configFile, root) : null
@@ -671,14 +676,15 @@ export async function sigmaScreens({
   }
   if (design === null) return out
   // what the recapture found, kept for --drawn once the model pass drew the frames it left to draw
-  const pass: SigmaPass = { version: 1, hub, design, head: sigmaHeadOf(hub), items: out, waiting: waiting.map((w) => ({ at: out.indexOf(w.item), key: w.key, pick: w.pick, clip: w.clip })), apps: passApps }
+  const main = cvMainOf(hub)
+  const pass: SigmaPass = { version: 1, hub, design, head: sigmaHeadOf(hub), main, items: out, waiting: waiting.map((w) => ({ at: out.indexOf(w.item), key: w.key, pick: w.pick, clip: w.clip })), apps: passApps }
   try {
     mkdirSync(reelDir, { recursive: true })
     writeFileSync(join(reelDir, SIGMA_PASS_FILE), `${JSON.stringify(pass, null, 2)}\n`)
   } catch (error) {
     log(`reel: what the recapture found could not be kept beside the reel, so --drawn cannot read it: ${(error as Error).message}`)
   }
-  return sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out, waiting, apps: passApps })
+  return sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out, waiting, apps: passApps, main })
 }
 
 /**
@@ -686,7 +692,7 @@ export async function sigmaScreens({
  * stands (each frame drawn, or still to draw with its brief), written into `<design>/changes/`; each
  * screen it shows drawn is a scene, its clip copied beside the reel. Returns the chapter's items.
  */
-async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out, waiting, apps }: { hub: string; design: string; root: string; reelDir: string; screens: string; cli: string; env: NodeJS.ProcessEnv; log: (line: string) => void; out: SigmaItem[]; waiting: SigmaWaiting[]; apps: SigmaPassApp[] }): Promise<SigmaItem[]> {
+async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out, waiting, apps, main: mainAt }: { hub: string; design: string; root: string; reelDir: string; screens: string; cli: string; env: NodeJS.ProcessEnv; log: (line: string) => void; out: SigmaItem[]; waiting: SigmaWaiting[]; apps: SigmaPassApp[]; main: CvMain | string }): Promise<SigmaItem[]> {
   try {
     rmSync(screens, { recursive: true, force: true })
   } catch {
@@ -696,7 +702,7 @@ async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log,
   const canvasApps: CvAppInput[] = []
   const unlisted = new Map<string, string>() // why Sigma could not list an app's briefs
   for (const app of apps) {
-    const main = cvFromGit(hub, app.rel)
+    const main = cvFromGit(hub, app.rel, mainAt)
     const branch = cvFromTree(join(hub, ...app.rel.split('/')))
     // Sigma lists the briefs only when a frame is still to draw; each as the chapter names a file:
     // from the root when it lies inside it

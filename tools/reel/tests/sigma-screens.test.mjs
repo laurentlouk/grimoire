@@ -597,6 +597,33 @@ test("main's canvas is read from the hub's main, never its checkout; with no mai
   assert.equal(readJson(path.join(noMain.changes, 'canvas.json')).notes['left-shop'].text, `No before: the hub has no main branch (origin/HEAD, origin/main, main): main's canvas cannot be read\nLeft off:\n- Cart · Full (ios): its capture failed: ${FAILED_WHY}`)
 })
 
+test("--drawn reads main at the commit the recapture's run read, never at a ref a fetch moved since", async () => {
+  const { hub } = makeHub()
+  const remote = path.join(temp('remote'), 'hub.git')
+  git(hub, 'clone', '-q', '--bare', hub, remote)
+  git(hub, 'remote', 'add', 'origin', remote)
+  git(hub, 'fetch', '-q', 'origin')
+  git(hub, 'remote', 'set-head', 'origin', 'main')
+  const read = shortSha(hub, 'origin/main')
+  const out = await screensOut({ hub, pass: false })
+  // main moves on at the remote, and the hub fetches it: its checkout's HEAD stays where it was
+  const elsewhere = temp('elsewhere')
+  git(elsewhere, 'clone', '-q', remote, 'hub')
+  const other = path.join(elsewhere, 'hub')
+  const summary = path.join(other, 'sigma', 'design', 'shop', 'screens', 'project', 'checkout--summary.dc.html')
+  writeFileSync(summary, readFileSync(summary, 'utf8').replace('12.00', '99.00'))
+  git(other, 'commit', '-q', '-am', 'main moves on')
+  git(other, 'push', '-q', 'origin', 'main')
+  git(hub, 'fetch', '-q', 'origin')
+  assert.notEqual(shortSha(hub, 'origin/main'), read)
+  assert.deepEqual(modelPass(hub), ['checkout--promo.dc.html', 'checkout--summary.dc.html'])
+  const drawn = await out.rerun((a) => [...a, '--drawn'])
+  assert.equal(drawn.code, 0, drawn.stderr)
+  // the before and its label: main as the first run read it
+  assert.equal(readFileSync(path.join(out.changes, SUMMARY.before), 'utf8'), canvasText('main', 'checkout--summary.dc.html').replaceAll('"ds/shop/', '"ds/shop-main/'))
+  assert.match(readJson(path.join(out.changes, 'canvas.json')).notes['left-shop'].text, new RegExp(`^Before: origin/main at ${read}\n`))
+})
+
 test("the sigma block's design folder, as Sigma resolves it from the hub: with ./, through .., absolute; one outside the hub is refused", async () => {
   const mainSummary = canvasText('main', 'checkout--summary.dc.html').replaceAll('"ds/shop/', '"ds/shop-main/')
   for (const design of ['./art/', 'sigma/../art', (hub) => path.join(hub, 'art')]) {

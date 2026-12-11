@@ -10,8 +10,9 @@
 // For each changed screen state of an app, on the platform its canvas draws:
 //   - before: main's frame, read from the app's canvas in git, byte for byte: at the hub's default
 //     branch (origin/HEAD, else origin/main, else main), never its checkout, which may be a feature
-//     branch or hold a canvas commit not merged yet. With none of them, a frame main never drew, or
-//     one its canvas cannot give, no before, and a note says why;
+//     branch or hold a canvas commit not merged yet; `--drawn` reads it again at the commit the
+//     first run read. With none of them, a frame main never drew, or one its canvas cannot give, no
+//     before, and a note says why;
 //   - after: the branch's frame, as `sigma recapture` left the app's canvas in the hub's working tree:
 //     drawn (a model drew it, or its tree came back to one a model drew), or "to draw" with its brief
 //     while the session's model pass still has to draw it. The note names the brief;
@@ -31,13 +32,15 @@
 // artboards link it. When main's system differs from the branch's, main's is installed beside it,
 // under ds/<folder>-main/, and the before artboards link that one. The folder is written whole, or
 // not at all: the old one is put aside, the new one renamed in, and the old one put back if that fails.
+// One writer at a time: under the folder's lock, as sigma init writes an app's (src/sigma/gate/run-lock.ts).
 // A video out that draws nothing writes the canvas with a note only, keeping its publish record.
 // Publishing it is a session's, only when the owner asks ("show me the changes").
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, posix } from 'node:path'
 import { CHANGES_DIR } from '../design/changes-dir.ts'
+import { clearFolderLock, leftoverName, runName, runsNow, takeFolderLock } from '../sigma/gate/run-lock.ts'
+import type { FolderLockHooks, RunCheck } from '../sigma/gate/run-lock.ts'
 
 /** Files by their path (posix, relative to a folder), with their bytes. */
 export type CvFiles = Map<string, Buffer>
@@ -205,29 +208,45 @@ export function cvFromTree(appDir: string): CvFiles {
 /** The refs that name the hub's main, in order: the remote's default branch, its main, the local main. */
 const CV_MAIN_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/heads/main']
 
+/** The hub's main as video out reads it: the ref, its commit in full, and how the page names it (`<ref> at <short sha>`). */
+export type CvMain = { ref: string; sha: string; from: string }
+
 /**
- * The same files as the hub's main holds them (main's canvas, in git), with where they were read
- * (`<ref> at <short sha>`), or why they cannot be read. Main is the first of CV_MAIN_REFS that
- * exists: never the hub's checkout. An origin/main not fetched lately is an old before: the page
- * says which commit it is. `rel` is the app canvas's folder from the hub, with `/`: one that climbs
- * out of it, or an absolute one, is never read. Git takes it literally, never as pathspec magic.
+ * The hub's main: the first of CV_MAIN_REFS that exists, never the hub's checkout, at its commit
+ * now; or why there is none. An origin/main not fetched lately is an old before: the page says
+ * which commit it is. `--drawn` reads main again at the commit recorded here, never the ref, which a
+ * fetch may have moved since.
  */
-export function cvFromGit(hub: string, relGiven: string): { files: CvFiles; from: string } | string {
+export function cvMainOf(hub: string): CvMain | string {
+  const git = (args: string[]) => spawnSync('git', ['-C', hub, ...args], { encoding: 'utf8' })
+  if (git(['rev-parse', '--show-prefix']).status !== 0) return `the hub ${hub} is no git checkout: main's canvas is read from git`
+  const ref = CV_MAIN_REFS.find((name) => git(['rev-parse', '--verify', '--quiet', `${name}^{commit}`]).status === 0)
+  if (ref === undefined) return `the hub has no main branch (${CV_MAIN_REFS.map((name) => name.replace(/^refs\/(heads|remotes)\//, '')).join(', ')}): main's canvas cannot be read`
+  const sha = git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).stdout.trim()
+  // origin/HEAD is named as the branch it points at (origin/main), which a reader knows
+  const pointed = ref === 'refs/remotes/origin/HEAD' ? git(['symbolic-ref', '--quiet', ref]) : null
+  const shown = pointed !== null && pointed.status === 0 ? pointed.stdout.trim() : ref
+  const short = git(['rev-parse', '--short', sha]).stdout.trim()
+  return { ref: shown.replace(/^refs\/(heads|remotes)\//, ''), sha, from: `${shown.replace(/^refs\/(heads|remotes)\//, '')} at ${short}` }
+}
+
+/**
+ * The same files as the hub's main holds them (main's canvas, in git), at `main`'s commit (cvMainOf,
+ * now by default), with where they were read, or why they cannot be read. `rel` is the app
+ * canvas's folder from the hub, with `/`: one that climbs out of it, or an absolute one, is never
+ * read. Git takes it literally, never as pathspec magic.
+ */
+export function cvFromGit(hub: string, relGiven: string, main: CvMain | string = cvMainOf(hub)): { files: CvFiles; from: string } | string {
   const rel = posix.normalize(relGiven).replace(/\/+$/, '')
   if (posix.isAbsolute(rel) || rel === '..' || rel.startsWith('../')) return `the app canvas's folder ${relGiven} is not inside the hub: main's canvas is read from the hub's git`
+  if (typeof main === 'string') return main
   const git = (args: string[], input?: string) => spawnSync('git', ['--literal-pathspecs', '-C', hub, ...args], { input, maxBuffer: 1024 * 1024 * 1024 })
   const prefix = git(['rev-parse', '--show-prefix'])
   if (prefix.status !== 0) return `the hub ${hub} is no git checkout: main's canvas is read from git`
-  const ref = CV_MAIN_REFS.find((name) => git(['rev-parse', '--verify', '--quiet', `${name}^{commit}`]).status === 0)
-  if (ref === undefined) return `the hub has no main branch (${CV_MAIN_REFS.map((name) => name.replace(/^refs\/(heads|remotes)\//, '')).join(', ')}): main's canvas cannot be read`
   const at = `${prefix.stdout.toString('utf8').trim()}${rel}/`
-  const sha = git(['rev-parse', '--short', `${ref}^{commit}`]).stdout.toString('utf8').trim()
-  // origin/HEAD is named as the branch it points at (origin/main), which a reader knows
-  const pointed = ref === 'refs/remotes/origin/HEAD' ? git(['symbolic-ref', '--quiet', ref]) : null
-  const shown = pointed !== null && pointed.status === 0 ? pointed.stdout.toString('utf8').trim() : ref
-  const from = `${shown.replace(/^refs\/(heads|remotes)\//, '')} at ${sha}`
-  const listed = git(['ls-tree', '-r', '-z', '--full-name', ref, '--', `${rel}/sigma.json`, `${rel}/${CV_SCREENS}`])
-  if (listed.status !== 0) return `git cannot list ${rel} at ${ref}: ${listed.stderr.toString('utf8').trim().split('\n')[0] ?? ''}`
+  const { sha, from } = main
+  const listed = git(['ls-tree', '-r', '-z', '--full-name', sha, '--', `${rel}/sigma.json`, `${rel}/${CV_SCREENS}`])
+  if (listed.status !== 0) return `git cannot list ${rel} on ${from}: ${listed.stderr.toString('utf8').trim().split('\n')[0] ?? ''}`
   const entries = listed.stdout
     .toString('utf8')
     .split('\0')
@@ -241,7 +260,7 @@ export function cvFromGit(hub: string, relGiven: string): { files: CvFiles; from
   const files: CvFiles = new Map()
   if (entries.length === 0) return { files, from }
   const batch = git(['cat-file', '--batch'], `${entries.map((entry) => entry.oid).join('\n')}\n`)
-  if (batch.status !== 0) return `git cannot read ${rel} at ${ref}: ${batch.stderr.toString('utf8').trim()}`
+  if (batch.status !== 0) return `git cannot read ${rel} on ${from}: ${batch.stderr.toString('utf8').trim()}`
   const out = batch.stdout
   let offset = 0
   for (const entry of entries) {
@@ -293,25 +312,105 @@ function cvElements(html: string): CvEl[] {
   return top
 }
 
-/** A colour in hex as one form: lower case, the short form written long (`#FFF` is `#ffffff`). */
-const cvHex = (value: string): string =>
-  value.replace(/#([0-9a-f]{3,8})\b/gi, (all, hex: string) => {
-    const h = hex.toLowerCase()
-    if (h.length === 3 || h.length === 4) return `#${[...h].map((c) => c + c).join('')}`
-    return h.length === 6 || h.length === 8 ? `#${h}` : all
-  })
+const cvHex2 = (n: number): string => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')
+
+/** An `rgb()` or `rgba()` colour's arguments as hex: `#rrggbb`, or `#rrggbbaa` when it is not opaque. Null when they are not a colour's. */
+function cvRgb(inner: string): string | null {
+  const parts = inner.split(/[\s,/]+/).filter((part) => part !== '')
+  if (parts.length !== 3 && parts.length !== 4) return null
+  const channel = (part: string): number => (part.endsWith('%') ? Number(part.slice(0, -1)) * 2.55 : Number(part))
+  const alpha = (part: string): number => (part.endsWith('%') ? Number(part.slice(0, -1)) / 100 : Number(part))
+  const rgb = parts.slice(0, 3).map(channel)
+  const a = parts[3] === undefined ? 1 : alpha(parts[3])
+  if (![...rgb, a].every((n) => Number.isFinite(n))) return null
+  const opaque = Math.round(Math.max(0, Math.min(1, a)) * 255)
+  return `#${rgb.map(cvHex2).join('')}${opaque === 255 ? '' : cvHex2(opaque)}`
+}
 
 /**
- * A style attribute as a set of declarations: each property lower case, its value trimmed, its
- * spaces collapsed, its hex colours in one form; sorted. A `;` inside brackets or quotes is the
- * value's own. Two drawings of one look that a second model pass wrote apart read the same.
+ * Colours in one form: hex lower case and written long (`#FFF` is `#ffffff`), `rgb()` and `rgba()`
+ * as hex, and an opaque alpha dropped (`#ffffffff` is `#ffffff`).
+ */
+const cvColours = (text: string): string =>
+  text
+    .replace(/\brgba?\(([^()]*)\)/gi, (all, inner: string) => cvRgb(inner) ?? all)
+    .replace(/#([0-9a-f]{3,8})\b/gi, (all, hex: string) => {
+      const h = hex.toLowerCase()
+      const long = h.length === 3 || h.length === 4 ? [...h].map((c) => c + c).join('') : h.length === 6 || h.length === 8 ? h : null
+      if (long === null) return all
+      return `#${long.length === 8 && long.endsWith('ff') ? long.slice(0, 6) : long}`
+    })
+
+/**
+ * A value's text outside quotes and `url()`: its spaces collapsed, none after `(`, before `)` or
+ * around `,` (in `calc()` too), its colours in one form.
+ */
+const cvPlain = (text: string): string =>
+  cvColours(
+    text
+      .replace(/\s+/g, ' ')
+      .replace(/\(\s+/g, '(')
+      .replace(/\s+\)/g, ')')
+      .replace(/\s*,\s*/g, ','),
+  )
+
+/** A value read as one form: a quoted string or a `url()` kept as written, every other part as cvPlain reads it. */
+function cvValue(raw: string): string {
+  let out = ''
+  let plain = ''
+  const flush = (): void => {
+    out += cvPlain(plain)
+    plain = ''
+  }
+  for (let i = 0; i < raw.length; ) {
+    const c = raw[i] ?? ''
+    if (c === '"' || c === "'") {
+      let j = i + 1
+      while (j < raw.length && raw[j] !== c) j += raw[j] === '\\' ? 2 : 1
+      flush()
+      out += raw.slice(i, j + 1)
+      i = j + 1
+    } else if (/^url\(/i.test(raw.slice(i, i + 4)) && !/[\w-]/.test(raw[i - 1] ?? '')) {
+      const close = raw.indexOf(')', i)
+      const end = close < 0 ? raw.length : close + 1
+      flush()
+      out += `url(${raw.slice(i + 4, end)}`
+      i = end
+    } else {
+      plain += c
+      i += 1
+    }
+  }
+  flush()
+  return out.trim()
+}
+
+/**
+ * A style attribute as a set of declarations, sorted: each property lower case, its value as
+ * cvValue reads it, `!important` (spaced any way) kept as its value's end. A property declared twice
+ * is its last declaration, as CSS reads it, but one marked important that a later one is not. A `;`
+ * inside brackets or quotes is the value's own. Two drawings of one look that a second model pass
+ * wrote apart read the same. A shorthand against its longhands (`margin` against `margin-top`, …)
+ * still reads as a change: they are compared as written, never expanded.
  */
 function cvStyle(style: string): string {
-  const declarations: string[] = []
+  const declared = new Map<string, { value: string; important: boolean }>()
+  const loose: string[] = []
   const take = (text: string): void => {
     const colon = text.indexOf(':')
-    const declaration = colon < 0 ? text.trim().replace(/\s+/g, ' ') : `${text.slice(0, colon).trim().toLowerCase()}:${cvHex(text.slice(colon + 1).trim().replace(/\s+/g, ' '))}`
-    if (declaration !== '' && declaration !== ':') declarations.push(declaration)
+    if (colon < 0) {
+      const bare = text.trim().replace(/\s+/g, ' ')
+      if (bare !== '') loose.push(bare)
+      return
+    }
+    const property = text.slice(0, colon).trim().toLowerCase()
+    let value = text.slice(colon + 1).trim()
+    const marked = /\s*!\s*important\s*$/i.exec(value)
+    if (marked !== null) value = value.slice(0, marked.index)
+    if (property === '' && value === '') return
+    const was = declared.get(property)
+    if (was !== undefined && was.important && marked === null) return
+    declared.set(property, { value: cvValue(value), important: marked !== null })
   }
   let depth = 0
   let quote = ''
@@ -319,7 +418,8 @@ function cvStyle(style: string): string {
   for (let i = 0; i < style.length; i++) {
     const c = style[i]
     if (quote !== '') {
-      if (c === quote) quote = ''
+      if (c === '\\') i += 1
+      else if (c === quote) quote = ''
     } else if (c === '"' || c === "'") quote = c
     else if (c === '(') depth += 1
     else if (c === ')') depth = Math.max(0, depth - 1)
@@ -329,7 +429,7 @@ function cvStyle(style: string): string {
     }
   }
   take(style.slice(start))
-  return declarations.sort().join(';')
+  return [...[...declared].map(([property, { value, important }]) => `${property}:${value}${important ? ' !important' : ''}`), ...loose].sort().join(';')
 }
 
 /**
@@ -671,82 +771,27 @@ export const cvSyncedOf = (dir: string): unknown => {
   return cvIsRecord(raw) ? (raw['canvas'] ?? null) : null
 }
 
-/** Whether the process `pid` runs: a signal 0 it accepts, or one it refuses (EPERM, another user's). */
-export function cvPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as { code?: string }).code === 'EPERM'
-  }
-}
-
-/**
- * When the process `pid` started, as a short tag: a hash of what `ps -o lstart=` says, read in UTC.
- * It tells a run from a later process the system gave its pid. Null when it does not run, or when
- * `ps` cannot say (a system without it): the caller then never takes a leftover for a stopped run's.
- */
-export function cvStartOf(pid: number): string | null {
-  if (!Number.isInteger(pid) || pid <= 0) return null
-  const read = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } })
-  const at = read.status === 0 && typeof read.stdout === 'string' ? read.stdout.trim() : ''
-  return at === '' ? null : createHash('sha256').update(at).digest('hex').slice(0, 8)
-}
-
-/** How a leftover or a lock is told live from stopped: the pid check, and the start of a pid. */
-export type CvRunCheck = { alive?: (pid: number) => boolean; startOf?: (pid: number) => string | null }
-
-/**
- * Whether the run named by a leftover or a lock still runs: its pid does, and, when the name says
- * when it started, the process with that pid started then (else the pid was given to another). A
- * start that cannot be read is taken as the same: what may be a live run's write is never touched.
- */
-const cvRuns = (pid: number, start: string | null, { alive = cvPidAlive, startOf = cvStartOf }: CvRunCheck): boolean => {
-  if (!alive(pid)) return false
-  if (start === null) return true
-  const now = startOf(pid)
-  return now === null || now === start
-}
-
-/** A leftover's name after its prefix: `<pid>[-<start>][-<stamp>]`, the start 8 hex digits, the stamp Date.now(). */
-function cvLeftoverName(rest: string): { pid: number; start: string | null; stamp: number | null } {
-  const [pid = '', ...more] = rest.split('-')
-  let start: string | null = null
-  let stamp: number | null = null
-  for (const part of more) {
-    if (start === null && stamp === null && /^[0-9a-f]{8}$/.test(part)) start = part
-    else if (/^\d+$/.test(part)) stamp = Number(part)
-  }
-  return { pid: /^\d+$/.test(pid) ? Number(pid) : Number.NaN, start, stamp }
-}
-
-/** This process in a leftover's name: its pid, and its start when `ps` can say it. */
-const cvOwnName = (): string => {
-  const start = cvStartOf(process.pid)
-  return start === null ? `${process.pid}` : `${process.pid}-${start}`
-}
-
 /**
  * What a run killed mid-write left beside `dir` (as sigma init's initRecover puts right). The names
  * `.<name>.part-<pid>[-<start>]` and `.<name>.old-<pid>[-<start>][-<stamp>]` beside it are reserved
  * for cvWriteFolder: whatever holds one is taken for a leftover. A leftover whose run still runs (its
- * pid, started when its name says) is another write in progress, and is left alone. Of the rest, when
- * `dir` is gone, the newest old copy is put back, its publish record with it: newest by its name's
- * stamp (cvWriteFolder's Date.now()), else, for an old copy named before stamps, by its mtime, then
- * by name. Then every other leftover is removed. An entry gone, or one that is no folder, is never
- * put back.
+ * pid, started when its name says: src/sigma/gate/run-lock.ts) is another write in progress, and is
+ * left alone. Of the rest, when `dir` is gone, the newest old copy is put back, its publish record
+ * with it: newest by its name's stamp (cvWriteFolder's Date.now()), else, for an old copy named
+ * before stamps, by its mtime, then by name. Then every other leftover is removed, and what stopped
+ * runs left of the folder's lock. An entry gone, or one that is no folder, is never put back.
  */
-export function cvRecover(dir: string, check: CvRunCheck = {}): void {
+export function cvRecover(dir: string, check: RunCheck = {}): void {
   const parent = dirname(dir)
   const name = basename(dir)
   if (!existsSync(parent)) return
+  clearFolderLock(dir, check)
   const left: { entry: string; old: boolean; folder: boolean; when: number }[] = []
   for (const entry of readdirSync(parent)) {
     const old = entry.startsWith(`.${name}.old-`)
     if (!old && !entry.startsWith(`.${name}.part-`)) continue
-    const { pid, start, stamp } = cvLeftoverName(entry.slice((old ? `.${name}.old-` : `.${name}.part-`).length))
-    if (Number.isInteger(pid) && pid > 0 && cvRuns(pid, start, check)) continue
+    const { pid, start, stamp } = leftoverName(entry.slice((old ? `.${name}.old-` : `.${name}.part-`).length))
+    if (runsNow(pid, start, check)) continue
     let info
     try {
       info = lstatSync(join(parent, entry))
@@ -761,98 +806,30 @@ export function cvRecover(dir: string, check: CvRunCheck = {}): void {
   for (const { entry } of left) rmSync(join(parent, entry), { recursive: true, force: true })
 }
 
-/** How long a writer waits for another's lock by default, and how often it looks. */
+/** How long a writer waits for another's lock by default. */
 const CV_LOCK_WAIT_MS = 60_000
-const CV_LOCK_POLL_MS = 100
-/** A lock with no owner written yet, older than this, was left by a writer that stopped in between. */
-const CV_OWNERLESS_MS = 30_000
-
-/** Waits `ms` here, the process held: the write it guards is synchronous. */
-const cvSleep = (ms: number): void => {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms))
-}
-
-/**
- * Takes the lock of the folder `dir`: `.<name>.lock` beside it, created only when absent (O_EXCL),
- * holding this process's pid and start. A live holder (its pid, started then) is waited for, up to
- * `wait` ms, then refused with an error. A holder that stopped, or whose pid another process has now,
- * loses its lock: it is moved aside, and put back if it turns out a new holder's. Returns the release.
- */
-function cvLock(dir: string, wait: number, check: CvRunCheck): () => void {
-  const file = join(dirname(dir), `.${basename(dir)}.lock`)
-  const start = cvStartOf(process.pid)
-  const own = `${process.pid}${start === null ? '' : ` ${start}`}\n`
-  const deadline = Date.now() + wait
-  mkdirSync(dirname(dir), { recursive: true })
-  for (;;) {
-    try {
-      writeFileSync(file, own, { flag: 'wx' })
-      return () => {
-        try {
-          if (readFileSync(file, 'utf8') === own) rmSync(file, { force: true })
-        } catch {
-          // gone already: nothing to release
-        }
-      }
-    } catch (error) {
-      if ((error as { code?: string }).code !== 'EEXIST') throw error
-    }
-    let text: string
-    let mtime: number
-    try {
-      text = readFileSync(file, 'utf8')
-      mtime = statSync(file).mtimeMs
-    } catch (error) {
-      if ((error as { code?: string }).code === 'ENOENT') continue
-      throw error
-    }
-    const [pidText = '', holderStart = ''] = text.trim().split(/\s+/)
-    const pid = /^\d+$/.test(pidText) ? Number(pidText) : 0
-    const live = pid > 0 ? cvRuns(pid, /^[0-9a-f]{8}$/.test(holderStart) ? holderStart : null, check) : Date.now() - mtime < CV_OWNERLESS_MS
-    if (!live) {
-      // moved aside, never removed in place: a writer that took it meanwhile keeps it
-      const aside = `${file}.broken-${process.pid}`
-      try {
-        renameSync(file, aside)
-      } catch (error) {
-        if ((error as { code?: string }).code === 'ENOENT') continue
-        throw error
-      }
-      if (readFileSync(aside, 'utf8') !== text) {
-        try {
-          linkSync(aside, file)
-        } catch {
-          // a third writer took the place: the one moved aside is waited for no more
-        }
-      }
-      rmSync(aside, { force: true })
-      continue
-    }
-    if (Date.now() >= deadline) throw new Error(`another video out is writing the changes canvas ${dir} (${pid > 0 ? `pid ${pid}` : 'a writer starting up'}): run facts out again once it is done`)
-    cvSleep(Math.min(CV_LOCK_POLL_MS, deadline - Date.now()))
-  }
-}
 
 /**
  * How cvWriteFolder touches the disk: its renames and removals (a test's, to make one fail), where a
- * warning goes, how long it waits for another writer's lock (ms), and how it tells a run live.
+ * warning goes, how long it waits for another writer's lock (ms), how it tells a run live, and the
+ * lock's hooks (a test's).
  */
-export type CvWriteIo = { rename?: (from: string, to: string) => void; remove?: (dir: string) => void; warn?: (line: string) => void; wait?: number } & CvRunCheck
+export type CvWriteIo = { rename?: (from: string, to: string) => void; remove?: (dir: string) => void; warn?: (line: string) => void; wait?: number; hooks?: FolderLockHooks } & RunCheck
 
 /**
- * Writes the changes canvas whole, one writer at a time: under the folder's lock (cvLock), after
- * cvRecover. It is written into a dot folder beside `dir` (one no design tool reads,
- * `.<name>.part-<pid>-<start>`), the old folder is renamed aside (to
+ * Writes the changes canvas whole, one writer at a time: under the folder's lock (takeFolderLock,
+ * src/sigma/gate/run-lock.ts), after cvRecover. It is written into a dot folder beside `dir` (one no
+ * design tool reads, `.<name>.part-<pid>-<start>`), the old folder is renamed aside (to
  * `.<name>.old-<pid>-<start>-<Date.now()>`, so the newest is known), the new one renamed in, then the
  * old one deleted. A rename that fails puts the old folder back; if that fails too, the error says
  * so, and the next run's recovery puts it back. An old folder that cannot be deleted once the new one
  * is in place is a warning: the canvas is written, and the next run's recovery removes it.
  */
-export function cvWriteFolder(dir: string, files: CvFiles, { rename = renameSync, remove = (at: string) => rmSync(at, { recursive: true, force: true }), warn = () => {}, wait = CV_LOCK_WAIT_MS, ...check }: CvWriteIo = {}): void {
-  const release = cvLock(dir, wait, check)
+export function cvWriteFolder(dir: string, files: CvFiles, { rename = renameSync, remove = (at: string) => rmSync(at, { recursive: true, force: true }), warn = () => {}, wait = CV_LOCK_WAIT_MS, hooks = {}, ...check }: CvWriteIo = {}): void {
+  const release = takeFolderLock(dir, { wait, check, hooks, busy: `another video out is writing the changes canvas ${dir}`, again: 'run facts out again once it is done' })
   try {
     cvRecover(dir, check)
-    const named = cvOwnName()
+    const named = runName(process.pid, check.startOf)
     const part = join(dirname(dir), `.${basename(dir)}.part-${named}`)
     const old = join(dirname(dir), `.${basename(dir)}.old-${named}-${Date.now()}`)
     rmSync(part, { recursive: true, force: true })

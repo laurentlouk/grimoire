@@ -686,15 +686,22 @@ test('two runs never swap the design folder at once: a live run’s lock refuses
   const { hub, dir } = initHub(app)
   const design = path.join(hub, 'sigma', 'design')
   const lock = path.join(design, '.mobile.lock')
-  mkdirSync(design, { recursive: true })
-  writeFileSync(lock, `${process.pid} ${sigma.processStartOf(process.pid)}\n`)
+  const hold = (owner) => {
+    mkdirSync(lock, { recursive: true })
+    writeFileSync(path.join(lock, 'owner'), `${owner}\n`)
+  }
+  hold(`${process.pid} ${sigma.processStartOf(process.pid)} a1`)
   const { report } = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
   assert.equal(report.status, 'failed')
-  assert.equal(report.message, `mobile: another sigma init is writing ${path.join(design, 'mobile')} (pid ${process.pid}): run it again once that one is done: nothing written`)
+  assert.equal(
+    report.message,
+    `mobile: another sigma init is writing ${path.join(design, 'mobile')} (pid ${process.pid}): run it again once that one is done. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again: nothing written`,
+  )
   assert.deepEqual(readdirSync(design), ['.mobile.lock'])
+  rmSync(lock, { recursive: true })
   // its holder stopped, or its pid is another process's now: the lock is broken, the folder written
-  for (const holder of [`${deadPid()} 00000000`, `${process.pid} 00000000`]) {
-    writeFileSync(lock, `${holder}\n`)
+  for (const holder of [`${deadPid()} 00000000 a2`, `${process.pid} 00000000 a3`]) {
+    hold(holder)
     const again = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
     assert.equal(again.report.status, 'done', again.text)
     assert.deepEqual(readdirSync(design), ['mobile'])

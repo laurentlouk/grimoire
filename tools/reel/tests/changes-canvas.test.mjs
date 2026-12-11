@@ -7,7 +7,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { reel, temp } from './support.mjs'
 
@@ -189,7 +189,7 @@ test('a restore that fails too keeps the first error, names the second, and the 
   })
   assert.ok(!existsSync(dir))
   // the next run's recovery (this process has ended by then) puts it back before anything else
-  reel.cvRecover(dir, { alive: () => false })
+  reel.cvRecover(dir, { isAlive: () => false })
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the old canvas')
   assert.deepEqual(readdirSync(design), ['changes'])
 })
@@ -210,7 +210,7 @@ test('an old copy that cannot be removed once the canvas is in place is a warnin
   // this run still runs: its old copy is kept; the next run removes it
   reel.cvRecover(dir)
   assert.equal(readdirSync(design).length, 2)
-  reel.cvRecover(dir, { alive: () => false })
+  reel.cvRecover(dir, { isAlive: () => false })
   assert.deepEqual(readdirSync(design), ['changes'])
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the new canvas')
 })
@@ -223,7 +223,7 @@ const leftover = (design, name, text, mtime) => {
 }
 /** The pid of a process that has ended. */
 const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid
-const nobodyRuns = { alive: () => false }
+const nobodyRuns = { isAlive: () => false }
 
 test("a killed run's leftovers: with no canvas, the newest old copy comes back; beside a canvas, every leftover goes", () => {
   const design = temp('design')
@@ -242,7 +242,7 @@ test("a killed run's leftovers: with no canvas, the newest old copy comes back; 
 })
 
 test('a leftover of a run that still runs is its write in progress: never put back, never removed', () => {
-  assert.deepEqual([reel.cvPidAlive(process.pid), reel.cvPidAlive(deadPid()), reel.cvPidAlive(0), reel.cvPidAlive(Number.NaN)], [true, false, false, false])
+  assert.deepEqual([reel.processAlive(process.pid), reel.processAlive(deadPid()), reel.processAlive(0), reel.processAlive(Number.NaN)], [true, false, false, false])
   const design = temp('design')
   const dir = path.join(design, 'changes')
   const dead = deadPid()
@@ -354,14 +354,50 @@ test('a frame Sigma writes to draw is read as Sigma writes it: its mark, its esc
   assert.equal(sigma.frameToDraw(drawn, 'promo&code'), false)
 })
 
+test('the outline reads a style as CSS does: !important however spaced, a property declared twice, rgb() and hex, calc() spacing; a shorthand against its longhands still reads as a change', () => {
+  const styled = (style) => board(list(`  <div style="${style}">Apples</div>`, row('Bread')))
+  const same = (a, b) => assert.deepEqual(reel.cvOutline(styled(a), styled(b)).outlined, [], `${a} | ${b}`)
+  const changed = (a, b) => assert.deepEqual(reel.cvOutline(styled(a), styled(b)).outlined, ['0.0'], `${a} | ${b}`)
+  same('color: red !important', 'color:red!important')
+  same('color: red !important', 'color: red ! IMPORTANT')
+  changed('color: red !important', 'color: red')
+  // declared twice: the last wins, but an important one over a later plain one
+  same('color: #000; color: #fff', 'color: #fff')
+  same('color: #fff; color: #fff', 'color: #fff')
+  same('color: #fff !important; color: #000', 'color: #fff !important')
+  // rgb(), rgba() and hex, in one form; an opaque alpha is none
+  same('color: rgb(255, 255, 255)', 'color: #FFF')
+  same('color: rgba(255 255 255 / 1)', 'color: #ffffffff')
+  same('color: rgba(0,0,0,.5)', 'color: #00000080')
+  same('color: rgb(100%, 0%, 0%)', 'color: #f00')
+  changed('color: rgba(0,0,0,.5)', 'color: rgba(0,0,0,0.4)')
+  // calc() and other brackets: their spaces collapsed
+  same('width: calc( 100% - 8px )', 'width: calc(100%  -  8px)')
+  same('transform: translate(1px,2px)', 'transform: translate( 1px , 2px )')
+  changed('width: calc(100% - 8px)', 'width: calc(100% - 9px)')
+  // a shorthand against its longhands is compared as written, never expanded
+  changed('margin: 0 4px', 'margin-top: 0; margin-right: 4px; margin-bottom: 0; margin-left: 4px')
+})
+
+test('the outline keeps what quotes and url() hold as written: their spaces are the value’s', () => {
+  const styled = (style) => board(list(`  <div style='${style}'>Apples</div>`, row('Bread')))
+  const outlined = (a, b) => reel.cvOutline(styled(a), styled(b)).outlined
+  assert.deepEqual(outlined('font-family: "Open   Sans", serif', 'font-family: "Open Sans", serif'), ['0.0'])
+  assert.deepEqual(outlined('font-family: "Open Sans" ,  serif', 'font-family:"Open Sans",serif'), [])
+  assert.deepEqual(outlined('background: url(a  b.png)', 'background: url(a b.png)'), ['0.0'])
+  assert.deepEqual(outlined('background: url(a.png)  no-repeat', 'background: url(a.png) no-repeat'), [])
+  // a ; inside quotes is the value's own
+  assert.deepEqual(outlined('content: "a; b"; color: #fff', 'color: #FFF; content: "a; b"'), [])
+})
+
 /** A tag a leftover's name carries for a start no process had. */
 const NO_START = '00000000'
 
 test('a leftover named after a live pid that started at another time (the pid reused) is a stopped run’s; one whose start cannot be read is left alone', () => {
-  const own = reel.cvStartOf(process.pid)
+  const own = reel.processStartOf(process.pid)
   assert.match(own, /^[0-9a-f]{8}$/)
   assert.notEqual(own, NO_START)
-  assert.equal(reel.cvStartOf(deadPid()), null)
+  assert.equal(reel.processStartOf(deadPid()), null)
   // a pid that runs, but the leftover's start is another's: the run that left it stopped
   const design = temp('design')
   leftover(design, `.changes.old-${process.pid}-${NO_START}-1765447200000`, 'a stopped run’s old canvas')
@@ -387,28 +423,120 @@ const writerFor = (ms) =>
     spawnSync(process.execPath, ['-e', `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${ms})'], { detached: true, stdio: 'ignore' }); c.unref(); process.stdout.write(String(c.pid))`], { encoding: 'utf8' }).stdout,
   )
 
-test('two writers never swap at once: a live writer’s lock is waited for, then refused; one that ends is waited out; a stopped one’s, or a reused pid’s, is broken', () => {
+/** The lock of the folder `changes` in `design`, as a run holds it: a folder, its owner `text` inside. */
+const holdLock = (design, text) => {
+  const lock = path.join(design, '.changes.lock')
+  mkdirSync(lock, { recursive: true })
+  writeFileSync(path.join(lock, 'owner'), `${text}\n`)
+  return lock
+}
+/** What a writer refused says: who holds the lock, and how to remove it safely. */
+const refused = (dir, lock, pid) =>
+  `another video out is writing the changes canvas ${dir} (pid ${pid}): run facts out again once it is done. Its lock is ${lock}: if pid ${pid} is not that run (ps -p ${pid} says what it is), remove that folder, then try again`
+
+test('two writers never swap at once: a live writer’s lock is waited for, then refused, naming the lock; one that ends is waited out; a stopped one’s, or a reused pid’s, is broken', () => {
   const design = temp('design')
   const dir = path.join(design, 'changes')
-  const lock = path.join(design, '.changes.lock')
   const files = (text) => new Map([['canvas.json', Buffer.from(text)]])
   // a live writer holds it: refused once the wait is over, nothing written, its lock kept
-  writeFileSync(lock, `${process.pid} ${reel.cvStartOf(process.pid)}\n`)
-  assert.throws(() => reel.cvWriteFolder(dir, files('refused'), { wait: 0 }), { message: `another video out is writing the changes canvas ${dir} (pid ${process.pid}): run facts out again once it is done` })
+  const lock = holdLock(design, `${process.pid} ${reel.processStartOf(process.pid)} a1`)
+  assert.throws(() => reel.cvWriteFolder(dir, files('refused'), { wait: 0 }), { message: refused(dir, lock, process.pid) })
   assert.deepEqual(readdirSync(design), ['.changes.lock'])
+  // a lock with no start (one `ps` could not read) is a live run's while its pid runs: the message says how to remove it
+  rmSync(lock, { recursive: true })
+  holdLock(design, `${process.pid} - a2`)
+  assert.throws(() => reel.cvWriteFolder(dir, files('refused'), { wait: 0 }), { message: refused(dir, lock, process.pid) })
+  rmSync(lock, { recursive: true })
   // a writer that ends while this one waits: its lock is taken then
   const writer = writerFor(400)
-  writeFileSync(lock, `${writer} ${reel.cvStartOf(writer)}\n`)
+  holdLock(design, `${writer} ${reel.processStartOf(writer)} a3`)
   reel.cvWriteFolder(dir, files('after the wait'), { wait: 20000 })
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'after the wait')
   assert.deepEqual(readdirSync(design), ['changes'])
   // a stopped writer's lock, and a live pid that is another process than the lock's: broken
-  for (const holder of [`${deadPid()} ${NO_START}`, `${process.pid} ${NO_START}`]) {
-    writeFileSync(lock, `${holder}\n`)
+  for (const holder of [`${deadPid()} ${NO_START} a4`, `${process.pid} ${NO_START} a5`]) {
+    holdLock(design, holder)
     reel.cvWriteFolder(dir, files(holder), { wait: 0 })
     assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), holder)
     assert.deepEqual(readdirSync(design), ['changes'])
   }
+})
+
+test('three contenders for a stopped run’s lock: whoever breaks it, one holds it, and a live holder’s lock is never moved', () => {
+  const lockOptions = { busy: 'another writer has it', again: 'wait for it' }
+  const ownerOf = (lock) => readFileSync(path.join(lock, 'owner'), 'utf8')
+  // B sees the lock stale; before B breaks it, C breaks it and takes it: B reads it again, finds C's, and is refused
+  {
+    const design = temp('design')
+    const target = path.join(design, 'changes')
+    const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
+    let releaseC = null
+    const once = (run) => () => {
+      const go = run
+      run = () => {}
+      go()
+    }
+    assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0, hooks: { staleSeen: once(() => (releaseC = reel.takeFolderLock(target, { ...lockOptions, wait: 0 }))) } }), /^Error: another writer has it \(pid \d+\): wait for it\. Its lock is /)
+    assert.notEqual(releaseC, null)
+    const cOwns = ownerOf(lock)
+    assert.match(cOwns, new RegExp(`^${process.pid} `))
+    assert.doesNotMatch(cOwns, /stopped/)
+    assert.deepEqual(readdirSync(design), ['.changes.lock'])
+    releaseC()
+    assert.deepEqual(readdirSync(design), [])
+  }
+  // B holds the break lock and is about to break; C sees the stale lock too, and finds the break lock held: C is refused, B breaks it and takes it
+  {
+    const design = temp('design')
+    const target = path.join(design, 'changes')
+    const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
+    let cSaid = null
+    const releaseB = reel.takeFolderLock(target, {
+      ...lockOptions,
+      wait: 0,
+      hooks: {
+        beforeBreak: () => {
+          try {
+            reel.takeFolderLock(target, { ...lockOptions, wait: 0 })
+          } catch (error) {
+            cSaid = error.message
+          }
+        },
+      },
+    })
+    assert.match(cSaid, /^another writer has it \(pid \d+\): wait for it\./)
+    assert.match(ownerOf(lock), new RegExp(`^${process.pid} `))
+    assert.deepEqual(readdirSync(design), ['.changes.lock'])
+    releaseB()
+    assert.deepEqual(readdirSync(design), [])
+  }
+})
+
+test("a process's start on Linux is /proc/<pid>/stat's field 22, counted after the command's last bracket", () => {
+  const rest = (start) => `S 1 4242 4242 0 -1 4194560 300 0 0 0 12 3 0 0 20 0 1 0 ${start} 10485760 900 18446744073709551615`
+  assert.equal(reel.procStatStart(`4242 (node) ${rest(987654)}`), '987654')
+  // a command holding spaces and brackets
+  assert.equal(reel.procStatStart(`4242 (my (odd) name ) ${rest(123)}`), '123')
+  assert.equal(reel.procStatStart(`4242 (a) b) c) ${rest(55)}`), '55')
+  assert.equal(reel.procStatStart('4242 (cut short) S 1'), null)
+  assert.equal(reel.procStatStart('no brackets'), null)
+})
+
+test('what stopped runs left of a lock goes on the next recovery: the lock, its break lock, the folders made aside; a live run’s are kept', () => {
+  const design = temp('design')
+  const dir = path.join(design, 'changes')
+  const dead = deadPid()
+  const own = reel.processStartOf(process.pid)
+  holdLock(design, `${dead} ${NO_START} stopped`)
+  const breaker = path.join(design, '.changes.lock.break')
+  mkdirSync(breaker)
+  writeFileSync(path.join(breaker, 'owner'), `${dead} ${NO_START} broke\n`)
+  for (const name of [`.changes.lock.broken-${dead}`, `.changes.lock.tmp-${dead}-${NO_START}-0a0b`, `.changes.lock.gone-${dead}-0c0d`, `.changes.lock.break-gone-${dead}-0e0f`]) mkdirSync(path.join(design, name))
+  writeFileSync(path.join(design, `.changes.lock.broken-${dead}-${NO_START}-1a1b`), '')
+  const live = `.changes.lock.tmp-${process.pid}-${own}-2a2b`
+  mkdirSync(path.join(design, live))
+  reel.cvRecover(dir)
+  assert.deepEqual(readdirSync(design), [live])
 })
 
 test("main's canvas is read from git with its folder taken literally: a name that reads as pathspec magic; never from outside the hub", () => {
