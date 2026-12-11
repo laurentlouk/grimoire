@@ -2,7 +2,7 @@
 
 ## 0.123.1 — A web page's fonts drawn at their weights, and smoothed as the page smooths them
 
-The model pass drew odyyy.com's first pages and components, and each one had to work around the system's fonts. Every frame passed in the end, but only with an inline `font-variation-settings` on each medium text and an `-webkit-font-smoothing` the brief never named.
+The model pass drew a Next site's first pages and components, and each one had to work around the system's fonts. Every frame passed in the end, but only with an inline `font-variation-settings` on each medium text and an `-webkit-font-smoothing` the brief never named.
 
 - **Each weight a page loads is its own face, a variable font's too.** Next's `next/font` serves Montserrat as one variable file with an `@font-face` per weight. Sigma kept one face per file, the first weight it met, so `tokens.css` declared the file at weight 400 alone and Chromium drew 500 and 600 at 400: a 2.3% share and every medium text in magenta (`webFontsOf`, `src/sigma/canvas/hash.ts`). Now each face the page loaded is a token, and the system declares an `@font-face` per weight, each naming the one file it copies once (`src/sigma/canvas/writer.ts`, `src/sigma/canvas/system.ts`).
 - **A text keeps the page's font smoothing.** The collector reads `-webkit-font-smoothing`, and a text whose page sets it carries `fontSmoothing` (`antialiased`) in its style; the browser's default `auto` is left out (`src/sigma/drivers/web/collector.ts`, `tree.ts`). Without it Chromium on a Mac draws every stroke heavier: a heading drawn right otherwise was 4.4% off. `skills/sigma/draw.md` tells the model to set it.
