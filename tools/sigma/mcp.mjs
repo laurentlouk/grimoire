@@ -823,7 +823,7 @@ function discoveredTokensOf(root, files, deps, components, routes) {
     .filter((file) => components !== null && file.startsWith(`${components.dir}/`) && /(^|\/)(text|typography)\.[jt]sx?$/i.test(file))
     .flatMap((file) => [...(readText(path.join(root, file)) ?? '').matchAll(/^export const (\w*(?:Typography|TextStyles?|TextVariants?))\b/gm)].map((match) => ({ file, export: match[1] ?? '' })))
   const layoutPattern = routes?.router === 'expo-router' ? /\/_layout\.[jt]sx?$/ : /\/layout\.[jt]sx?$/
-  const layouts = routes === null ? [] : files.filter((file) => file.startsWith(`${routes.dir}/`) && layoutPattern.test(file)).sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
+  const layouts = routes === null ? [] : files.filter((file) => file.startsWith(`${routes.dir}/`) && layoutPattern.test(file)).sort((a, b) => a.split('/').length - b.split('/').length || byCodePoint(a, b))
   const nativewind = deps.has('nativewind')
   return {
     tailwindConfig: atRoot(/^tailwind\.config\.[cm]?[jt]s$/),
@@ -2538,4 +2538,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 29ecd16a6a4bf947538dfdb916b8cf098151b15e810357570c852f7366acaeac · body 5e6d0c2212a49334fbc63f8493285a13c85c6d42b1a0892e88250ab7bd5fa0b4 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 948a9e775fc03119b602c165ad01a023e01e7b6479f9bdee61f5aa9917634cf2 · body 387f4c6c7f27dafb4c2fefb00ab25bbcc990cb6b6ec542d1b9a0069de8e67ebd · from src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

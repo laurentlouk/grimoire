@@ -341,7 +341,7 @@ function discoveredTokensOf(root: string, files: readonly string[], deps: Readon
     .filter((file) => components !== null && file.startsWith(`${components.dir}/`) && /(^|\/)(text|typography)\.[jt]sx?$/i.test(file))
     .flatMap((file) => [...(readText(path.join(root, file)) ?? '').matchAll(/^export const (\w*(?:Typography|TextStyles?|TextVariants?))\b/gm)].map((match) => ({ file, export: match[1] ?? '' })))
   const layoutPattern = routes?.router === 'expo-router' ? /\/_layout\.[jt]sx?$/ : /\/layout\.[jt]sx?$/
-  const layouts = routes === null ? [] : files.filter((file) => file.startsWith(`${routes.dir}/`) && layoutPattern.test(file)).sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
+  const layouts = routes === null ? [] : files.filter((file) => file.startsWith(`${routes.dir}/`) && layoutPattern.test(file)).sort((a, b) => a.split('/').length - b.split('/').length || byCodePoint(a, b))
   const nativewind = deps.has('nativewind')
   return {
     tailwindConfig: atRoot(/^tailwind\.config\.[cm]?[jt]s$/),
