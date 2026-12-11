@@ -17382,20 +17382,22 @@ function nodesOfLines(lines) {
 
 /**
  * The texts of a tree a drawing must hold, in document order: each outermost text element with
- * words and a measured box whose centre is in the frame, its box moved into the frame's points.
+ * words and a measured box whose centre is in the frame, its box moved into the frame's points. On
+ * the web (`web`) an element's text is its own text nodes only, so every element with text is one,
+ * and the elements inside it hold their own (spec W9): a paragraph and the link in it are two.
  */
-function expectedTextsOf(root, frame) {
+function expectedTextsOf(root, frame, web = false) {
   const found = []
   const visit = (node) => {
-    if (node.text !== null && (/Text$/.test(node.type) || node.children.length === 0)) {
+    if (node.text !== null && (web || /Text$/.test(node.type) || node.children.length === 0)) {
       const { box } = node
       if (box !== null && box.width > 0 && box.height > 0 && acWords(node.text) !== '') {
         const cx = box.x + box.width / 2
         const cy = box.y + box.height / 2
         if (cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height) found.push({ ref: node.ref, text: node.text, box: { x: acRound(box.x - frame.x), y: acRound(box.y - frame.y), width: box.width, height: box.height }, ...(node.color === null ? {} : { color: node.color }) })
       }
-      // A nested text is part of its paragraph.
-      return
+      // A nested text is part of its paragraph, but on the web.
+      if (!web) return
     }
     node.children.forEach(visit)
   }
@@ -17502,7 +17504,7 @@ const ARTBOARD_SCRIPT = (state) => `(async () => {
       spaced = true
       continue
     }
-    const glued = last !== null && !spaced && !/^\s/.test(node.nodeValue) && !/\s$/.test(last.nodeValue) && blockOf(node.parentElement) === blockOf(last.parentElement)
+    const glued = last !== null && !spaced && !/^\\s/.test(node.nodeValue) && !/\\s$/.test(last.nodeValue) && blockOf(node.parentElement) === blockOf(last.parentElement)
     texts.push({ text: node.nodeValue, x: at.x - box.x, y: at.y - box.y, width: at.width, height: at.height, color: getComputedStyle(node.parentElement).color, ...(glued ? { glued: true } : {}) })
     last = node
     spaced = false
@@ -17636,7 +17638,8 @@ async function compareArtboard(options) {
   const frame = entry.kind === 'component' && brief !== null ? { x: brief.frame.x, y: brief.frame.y, width: brief.frame.width, height: brief.frame.height } : { x: 0, y: 0, width: window.width, height: window.height }
   const screenshot = (story === undefined ? undefined : screenshotsOf(app.captureDir, [story]).get(options.state)) ?? (brief?.screenshot !== null && brief?.screenshot !== undefined && existsSync(brief.screenshot) ? brief.screenshot : null)
   if (screenshot === null) throw new Error(`no screenshot of ${options.state} in the capture folder: sigma init --cleanup deleted it, a capture on another branch did, or it was never captured. Capture the state again to compare it`)
-  const leftOut = entry.kind === 'component' ? null : (options.insets ?? (tree === null ? (brief?.leftOut ?? null) : safeAreaInsetsOf(tree)))
+  // A web page has no status bar or home indicator: nothing is left out unless --insets says so (spec W6).
+  const leftOut = entry.kind === 'component' ? null : (options.insets ?? (record.platform === 'web' ? null : tree === null ? (brief?.leftOut ?? null) : safeAreaInsetsOf(tree)))
   const overlay = overlayFileOf(app.captureDir, options.state)
   // The last run's overlay goes first: what is left is this run's, or nothing.
   rmSync(overlay, { force: true })
@@ -17648,7 +17651,7 @@ async function compareArtboard(options) {
   const briefLines = brief === null ? null : readBriefTree(brief)
   const slotRefs = new Set((briefLines ?? []).filter((line) => (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null).map((line) => line.ref))
   const textRoot = tree !== null ? acTextTree(tree.root, elementRefs(app.name, record.platform, options.state, tree), slotRefs) : briefLines === null ? null : nodesOfLines(briefLines)
-  const expected = textRoot === null ? [] : expectedTextsOf(textRoot, frame)
+  const expected = textRoot === null ? [] : expectedTextsOf(textRoot, frame, record.platform === 'web')
   const texts = checkTexts(expected, drawing.texts)
   const painted = textRoot === null ? { elements: [], slots: [] } : paintedOf(textRoot, frame)
   // A text in place is glyph edges, a picture slot a labelled box: neither grows a region nor counts against an element.
@@ -17668,6 +17671,7 @@ async function compareArtboard(options) {
     app: app.name,
     state: options.state,
     kind: entry.kind,
+    platform: record.platform,
     artboard,
     screenshot,
     overlay,
@@ -17719,7 +17723,9 @@ function formatArtboardCompare(result) {
       result.kind === 'component'
         ? `the screenshot cut to the story's box, ${acBox(result.frame)}`
         : leftOut === null
-          ? 'nothing left out: no safe area view says where the status bar and the home indicator are (give --insets)'
+          ? result.platform === 'web'
+            ? 'nothing left out: a web page has no status bar or home indicator'
+            : 'nothing left out: no safe area view says where the status bar and the home indicator are (give --insets)'
           : `left out: ${leftOut.top} pt at the top, ${leftOut.bottom} pt at the bottom${leftOut.left + leftOut.right > 0 ? `, ${leftOut.left} pt left, ${leftOut.right} pt right` : ''} (${leftOut.from === 'given' ? 'given' : "a safe area view's insets"})`
     }`,
   )
@@ -19948,4 +19954,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 c32e592bbf5f166beb027ebef4230f7a8839283689e88f7991cbb6945d9b1c5e · body fc06292ae646c16200e293d0e5455508a1af35ee9ee49f0f303d9121859c25c6 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 f961058423741a05596333ee665ee6cc7bfa4a4af40fe279a8256270fc23d988 · body 7473c3b8e1d8b84d4353b435a2d024fb6cdd489eb90ca5d4e68be94e9e67dcc5 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

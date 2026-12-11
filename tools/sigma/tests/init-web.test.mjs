@@ -5,11 +5,12 @@
 // The capture is faked (no browser): it writes the trees, fonts and images a web capture writes.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { NEEDS_DEPS, sigma, testPng } from './support.mjs'
+import { NEEDS_DEPS, SIGMA, needsChromium, sigma, testPng } from './support.mjs'
 import { git, webHubOver } from './gate-support.mjs'
-import { AT, briefIn, filesUnder, json, sha256, sortedJson } from './canvas-support.mjs'
+import { AT, briefIn, drawFrameIn, filesUnder, json, sha256, sortedJson } from './canvas-support.mjs'
 
 const LOGO = testPng(3, 2, () => [17, 24, 39, 255])
 const MONTSERRAT = Buffer.from('wOF2 montserrat 400')
@@ -144,4 +145,28 @@ test('a web app with no Chromium is refused before its capture, naming sigma ins
   assert.equal(report.status, 'done')
   assert.equal(text, 'site: skipped: Chromium is not installed, and a web app is captured in it: run sigma install-browser, then sigma init\n')
   assert.equal(existsSync(path.join(hub, 'sigma', 'design')), false)
+})
+
+test('a web page is compared whole, with nothing left out and no --insets hint; a paragraph and the link inside it are two texts, each looked for', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const { app, hub, dir } = webInitHub()
+  await initWeb(hub, webInitCapture(dir, app, []))
+  const design = path.join(hub, 'sigma', 'design', 'site')
+  const artboard = path.join(design, 'screens', 'project', 'en-about--40x30.dc.html')
+  const ref = (pathOf) => `sigma://site/web/en-about--40x30#${pathOf}`
+  drawFrameIn(
+    artboard,
+    'en-about--40x30',
+    [
+      `<div data-sigma-state="en-about--40x30" data-sigma-ref="${ref('html')}" style="width: 40px; height: 60px; position: relative; background-color: #fafafa; color: rgb(17, 24, 39)">`,
+      `  <p data-sigma-ref="${ref('html/body/main/p')}" style="position: absolute; left: 2px; top: 8px; margin: 0; font: 6px/10px sans-serif; letter-spacing: -0.5px; white-space: nowrap">Read the <a data-sigma-ref="${ref('html/body/main/p/a')}" style="color: inherit">terms</a></p>`,
+      '</div>',
+    ].join('\n'),
+  )
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+  const shot = path.join(dir, 'images', `${manifest.stories.find((story) => story.id === 'en-about--40x30').image.hash}.png`)
+  writeFileSync(shot, (await sigma.playwrightRender(() => {})(artboard, 'en-about--40x30', { width: 40, height: 60, scale: 2, fontScale: 1 }, design)).png)
+  const result = spawnSync(process.execPath, [SIGMA, 'compare-artboard', '--hub', hub, '--app', 'site', '--state', 'en-about--40x30'], { encoding: 'utf8' })
+  const lines = result.stdout.split('\n')
+  assert.equal(lines.find((line) => line.startsWith('  texts:')), '  texts: 2 of 2 in place', result.stdout)
+  assert.equal(lines.find((line) => line.startsWith('  compared at')), '  compared at 2 px per point, a channel apart by more than 16 of 255; nothing left out: a web page has no status bar or home indicator')
 })
