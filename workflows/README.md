@@ -2648,3 +2648,11 @@ mix it reports leans balanced.
   - Landed tasks are absorbed once verified on the run branch, and the budgets carry over.
     Nothing landed is built again.
   - `resumeFromRunId` replays cached results only for a byte-identical relaunch.
+
+## sigma-draw — every frame of a Sigma canvas drawn
+
+`workflows/sigma-draw.js` is the draw step of `sigma init`'s chain (the sigma skill, "The draw
+workflow"). It takes the frames `sigma to-draw --json` lists and draws them, one agent per file,
+its frames in turn, `concurrency` files at once (4 by default, at most 8). Each agent reads
+`skills/sigma/draw.md`. It is small enough to run as it is: the skill copies it into the hub's
+`.grimoire/`, as the Workflow tool runs only a script inside the project.

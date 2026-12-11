@@ -1,0 +1,129 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · canvas · where each app stands in `sigma init`'s chain (`sigma init --status`)
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  `sigma init` runs to the end (spec 2026-12-11 D1): capture and write, draw, twins, publish,
+//  clean. Each step reads what is on disk, so a stopped run resumes at its next step, and nothing
+//  captured is captured again (D6). This file reads that state and names the next step:
+//
+//  1. init       no canvas yet, or a frame left to draw has no brief and nothing else is left
+//                to draw (`--only` those states captures them alone);
+//  2. recapture  the app's HEAD is not the commit `sigma.json` was written from: only what the
+//                code changed since is captured again (`sigma recapture --since <captured>`);
+//  3. draw       a frame a model can draw (a brief, not a copy);
+//  4. twins      a screen story whose component is drawn and its screen not yet;
+//  5. publish    a document to create, or changed since its publish;
+//  6. cleanup    a screenshot or a brief still kept;
+//  7. done.
+//
+//  It writes nothing: the screens' index is not staged (publish.ts).
+
+import { existsSync, readFileSync } from 'node:fs'
+import { repoState } from '../gate/repo.ts'
+import { hubApp, readHub } from '../hub.ts'
+import { drawDirOf, keptPicturesFileOf } from './brief.ts'
+import { planPublish, type PublishDoc } from './publish.ts'
+import { readCanvasRecord } from './rewrite.ts'
+import { toDrawOf } from './to-draw.ts'
+
+/** A document's publish state: to create, changed since its publish, current, or refused as it is. */
+export type PublishState = 'create' | 'changed' | 'current' | 'refused'
+
+/** The frames one agent of the draw workflow takes (`workflows/sigma-draw.js`'s `statesPerAgent`). */
+export const DRAW_STATES_PER_AGENT = 6
+
+/**
+ * An agent's tokens, for the estimate the owner reads before the draw: the mean of the first five
+ * drawings, 150 k to 310 k each, a screen or a component's few stories an agent.
+ */
+export const DRAW_TOKENS_PER_AGENT = 210_000
+
+/** The next step of the chain. */
+export type InitStep = 'init' | 'recapture' | 'draw' | 'twins' | 'publish' | 'cleanup' | 'done'
+
+/** Where one app stands. `captured`: the commit `sigma.json` was written from; `head`: the app's. */
+export type InitStatus = {
+  name: string
+  captured: string | null
+  head: string | null
+  toDraw: number
+  /** The agents the draw workflow would run, and their estimated tokens. */
+  agents: number
+  tokens: number
+  copies: number
+  noBrief: string[]
+  publish: Record<PublishDoc, PublishState> | null
+  kept: number
+  next: InitStep
+}
+
+/** The screenshots `draw/pictures.json` lists that are still on disk. */
+function keptPictures(captureDir: string): number {
+  try {
+    const listed = (JSON.parse(readFileSync(keptPicturesFileOf(captureDir), 'utf8')) as { pictures?: unknown }).pictures
+    return Array.isArray(listed) ? listed.filter((file) => typeof file === 'string' && existsSync(file)).length : 0
+  } catch {
+    return 0
+  }
+}
+
+/** `sigma init --status`: each app's place in the chain, and its next step. */
+export function initStatusOf(options: { hub: string; app: string | null }): InitStatus[] {
+  const hub = readHub(options.hub)
+  const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
+  return apps.map((app): InitStatus => {
+    let head: string | null = null
+    try {
+      head = repoState(app.root).commit
+    } catch {
+      head = null
+    }
+    const kept = keptPictures(app.captureDir)
+    const record = readCanvasRecord(hub.design, app.name)
+    if (record === null) return { name: app.name, captured: null, head, toDraw: 0, agents: 0, tokens: 0, copies: 0, noBrief: [], publish: null, kept, next: 'init' }
+    const frames = toDrawOf(hub.hub, app.name)
+    const drawable = frames.filter((frame) => frame.copyOf === undefined && frame.brief !== null)
+    const toDraw = drawable.length
+    const perFile = new Map<string, number>()
+    for (const frame of drawable) perFile.set(frame.artboard, (perFile.get(frame.artboard) ?? 0) + 1)
+    const agents = [...perFile.values()].reduce((sum, n) => sum + Math.ceil(n / DRAW_STATES_PER_AGENT), 0)
+    const copies = frames.filter((frame) => frame.copyOf !== undefined).length
+    const noBrief = frames.filter((frame) => frame.copyOf === undefined && frame.brief === null).map((frame) => frame.state)
+    const planned = planPublish({ hub: hub.hub, app: app.name, stage: false })[0]
+    const docs = planned === undefined || 'skipped' in planned ? [] : planned.docs
+    const publish = Object.fromEntries(
+      docs.map((doc): [PublishDoc, PublishState] => [doc.doc, doc.refused !== undefined ? 'refused' : doc.slug === null ? 'create' : doc.batches.length > 0 || doc.remove.length > 0 ? 'changed' : 'current']),
+    ) as Record<PublishDoc, PublishState>
+    const next: InitStep =
+      head !== record.commit
+        ? 'recapture'
+        : toDraw > 0
+          ? 'draw'
+          : copies > 0
+            ? 'twins'
+            : noBrief.length > 0
+              ? 'init'
+              : Object.values(publish).some((state) => state !== 'current')
+                ? 'publish'
+                : kept > 0 || existsSync(drawDirOf(app.captureDir))
+                  ? 'cleanup'
+                  : 'done'
+    return { name: app.name, captured: record.commit, head, toDraw, agents, tokens: agents * DRAW_TOKENS_PER_AGENT, copies, noBrief, publish, kept, next }
+  })
+}
+
+const statusCount = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
+
+/** What `sigma init --status` prints: a line per app. */
+export function formatInitStatus(apps: readonly InitStatus[]): string {
+  return apps
+    .map((app) => {
+      if (app.captured === null) return `${app.name}: no canvas yet: next: ${app.next}\n`
+      const where = app.head === app.captured ? `captured at ${app.captured.slice(0, 7)}, the app's HEAD` : `captured at ${app.captured.slice(0, 7)}, the app is at ${app.head === null ? 'no commit' : app.head.slice(0, 7)}`
+      const cost = app.agents === 0 ? '' : ` (${statusCount(app.agents, 'agent', 'agents')}, about ${(app.tokens / 1_000_000).toFixed(1)} M tokens)`
+      const frames = `${statusCount(app.toDraw, 'frame', 'frames')} to draw${cost}, ${statusCount(app.copies, 'copy', 'copies')}${app.noBrief.length === 0 ? '' : `, ${app.noBrief.length} with no brief: ${app.noBrief.join(', ')}`}`
+      const publish = app.publish === null ? 'not published' : Object.entries(app.publish).map(([doc, state]) => `${doc}: ${state}`).join(', ')
+      return `${app.name}: ${where}: ${frames}; ${publish}; ${statusCount(app.kept, 'picture', 'pictures')} kept: next: ${app.next}\n`
+    })
+    .join('')
+}

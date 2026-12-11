@@ -87,7 +87,7 @@ test('sigma init --cleanup deletes nothing while a frame is still to draw, unles
   // A picture of another feature's folder is not the model pass's: never named, never deleted.
   mkdirSync(path.join(dir, 'features', 'other', 'images'), { recursive: true })
   writeFileSync(path.join(dir, 'features', 'other', 'images', 'kept.png'), 'theirs')
-  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
   assert.deepEqual(cli('init', '--hub', hub, '--force'), [2, '', usage])
   assert.deepEqual(cli('init', '--hub', hub, '--cleanup', '--resume'), [2, '', usage])
 

@@ -17,5 +17,5 @@ Spec: `docs/specs/2026-12-11-sigma-init-to-the-end-design.md`. One PR, one relea
 
 6. **`sigma init --status --json`.** Per app: the capture's commit and the app's, the frames to draw (with and without a brief), the twins to fill, each document's publish state (none, current, behind), the pictures kept. The skill reads it to pick the next step. Tests on a fixture hub.
 7. **`workflows/sigma-draw.js`.** Groups the frames by file, runs `concurrency` agents at a time, each told the header and to read `skills/sigma/draw.md`, and returns each file's status. Tests for the grouping and the batches. (`workflows/tests/`)
-8. **The skill's init runs the chain:** status, init (skipped when captured at this commit), the draw workflow, `twins`, publish (create or send, then record, index last), cleanup. `--dry-run` states frames, agents and tokens. (`skills/sigma/SKILL.md`, `src/sigma/canvas/init.ts` dry run)
+8. **The skill's init runs the chain:** status, init (skipped when captured at this commit), the draw workflow, `twins`, publish (create or send, then record, index last), cleanup. `sigma init --status` states frames, agents and tokens before the draw. (`skills/sigma/SKILL.md`)
 9. **Docs and release:** the canvas spec's D5 note, `CHANGELOG.md` and `plugin.json` 0.124.0, the harness manifest, `npm run build`, `npm run check`.

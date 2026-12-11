@@ -79,6 +79,12 @@
 //        overlays deleted. While a frame is still to draw it deletes nothing and names the frames,
 //        exit 1, unless --force. Exit 0, 2 on a bad call.
 //
+//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] --status [--json]
+//      → where each app stands in init's chain (capture and write, draw, twins, publish, clean),
+//        from the files alone, and its next step: init, recapture, draw, twins, publish, cleanup
+//        or done.
+//        Writes nothing. Exit 0, 2 on a bad call.
+//
 //  node tools/sigma/sigma.mjs to-draw --hub <dir> [--app <name>] [--json]
 //      → each state whose frame is still to draw, screens and components, with its artboard and
 //        its brief. A screen story that is also a component's story is listed once, in the
@@ -182,14 +188,15 @@ import { PLATFORMS, type Platform, type RunTiming } from './types.ts'
 import { hubApp, readHub } from './hub.ts'
 import { formatInitCleanup, formatInitReport, framesToDraw, runInit, runInitCleanup } from './canvas/init.ts'
 import { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, checkTexts, compareArtboard, diffArtboard, formatArtboardCompare, parseInsets, playwrightRender, type ArtboardRender } from './canvas/artboard-compare.ts'
-import { EXCERPT_LINES, REDACTED_LINE, briefFileOf, excerptOf, readBrief, safeAreaInsetsOf } from './canvas/brief.ts'
-import { TO_DRAW_MARK, artboardOfState, frameOf, frameToDraw, toDrawFrame } from './canvas/frames.ts'
-import { readCanvasRecord } from './canvas/rewrite.ts'
+import { EXCERPT_LINES, REDACTED_LINE, excerptOf, readBrief, safeAreaInsetsOf } from './canvas/brief.ts'
+import { TO_DRAW_MARK, frameOf, frameToDraw, toDrawFrame } from './canvas/frames.ts'
 import { formatTwins, runTwins, twinsOf } from './canvas/twins.ts'
+import { toDrawOf } from './canvas/to-draw.ts'
+import { formatInitStatus, initStatusOf } from './canvas/status.ts'
 import { PUBLISH_DOCS, formatPublishPlan, planPublish, publishBatches, readPublished, recordPublish, withPublished, type PublishDoc, type PublishPlanApp } from './canvas/publish.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
 import { codeImprovements, renderedLookOf, styledBoxOf } from './canvas/improve.ts'
-import { CANVAS_LIMITS, type CanvasState } from './canvas/types.ts'
+import { CANVAS_LIMITS } from './canvas/types.ts'
 import { capturesWeb, changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
@@ -432,6 +439,7 @@ export { codeImprovements, renderedLookOf, styledBoxOf }
 // A model draws every frame (issue #283): its brief, the frames still to draw, the compare.
 export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
 export { formatTwins, runTwins, twinsOf }
+export { formatInitStatus, initStatusOf }
 export { formatPublishPlan, planPublish, publishBatches, readPublished, recordPublish, withPublished }
 export { clearOtherPictures, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
@@ -1053,7 +1061,7 @@ async function canvasMain(args: string[]): Promise<number> {
   }
 }
 
-const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
 
 /** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
 async function initMain(args: string[]): Promise<number> {
@@ -1063,7 +1071,7 @@ async function initMain(args: string[]): Promise<number> {
   const only: string[] = []
   for (let at = 0; at < args.length; at++) {
     const flag = args[at] ?? ''
-    if (flag === '--resume' || flag === '--dry-run' || flag === '--cleanup' || flag === '--force') {
+    if (flag === '--resume' || flag === '--dry-run' || flag === '--cleanup' || flag === '--force' || flag === '--status' || flag === '--json') {
       switches.add(flag)
       continue
     }
@@ -1088,9 +1096,23 @@ async function initMain(args: string[]): Promise<number> {
     process.stderr.write(INIT_USAGE)
     return 2
   }
-  if (switches.has('--force') && !switches.has('--cleanup')) {
+  if ((switches.has('--force') && !switches.has('--cleanup')) || (switches.has('--json') && !switches.has('--status'))) {
     process.stderr.write(INIT_USAGE)
     return 2
+  }
+  if (switches.has('--status')) {
+    if ([...switches].some((flag) => flag !== '--status' && flag !== '--json') || given.has('--lock-wait') || given.has('--platform') || only.length > 0) {
+      process.stderr.write(INIT_USAGE)
+      return 2
+    }
+    try {
+      const apps = initStatusOf({ hub, app: given.get('--app') ?? null })
+      process.stdout.write(switches.has('--json') ? `${JSON.stringify(apps, null, 2)}\n` : formatInitStatus(apps))
+      return 0
+    } catch (error) {
+      process.stderr.write(`sigma init: ${error instanceof Error ? error.message : String(error)}\n`)
+      return 1
+    }
   }
   if (switches.has('--cleanup')) {
     if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || given.has('--platform') || only.length > 0) {
@@ -1149,48 +1171,6 @@ function commandFlags(args: readonly string[], valued: readonly string[], bare: 
     at += 1
   }
   return { given, switches }
-}
-
-/**
- * A frame still to draw, with its artboard and its brief. `copyOf`: a screen story whose component's
- * preview holds its drawing, for `sigma twins` to copy, no model's to draw.
- */
-export type ToDraw = { app: string; state: string; kind: 'screen' | 'component'; artboard: string; brief: string | null; copyOf?: string }
-
-/**
- * Each state of the hub's canvases (or one app's) whose frame is still to draw, screens first. A
- * twin (twins.ts) is listed once: its component while a model has to draw it, then its screen as a
- * copy of that drawing.
- */
-function toDrawOf(hubDir: string, only: string | null): ToDraw[] {
-  const hub = readHub(hubDir)
-  const apps = only === null ? hub.apps : [hubApp(hub, only)]
-  return apps.flatMap((app) => {
-    const states = readCanvasRecord(hub.design, app.name)?.states ?? []
-    const design = join(hub.design, app.name)
-    const toDraw = (state: CanvasState): boolean => {
-      try {
-        return frameToDraw(readFileSync(join(design, artboardOfState(state)), 'utf8'), state.id)
-      } catch {
-        return false
-      }
-    }
-    const twins = twinsOf(states)
-    const listed = states.flatMap((state): { state: CanvasState; copyOf?: string }[] => {
-      if (!toDraw(state)) return []
-      const twin = twins.get(state.id)
-      if (twin === undefined || state.kind === 'component') return [{ state }]
-      return toDraw(twin.component) ? [] : [{ state, copyOf: join(design, artboardOfState(twin.component)) }]
-    })
-    return [...listed.filter(({ state }) => state.kind === 'screen'), ...listed.filter(({ state }) => state.kind === 'component')].map(({ state, copyOf }) => ({
-      app: app.name,
-      state: state.id,
-      kind: state.kind,
-      artboard: join(design, artboardOfState(state)),
-      brief: readBrief(app.captureDir, state.id) === null ? null : briefFileOf(app.captureDir, state.id),
-      ...(copyOf === undefined ? {} : { copyOf }),
-    }))
-  })
 }
 
 const TO_DRAW_USAGE = 'usage: sigma to-draw --hub <dir> [--app <name>] [--json]\n'

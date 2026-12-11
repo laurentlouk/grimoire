@@ -70,7 +70,7 @@ export type PublishPlanDoc = {
 /** What to send of one app, or why it is skipped. */
 export type PublishPlanApp = { name: string; docs: PublishPlanDoc[] } | { name: string; skipped: string }
 
-const hashOfBytes = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
+const hashOfBytes = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 
 /** The app's `published.json`, an empty record when there is none or it does not read. */
 export function readPublished(design: string): Published {
@@ -127,7 +127,7 @@ export const publishStageOf = (captureDir: string): string => path.join(captureD
  * The screens canvas's index as it is sent: each `designSystems` record of the app's own system
  * naming its published address and version. Staged in the capture folder; its path.
  */
-function stagedCanvasIndex(design: string, captureDir: string, system: PublishedDoc | undefined): string {
+function stagedCanvasIndex(design: string, captureDir: string, system: PublishedDoc | undefined, stage: boolean): { file: string; bytes: Uint8Array } {
   const source = path.join(design, DOCS.screens.folder, DOCS.screens.index)
   const staged = path.join(publishStageOf(captureDir), 'screens', DOCS.screens.index)
   let text = readFileSync(source, 'utf8')
@@ -138,14 +138,14 @@ function stagedCanvasIndex(design: string, captureDir: string, system: Published
     index['designSystems'] = records.map((record, at) => (at === 0 ? { ...record, artifact: system.url, version: system.version } : record))
     text = `${JSON.stringify(index)}\n`
   }
-  writeRecordWhole(staged, text)
-  return staged
+  if (stage) writeRecordWhole(staged, text)
+  return { file: staged, bytes: Buffer.from(text) }
 }
 
 /** A document's title: its index's. */
-function docTitleOf(indexFile: string): string {
+function docTitleOf(index: Uint8Array): string {
   try {
-    const title = (JSON.parse(readFileSync(indexFile, 'utf8')) as { title?: unknown }).title
+    const title = (JSON.parse(Buffer.from(index).toString('utf8')) as { title?: unknown }).title
     return typeof title === 'string' ? title : ''
   } catch {
     return ''
@@ -153,22 +153,19 @@ function docTitleOf(indexFile: string): string {
 }
 
 /** What to send of one document of an app. */
-function planDoc(doc: PublishDoc, design: string, captureDir: string, published: Published): PublishPlanDoc {
+function planDoc(doc: PublishDoc, design: string, captureDir: string, published: Published, stage: boolean): PublishPlanDoc {
   const { folder, type, index, cap } = DOCS[doc]
   const dir = path.join(design, folder)
   const record = published[doc]
-  const indexFile = doc === 'screens' ? stagedCanvasIndex(design, captureDir, published.system) : path.join(dir, index)
-  const head = { doc, type, title: docTitleOf(indexFile), slug: record?.slug ?? null, url: record?.url ?? null, version: record?.version ?? null }
+  const indexed = doc === 'screens' ? stagedCanvasIndex(design, captureDir, published.system, stage) : { file: path.join(dir, index), bytes: readFileSync(path.join(dir, index)) }
+  const head = { doc, type, title: docTitleOf(indexed.bytes), slug: record?.slug ?? null, url: record?.url ?? null, version: record?.version ?? null }
   const all = docFilesUnder(dir)
   if (all.length > cap) return { ...head, batches: [], remove: [], unchanged: 0, refused: `its ${all.length} files are past the ${cap} a ${type === 'Design' ? 'Design canvas' : type} holds` }
   const known = record?.files ?? {}
-  const entryOf = (relative: string, file: string): PublishFile & { bytes: number } => {
-    const bytes = readFileSync(file)
-    return { as: `project/${relative}`, path: file, sha256: hashOfBytes(bytes), bytes: bytes.length }
-  }
+  const entryOf = (relative: string, file: string, bytes: Uint8Array = readFileSync(file)): PublishFile & { bytes: number } => ({ as: `project/${relative}`, path: file, sha256: hashOfBytes(bytes), bytes: bytes.length })
   const changed = (entry: PublishFile): boolean => record === undefined || known[entry.as] !== entry.sha256
   const files = all.filter((relative) => relative !== index).map((relative) => entryOf(relative, path.join(dir, relative)))
-  const indexEntry = entryOf(index, indexFile)
+  const indexEntry = entryOf(index, indexed.file, indexed.bytes)
   const tooBig = [...files, indexEntry].find((entry) => entry.bytes > PUBLISH_CALL_BYTES)
   if (tooBig !== undefined) return { ...head, batches: [], remove: [], unchanged: 0, refused: `${tooBig.as} is ${tooBig.bytes} bytes, past the ${PUBLISH_CALL_BYTES} a call takes` }
   const sending = files.filter(changed)
@@ -181,15 +178,18 @@ function planDoc(doc: PublishDoc, design: string, captureDir: string, published:
   }
 }
 
-/** `sigma publish`: what to send of each app's documents. The screens canvas's index is staged. */
-export function planPublish(options: { hub: string; app: string | null }): PublishPlanApp[] {
+/**
+ * `sigma publish`: what to send of each app's documents. The screens canvas's index is staged,
+ * unless `stage` is false (a status: only the counts are read).
+ */
+export function planPublish(options: { hub: string; app: string | null; stage?: boolean }): PublishPlanApp[] {
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   return apps.map((app): PublishPlanApp => {
     if (readCanvasRecord(hub.design, app.name) === null) return { name: app.name, skipped: 'no sigma.json: run sigma init first' }
     const design = designDirOf(hub.design, app.name)
     const published = readPublished(design)
-    return { name: app.name, docs: PUBLISH_DOCS.map((doc) => planDoc(doc, design, app.captureDir, published)) }
+    return { name: app.name, docs: PUBLISH_DOCS.map((doc) => planDoc(doc, design, app.captureDir, published, options.stage ?? true)) }
   })
 }
 

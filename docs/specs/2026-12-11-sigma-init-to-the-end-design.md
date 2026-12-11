@@ -25,10 +25,13 @@ The owner ran init on a real app and published the result. Of 82 screens, 81 wer
 **D1. `sigma init` is one chain: capture, write, draw, publish, clean.** *(owner)*
 - The skill runs the steps in that order and skips each one already done:
   1. **Capture and write**, skipped when the app's `sigma.json` names the app's checked-out commit and its briefs are on disk: the canvas is written from that capture already.
+     - When the app's HEAD moved on since, `sigma recapture --since <captured commit>` captures only what the code changed, never the whole app again.
   2. **Draw** what `sigma to-draw` lists (D2, D3).
   3. **Publish** what changed since the last publish (D4).
   4. **Clean** once nothing is left to draw and both documents are published at the folder's current bytes (D5).
-- `sigma init --dry-run` states the frames to draw, the agents, and the estimated tokens, before anything starts.
+- `sigma init --status` reads where each app stands, from the files alone, and names its next step: `init`, `recapture`, `draw`, `twins`, `publish`, `cleanup` or `done`. It writes nothing, so it is the chain's dry run: it states the frames to draw, the agents, and the estimated tokens, before anything starts.
+  - The estimate is 210 k tokens an agent: the mean of the first five drawings, 150 k to 310 k each.
+  - `sigma init --dry-run` keeps its meaning: the capture's plan. Before a capture, the frames are not known.
 - Rejected: **leave the steps to the session, as today.** The owner saw empty boxes and did not know a step was left.
 
 **D2. A workflow shipped with grimoire draws every frame.** *(owner: "everything", 2026-12-11)*
@@ -37,7 +40,7 @@ The owner ran init on a real app and published the result. Of 82 screens, 81 wer
   - a component's preview, with all its stories in turn. Two writers never share a file.
 - Each agent gets the same header as today (plugin root, hub, app, states, brief, round cap 4) and reads `skills/sigma/draw.md`. It returns `DONE`, `DONE_WITH_CONCERNS` (with the share) or `BLOCKED`, as today.
 - It runs `sigma.draw.concurrency` agents at once, 4 by default. Each one runs Chromium for its compare, and the hub's machine also runs captures.
-- Everything is drawn: every screen and every component story. On the app measured, that is 875 frames in about 230 files, about 100 M tokens.
+- Everything is drawn: every screen and every component story. On the app measured, that is 871 frames in 229 files: 269 agents of at most 6 frames, about 57 M tokens by the status's estimate.
 - A stopped workflow is resumed, or run again: `to-draw` lists only what is still to draw.
 - Rejected:
   - **The CLI calls `claude -p`.** The drawings are the session's subagents (the sigma skill's rule), and a process outside the session would bill outside it.
@@ -87,7 +90,7 @@ The owner ran init on a real app and published the result. Of 82 screens, 81 wer
 - **A stopped run.** Each step reads the state on disk: `sigma.json` and the briefs, the frames' marks, `published.json`'s hashes, `draw/pictures.json`. Running init again resumes.
 - **A frame still to draw at the end** (`BLOCKED`): published as a dashed box, the cleanup stops, the frame and its brief are named.
 - **A frame drawn with concerns:** counted as drawn, its share reported.
-- **The app moved on since the capture:** init captures again, as today; the frames whose tree did not change keep their drawings (canvas spec D2's history).
+- **The app moved on since the capture:** the status says `recapture`. `sigma recapture --since <captured commit>` captures only what the code changed; the frames whose tree did not change keep their drawings (canvas spec D2's history). Init never captures the whole app again for that.
 - **A publish refused on a stale version:** the skill reads the live version, sends again once, then reports.
 - **Past a document's cap** (a Design System 4,080 files, a canvas 512): `sigma publish` refuses before sending, naming the count.
 - **A machine under load:** the concurrency is configurable; a compare that times out is retried once by its agent, as draw.md says.
@@ -110,4 +113,4 @@ The owner ran init on a real app and published the result. Of 82 screens, 81 wer
 - `docs/specs/2026-12-10-sigma-canvas-design.md` (D1–D8).
 - `src/sigma/canvas/frames.ts`, `init.ts` (`framesToDraw`, `runInitCleanup`), `writer.ts` (`sigma.json`), `cli.ts` (`to-draw`).
 - The Design System and Design types (`describe_type`).
-- The owner's run on odyyy-app: 937 states, 875 trees, 62 screen stories, 811 screenshots (186 MB), briefs (51 MB), trees (134 MB).
+- The owner's run on their mobile app: 937 states, 875 trees, 62 screen stories, 811 screenshots (186 MB), briefs (51 MB), trees (134 MB).
