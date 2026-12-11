@@ -4,15 +4,15 @@ Spec: `docs/specs/2026-12-11-sigma-web-canvas-design.md` (approved 2026-12-11). 
 
 ## The problem, in the owner's words
 
-"Do the same with odyyy.com, my webapp: these need to be saved with Sigma from grimoire." `sigma init` skips a web app, so odyyy.com has no design files in git.
+"Do the same with my web app: these need to be saved with Sigma from grimoire." `sigma init` skips a web app, so the owner's site has no design files in git.
 
 ## The solution, in the owner's words
 
-A pixel-perfect copy of every element and page of odyyy.com, saved by Sigma as Claude Design files, like the React Native app's.
+A pixel-perfect copy of every element and page of the owner's site, saved by Sigma as Claude Design files, like the React Native app's.
 
 ## User stories
 
-1. As the owner, I want `sigma init` to write my web app's pages as a Claude Design canvas, so that odyyy.com's design is in git like the app's.
+1. As the owner, I want `sigma init` to write my web app's pages as a Claude Design canvas, so that the owner's site's design is in git like the app's.
 2. As the owner, I want every page in every viewport, locale and data scenario I capture, so that each design I chose to capture is drawn.
 3. As the owner, I want the model pass to draw each page in the page's own fonts and images and check it against its Chromium screenshot, so that the copy is pixel-faithful.
 4. As the owner, I want the web Design System to list each component's looks, each drawn at the size of its instance, so that a component is designed as itself, not as the page around it.
@@ -48,13 +48,13 @@ Smallest first. Each slice's delta reach entries are listed by id.
   - On a fixture web hub, `sigma init` writes `sigma/design/<app>/` byte for byte: the screens canvas with each page state an artboard to draw, the viewport wide and the page tall, on a canvas page per route folder, a brief each; the Design System with tokens, fonts and assets, its README saying the components come in S2.
   - A drawn page passes `compare-artboard` with no inset and no hint, and a `<p>` holding an `<a>` has both texts checked.
   - The Chromium capture of the fixture keeps its font and its image by content.
-  - In the odyyy hub, `sigma init --app webapp` writes odyyy.com's 24 page states on 4 pages, and the model pass draws one page that passes. Its share is reported, for the owner's fidelity question.
+  - In the owner's hub, `sigma init --app webapp` writes the owner's site's 24 page states on 4 pages, and the model pass draws one page that passes. Its share is reported, for the owner's fidelity question.
 - Delta reach: `init-skip`, `init-cleanup`, `canvas-platform`, `canvas-input`, `brief`, `compare`, `improve`, `hash`, `cdn`, `web-run`, `web-collector`, `store`, `cli`, `skill`, `draw`.
 
 ### S2. The web Design System: each component's variants, drawn at their instance
 
 - **Changed:** `catalog/web-catalog.ts` (the look key without pixels, the first instance's element path, the variant's own id), `canvas/writer.ts` (a web variant's frame and tree are its instance's), `build.ts` (the board's variants, keyed by look).
-- **Done:** on the fixture, a component seen on two pages and in two looks is two variants, each with its own id, its instance's frame and subtree, and its brief. `to-draw` lists no id twice. In the odyyy hub, the system lists odyyy.com's components, and the PR names the board's fewer variants.
+- **Done:** on the fixture, a component seen on two pages and in two looks is two variants, each with its own id, its instance's frame and subtree, and its brief. `to-draw` lists no id twice. In the owner's hub, the system lists the owner's site's components, and the PR names the board's fewer variants.
 - Delta reach: `web-catalog`, `writer-components`, `board`.
 
 ### S3. A change reaches only its states

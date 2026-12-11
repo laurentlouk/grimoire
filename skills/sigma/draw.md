@@ -18,6 +18,16 @@ This file is the rest. The brief and this file are all you need: nothing else fr
 - **The screenshot is the truth.** The tree and the code say why it looks that way. Where they disagree with the screenshot, draw the screenshot.
 - **The drawing must survive a reader.** A designer moves and edits it on the canvas, and Claude resolves each of its elements to the code.
 
+### A web page
+
+When `index.json`'s `platform` is `web`, the frame is a page of a web app, drawn in Chromium and compared with Chromium's screenshot:
+
+- **The frame is the whole page:** the viewport's width (`viewport`) by the page's full height (`frame`). It is taller than the viewport when the page scrolls.
+- **There is no status bar and no home indicator:** `leftOut` is null, and the compare needs no `--insets`.
+- **An element's `text` is its own text only.** A paragraph with a link in it is two lines of `tree.json`: the paragraph's words and the link's. Write each where it is, the link inside the paragraph.
+- **Text is in the page's own fonts,** the families `system.fonts` lists, as the page named them.
+- **Images come from the system,** each `images` entry's `file`: the page's own images, copied there by content.
+
 ## Read the brief
 
 The brief is a folder, `draw/<state>/`, split so no file is too big to read:
@@ -33,7 +43,8 @@ The brief is a folder, `draw/<state>/`, split so no file is too big to read:
 1. **Read `index.json` whole.** It names:
    - `artboard`: the file to write, and `screenshot`, `appRoot`, `overlay`;
    - `frame`: the frame's box in the window, in points, and the device's pixels per point;
-   - `leftOut`: the rows of the status bar and the home indicator. For a component, and for a screen whose capture cannot tell, it is null;
+   - `leftOut`: the rows of the status bar and the home indicator. For a component, a web page, and a screen whose capture cannot tell, it is null;
+   - `viewport`: on a web page only, the browser window the page was laid out in;
    - `seed`: the seed's path, or null.
 2. **Read each file `read` lists, in its order, to its last line.** A file can be longer than one Read returns. Read it with `offset` and `limit`, a page at a time, until you have read every line its `lines` gives. Never draw from the first page alone.
 3. **The screenshot.** Open it with the Read tool and look at it whole.
@@ -82,7 +93,7 @@ Edit only the artboard `index.json` names, and only its frame: the element with 
 node <plugin root>/tools/sigma/sigma.mjs compare-artboard --hub <hub> --app <app> --state <state>
 ```
 
-When `leftOut` is null on a screen, pass `--insets <top>,<bottom>`: the status bar's and the home indicator's heights in points, read off the screenshot. A component needs none.
+When `leftOut` is null on a screen, pass `--insets <top>,<bottom>`: the status bar's and the home indicator's heights in points, read off the screenshot. A component needs none, and neither does a web page.
 
 It draws your frame in Chromium at the device's size and density, and compares it with the screenshot:
 

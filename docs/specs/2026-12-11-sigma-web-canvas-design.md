@@ -1,13 +1,13 @@
 # Sigma writes a web app's canvas: its pages and components as Claude Design files, like a native app's
 
-Roasted on 2026-12-11. The owner asked for odyyy.com (a Next.js app) to be saved as Sigma design files, like the odyyy React Native app. Delta: `docs/specs/2026-12-11-sigma-web-canvas.delta.json`.
+Roasted on 2026-12-11. The owner asked for their Next.js site to be saved as Sigma design files, like their React Native app. Delta: `docs/specs/2026-12-11-sigma-web-canvas.delta.json`.
 
 It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to web apps. Every decision of that spec stands; this one says what changes for a web capture.
 
 ## Problem
 
 - `sigma init` skips a web app: `a web-next app: sigma init draws React Native apps for now` (`src/sigma/canvas/init.ts:109`, `:428`).
-- The web capture already exists. On the odyyy hub it takes 24 page states (3 pages, 2 locales, 2 viewports, the data scenarios) and its catalog finds 35 components. None of it reaches git: the board is built from pictures in the gitignored capture folder.
+- The web capture already exists. On the owner's hub it takes 24 page states (3 pages, 2 locales, 2 viewports, the data scenarios) and its catalog finds 35 components. None of it reaches git: the board is built from pictures in the gitignored capture folder.
 - Lifting the skip alone is not enough. On the web, a component variant takes the id of the page state it was first seen in (`src/sigma/catalog/web-catalog.ts:206`, `storyId: story.id`). The writer then records one id twice in `sigma.json`, as a screen and as a component (`writer.ts:232`, `:285`). Every reader that looks a state up by id takes the first, so briefs, frames, rewrites, `design.mjs today` and the changes canvas would mix a page with a component.
 
 ## Goals
@@ -20,7 +20,7 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 
 - New capture coverage. The pages the capture leaves out stay out: the scroll story (`src/components/story`), and the pages whose data has no seam (Sanity).
 - A web app's motion clips (the web capture records none).
-- A tighter fidelity target for Chromium against Chromium. It is measured on odyyy.com first (see the questions).
+- A tighter fidelity target for Chromium against Chromium. It is measured on the owner's site first (see the questions).
 
 ## Decisions
 
@@ -31,9 +31,9 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 - Rejected: **a separate `sigma init-web` command.** The canvas, the briefs, the gate and the refresh are the same machinery: one command keeps them one.
 
 **W2. Every captured page state is an artboard: each viewport, locale and data scenario.**
-- The owner chose them in the capture config (`viewports`, `locales.values`, `data.scenarios`). On odyyy.com that is 24 artboards.
+- The owner chose them in the capture config (`viewports`, `locales.values`, `data.scenarios`). On the owner's site that is 24 artboards.
 - An artboard is the viewport's width by the page's full height: the screenshot is the full page (`drivers/web/run.ts:298`). The 8,000 pt cap of a frame stands (`screens.ts:67`); a taller page is cut, and its page says so.
-- The canvas's pages are the route folders, as for a native app's routes (`dirname` of the page file). On odyyy.com: delete-account, orbit, profile, support.
+- The canvas's pages are the route folders, as for a native app's routes (`dirname` of the page file). On the owner's site: delete-account, orbit, profile, support.
 - Rejected:
   - **One locale, or one viewport.** It halves the drawing, and drops a design the owner captures on purpose.
   - **A viewport-high frame.** It cuts every page at the fold.
@@ -64,13 +64,13 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 - While the dev server runs, the capture records each web font the page used: its family, weight, style and URL, and its bytes, once per content hash, in the capture folder's `fonts/`. The manifest names them.
 - Init copies them into the system's `fonts/` with an `@font-face` per face, under the family the tree's `fontFamily` names. A face past 8 MB is left out, as a native app's is.
 - A font from another host than the app's own server is left out, and the system's README lists it.
-- On odyyy.com, that is next/font's self-hosted Montserrat.
+- On the owner's site, that is next/font's self-hosted Montserrat.
 - Rejected: **reading the font setup from the code** (next/font's config, `@font-face` in the theme). It is one framework's way, and next/font downloads its files at build time.
 
 **W8. A web page's images are the bytes the page drew.**
 - Each same-origin image the page drew (an `<img>`, a CSS background) is kept by content hash in the capture folder's `assets/` while the dev server runs. The tree's `images` name the file.
 - Init copies each one into the system's `assets/` once, as it copies a native app's bundled images.
-- A cross-origin image follows the asset CDN rule (canvas spec D11): fetched once from the host the capture config names, else a picture slot. The web capture config gains the native one's `assets.host`. On odyyy.com that is `asset.odyyy.com`, for the covers the replayed data names.
+- A cross-origin image follows the asset CDN rule (canvas spec D11): fetched once from the host the capture config names, else a picture slot. The web capture config gains the native one's `assets.host`. On the owner's site that is their asset CDN, for the covers the replayed data names.
 - The tree hash takes each image's content hash, so an image replaced under the same name counts as a change.
 - Rejected: **mapping each URL back to a file of `public/`.** `/_next/image?url=…` decodes to one, but an imported image is served from `/_next/static/media/<hash>`, which maps to no file.
 
@@ -84,18 +84,18 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 
 ## Vertical slices
 
-1. **S1. Init writes odyyy.com's screens canvas, and a page is drawn and checked.** (W1, W2, W6 to W10)
+1. **S1. Init writes the owner's site's screens canvas, and a page is drawn and checked.** (W1, W2, W6 to W10)
    - *Visible:* `sigma/design/webapp/screens/` holds 24 page frames to draw, on 4 pages, each with a brief. The model pass draws one, and `compare-artboard` passes it against its Chromium screenshot, in the page's own fonts and images.
    - The Design System is written with tokens, fonts and assets, and no components yet. Its README says the components come in S2.
 2. **S2. The web Design System: each component's variants, drawn at their instance.** (W3 to W5)
    - *Visible:* the system lists the 35 components, each variant with its own id and a frame the size of its instance. `to-draw` lists pages and variants with no id twice.
 3. **S3. A change reaches only its states.** (W4, W5, with the recapture and the refresh unchanged)
-   - *Visible:* a change to one component of odyyy.com rewrites the pages that show it and that component's variants, and nothing else. The refresh and `canvas --pr` give the same variants as init.
+   - *Visible:* a change to one component of the owner's site rewrites the pages that show it and that component's variants, and nothing else. The refresh and `canvas --pr` give the same variants as init.
 
 ## Edge cases and failure modes
 
 - **A page taller than 8,000 pt:** cut to the cap, and its canvas page notes it (as today).
-- **A failed or quarantined page** (odyyy.com's `/welcome` redirects; the scroll story and the Sanity pages are left out): no artboard, and the canvas page notes why, as for a native app.
+- **A failed or quarantined page** (the owner's site's `/welcome` redirects; the scroll story and the Sanity pages are left out): no artboard, and the canvas page notes why, as for a native app.
 - **A component seen on many pages:** one variant per look. Its first page in capture order gives its id; the others are listed as where it is also seen.
 - **The first page of a variant stops showing it:** the variant moves to the next page that shows it, under a new id. The old state is removed and the new one is to draw. This is the price of W3; its frame was the same look, so a drawing of that look is restored by tree hash (canvas spec D2, the last 20 commits of the design folder).
 - **Text that changes on every capture** (a relative date): the page's tree hash changes each time, as on a native app. Replayed data keeps it rare; it is not solved here.
@@ -106,7 +106,7 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 
 ## Questions still owned by the owner
 
-- **The fidelity target on the web.** The native target, 1.5% of pixels, was measured with CoreText against Chromium. Chromium against Chromium should do better. S1 measures it on odyyy.com's pages; the owner decides then whether the web gets a tighter target.
+- **The fidelity target on the web.** The native target, 1.5% of pixels, was measured with CoreText against Chromium. Chromium against Chromium should do better. S1 measures it on the owner's site's pages; the owner decides then whether the web gets a tighter target.
 
 ## Self-answered questions
 
@@ -116,7 +116,7 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 | Is the web screenshot the viewport or the page? | The full page, at the viewport's scale. | `drivers/web/run.ts:298` |
 | Which states would the canvas draw? | Every captured state: the owner chose the viewports, locales and scenarios in the capture config. | the hub's `sigma/webapp/capture.json` |
 | Does the web catalog fit the system's input? | It is the same `Catalog` type, but its variants share their page's id and are keyed by pixels. | `web-catalog.ts:194-211` |
-| Where do odyyy.com's fonts come from? | next/font's Google Montserrat, self-hosted by Next at build time. | `src/app/[lng]/layout.tsx:4` in the webapp |
+| Where do the owner's site's fonts come from? | next/font's Google Montserrat, self-hosted by Next at build time. | `src/app/[lng]/layout.tsx:4` in the webapp |
 | Do the recapture, the gate and the refresh care about the kind? | No: they act wherever a `sigma.json` exists. | `recapture.ts:546-553`, `gate/refresh.ts:189-194`, `canvas/pr.ts:89` |
 | Do tests have a web capture to reuse? | Yes: `webHubOver()` and `webCapture()`, and `web-catalog.test.mjs`'s synthetic pages. | `tools/sigma/tests/gate-support.mjs:233-283` |
 
@@ -124,7 +124,7 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 
 - `docs/specs/2026-12-10-sigma-canvas-design.md` and its plan; `skills/sigma/SKILL.md`; `skills/sigma/draw.md`.
 - A read-only scout over `src/sigma/canvas/`, `drivers/web/`, `catalog/web-catalog.ts`, `gate/`, `recapture.ts`, `refs.ts`, `mcp/`, `src/reel/`, `src/design/`, and the tests.
-- The odyyy hub's web capture: its manifest, a tree, its catalog (35 components), and the webapp's font setup.
+- The owner's hub's web capture: its manifest, a tree, its catalog (35 components), and the webapp's font setup.
 
 ## Docs drift fixed
 

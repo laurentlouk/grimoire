@@ -59,7 +59,7 @@ const PAGES = {
       `<main data-server="About"><div class="container" data-owner="Container">
   <h1 data-server="Heading">${lang === 'fr' ? 'À propos' : 'About us'}</h1>
   <div class="band"></div>
-  <p class="brand" data-testid="brand"><img src="/images/logo.svg" alt="" width="24" height="24"> odyyy</p>
+  <p class="brand" data-testid="brand"><img src="/images/logo.svg" alt="" width="24" height="24"> brand</p>
   <button class="primary" data-owner="Button" data-testid="join">${lang === 'fr' ? 'Rejoindre' : 'Join'}</button>
   <button class="quiet" data-owner="Button">${lang === 'fr' ? 'Plus tard' : 'Later'}</button>
 </div></main>`,
