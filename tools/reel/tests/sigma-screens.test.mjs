@@ -71,13 +71,14 @@ const shortSha = (cwd, ref) => git(cwd, 'rev-parse', '--short', `${ref}^{commit}
 /**
  * A hub: its config (`sigma: false` leaves the block out), the shop app's repo on the run branch one
  * commit past main, and its board's manifest (`board`). The hub is a git repo whose HEAD holds main's
- * canvas of the shop app (`canvas: false`: none).
+ * canvas of the shop app (`canvas: false`: none) in `designAt`; `design`, the design folder the sigma
+ * block names (a function of the hub: an absolute one), else none.
  */
-function makeHub({ sigma = true, apps = [SHOP, WATCH], board = BOARD, canvas = true } = {}) {
+function makeHub({ sigma = true, apps = [SHOP, WATCH], board = BOARD, canvas = true, design = null, designAt = 'sigma/design' } = {}) {
   const hub = temp('hub')
   git(hub, 'init', '-q', '-b', 'main')
   writeFileSync(path.join(hub, '.gitignore'), '/shop/\n/sigma/captures/\n')
-  if (canvas) cpSync(MAIN_CANVAS, path.join(hub, 'sigma', 'design'), { recursive: true })
+  if (canvas) cpSync(MAIN_CANVAS, path.join(hub, ...designAt.split('/')), { recursive: true })
   const shop = path.join(hub, 'shop')
   mkdirSync(path.join(shop, 'src'), { recursive: true })
   git(shop, 'init', '-q', '-b', 'main')
@@ -87,7 +88,8 @@ function makeHub({ sigma = true, apps = [SHOP, WATCH], board = BOARD, canvas = t
   git(shop, 'checkout', '-q', '-b', RUN_BRANCH)
   writeFileSync(path.join(shop, 'src', 'Summary.tsx'), 'export const total = 2\n')
   git(shop, 'commit', '-q', '-am', 'the run')
-  const config = { repos: [{ name: 'shop', path: 'shop' }], ...(sigma ? { sigma: { out: 'sigma/captures', apps } } : {}) }
+  const named = typeof design === 'function' ? design(hub) : design
+  const config = { repos: [{ name: 'shop', path: 'shop' }], ...(sigma ? { sigma: { out: 'sigma/captures', apps, ...(named === null ? {} : { design: named }) } } : {}) }
   writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify(config))
   mkdirSync(path.join(hub, 'sigma'), { recursive: true })
   writeFileSync(path.join(hub, 'sigma', 'shop.capture.json'), JSON.stringify({ outDir: 'sigma/captures/shop' }))
@@ -215,6 +217,7 @@ test('the recapture leaves the changed frames to draw: their boxes on the canvas
   const { hub } = makeHub()
   const { r, dir, facts, skeleton, calls, changes, first } = await screensOut({ hub, root: rootWithDesign(), pass: false })
   const brief = path.join(realpathSync(hub), 'sigma', 'captures', 'shop', 'draw', 'checkout--summary', 'index.json')
+  const artboard = (id) => path.join(realpathSync(hub), 'sigma', 'design', 'shop', 'screens', 'project', `${id}.dc.html`)
   const noBrief = 'no brief: run sigma init again, or capture the state'
   const toDraw = (why) => `its frame is still to draw (${why}): run the model pass on it, then facts out again with --drawn`
   assert.deepEqual(screensOf(facts), [
@@ -229,10 +232,11 @@ test('the recapture leaves the changed frames to draw: their boxes on the canvas
     [toDraw(`brief ${brief}`), null],
     [toDraw(noBrief), null],
   ])
-  // the session is told which frames to draw, and what to run after
+  // the session is told which frames to draw, each with its artboard (frames that share one go to one
+  // subagent), and what to run after
   assert.deepEqual(r.stderr.split('\n').filter((line) => line.startsWith('reel: to draw') || line.startsWith('reel: draw ')), [
-    `reel: to draw: shop/checkout--summary (ios): brief ${brief}`,
-    `reel: to draw: shop/checkout--promo (ios): ${noBrief}`,
+    `reel: to draw: shop/checkout--summary (ios): brief ${brief}; artboard ${artboard('checkout--summary')}`,
+    `reel: to draw: shop/checkout--promo (ios): ${noBrief}; artboard ${artboard('checkout--promo')}`,
     "reel: draw them with the sigma skill's model pass, then run facts out again with --drawn: it captures nothing, and shows the frames as drawn",
   ])
   assert.deepEqual(first.drew, [])
@@ -410,7 +414,11 @@ test("--drawn reads only its own recapture: another design folder's, or one a re
   const factsNow = () => readJson(path.join(dir, 'facts.json'))
   // Sigma could not list the briefs: the rows and the lines say so, never "no brief"
   const unknown = 'its brief is not known: sigma to-draw failed (exit 1): sigma to-draw: the hub has no sigma block'
-  assert.deepEqual(out.r.stderr.split('\n').filter((line) => line.startsWith('reel: to draw:')), [`reel: to draw: shop/checkout--summary (ios): ${unknown}`, `reel: to draw: shop/checkout--promo (ios): ${unknown}`])
+  const artboard = (id) => path.join(realpathSync(hub), 'sigma', 'design', 'shop', 'screens', 'project', `${id}.dc.html`)
+  assert.deepEqual(out.r.stderr.split('\n').filter((line) => line.startsWith('reel: to draw:')), [
+    `reel: to draw: shop/checkout--summary (ios): ${unknown}; artboard ${artboard('checkout--summary')}`,
+    `reel: to draw: shop/checkout--promo (ios): ${unknown}; artboard ${artboard('checkout--promo')}`,
+  ])
   assert.equal(out.facts.items.find((i) => i.text.startsWith('Checkout · Summary')).missing, `its frame is still to draw (${unknown}): run the model pass on it, then facts out again with --drawn`)
 
   // another design folder than the recapture's: refused, nothing written for it
@@ -429,6 +437,14 @@ test("--drawn reads only its own recapture: another design folder's, or one a re
   assert.equal(later.code, 0, later.stderr)
   assert.deepEqual(screensOf(factsNow()), [['not-read', 'No before and after', `a recapture ran since the one facts out recorded (${path.join(realpathSync(hub), 'sigma', 'captures', 'shop', 'recaptures', 'latest.json')}, at 2099-01-01T00:00:00.000Z, not ${recorded.at}): run facts out without --drawn first`]])
   writeFileSync(recordFile, JSON.stringify(recorded))
+
+  // the hub's HEAD moved since the recapture: refused
+  const head = git(hub, 'rev-parse', 'HEAD')
+  git(hub, 'commit', '-q', '--allow-empty', '-m', 'the hub moved on')
+  const moved = await rerun((a) => [...a, '--drawn'])
+  assert.equal(moved.code, 0, moved.stderr)
+  assert.deepEqual(screensOf(factsNow()), [['not-read', 'No before and after', `the hub's HEAD moved since the recapture facts out recorded (from ${head.slice(0, 12)} to ${git(hub, 'rev-parse', 'HEAD').slice(0, 12)}): run facts out without --drawn first`]])
+  git(hub, 'reset', '-q', '--soft', head)
 
   // the model pass drew the frames, and the summary's clip went meanwhile: its scene plays none, and the log says why
   rmSync(path.join(hub, 'sigma', 'captures', 'shop', 'clips', '66c572b45e87e16b.mp4'))
@@ -581,6 +597,28 @@ test("main's canvas is read from the hub's main, never its checkout; with no mai
   assert.equal(readJson(path.join(noMain.changes, 'canvas.json')).notes['left-shop'].text, `No before: the hub has no main branch (origin/HEAD, origin/main, main): main's canvas cannot be read\nLeft off:\n- Cart · Full (ios): its capture failed: ${FAILED_WHY}`)
 })
 
+test("the sigma block's design folder, as Sigma resolves it from the hub: with ./, through .., absolute; one outside the hub is refused", async () => {
+  const mainSummary = canvasText('main', 'checkout--summary.dc.html').replaceAll('"ds/shop/', '"ds/shop-main/')
+  for (const design of ['./art/', 'sigma/../art', (hub) => path.join(hub, 'art')]) {
+    const { hub } = makeHub({ design, designAt: 'art' })
+    const { r, changes } = await screensOut({ hub, pass: false })
+    // main's drawing from git and the branch's from the hub, both read in the one folder
+    assert.equal(readFileSync(path.join(changes, SUMMARY.before), 'utf8'), mainSummary)
+    assert.equal(readFileSync(path.join(changes, SUMMARY.after), 'utf8'), canvasText('branch', 'checkout--summary.dc.html'))
+    assert.equal(readJson(path.join(changes, 'design.json')).boards[SUMMARY.before].source.artboard, 'art/shop/screens/project/checkout--summary.dc.html')
+    assert.match(readJson(path.join(changes, 'canvas.json')).notes['left-shop'].text, new RegExp(`^Before: main at ${shortSha(hub, 'main')}\n`))
+    assert.ok(r.stderr.includes(`; artboard ${path.join(realpathSync(hub), 'art', 'shop', 'screens', 'project', 'checkout--summary.dc.html')}\n`), r.stderr)
+  }
+  // a design folder outside the hub: refused before Sigma is called
+  for (const design of ['../elsewhere', (hub) => path.join(path.dirname(hub), 'elsewhere')]) {
+    const { hub } = makeHub({ design })
+    const named = typeof design === 'function' ? design(hub) : design
+    const outside = await screensOut({ hub })
+    assert.deepEqual(screensOf(outside.facts), [['not-read', 'No before and after', `the sigma block's design folder ${named} is outside the hub ${hub}: Sigma keeps the app canvases in the hub, where git holds main's`]])
+    assert.deepEqual(outside.calls, [])
+  }
+})
+
 test('a later video out that draws nothing rewrites the older changes canvas: a note, its publish record kept', async () => {
   const root = rootWithDesign()
   const first = await screensOut({ hub: makeHub().hub, root })
@@ -625,16 +663,37 @@ test("a run killed mid-write: its old canvas, under another run's pid, is put ba
   assert.equal(designCheck(design).status, 0)
 })
 
-test('no hub, Sigma not set up, an app of kind none: the chapter says why, and Sigma is not called', async () => {
-  const none = await screensOut()
+/** A root whose reel folder holds a pass an earlier facts out kept: it never stands for a later one. */
+function rootWithPass() {
+  const root = temp('root')
+  const dir = path.join(root, '.grimoire', 'reels', `${RUN}-out`)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, 'sigma-pass.json'), '{"version":1,"items":[],"waiting":[],"apps":[]}\n')
+  return root
+}
+
+test('no hub, Sigma not set up, a block not valid, an app of kind none: the chapter says why, Sigma is not called, and an older pass is gone', async () => {
+  const none = await screensOut({ root: rootWithPass() })
   assert.deepEqual(screensOf(none.facts), [['not-read', 'No before and after', NO_HUB]])
   assert.deepEqual(none.calls, [])
   assert.match(none.r.stdout, /reel: screens: No before and after: no Sigma hub was given/)
+  assert.ok(!existsSync(path.join(none.dir, 'sigma-pass.json')))
 
-  const bare = await screensOut({ hub: makeHub({ sigma: false }).hub })
+  const bare = await screensOut({ hub: makeHub({ sigma: false }).hub, root: rootWithPass() })
   assert.deepEqual(screensOf(bare.facts).map(([k, t]) => [k, t]), [['not-read', 'No before and after']])
   assert.match(screensOf(bare.facts)[0][2], /^Sigma is not set up in .*: its grimoire\.config\.json has no sigma block \(sigma setup --hub .*\)$/)
   assert.deepEqual(bare.calls, [])
+  assert.ok(!existsSync(path.join(bare.dir, 'sigma-pass.json')))
+
+  const invalid = await screensOut({ hub: makeHub({ apps: [] }).hub, root: rootWithPass() })
+  assert.deepEqual(screensOf(invalid.facts).map(([k, t]) => [k, t]), [['not-read', 'No before and after']])
+  assert.match(screensOf(invalid.facts)[0][2], /^the sigma block of .*grimoire\.config\.json is not valid: it lists no app$/)
+  assert.deepEqual(invalid.calls, [])
+  assert.ok(!existsSync(path.join(invalid.dir, 'sigma-pass.json')))
+  // so --drawn finds none to read
+  const drawn = await invalid.rerun((a) => [...a, '--drawn'])
+  assert.equal(drawn.code, 0, drawn.stderr)
+  assert.deepEqual(screensOf(readJson(path.join(invalid.dir, 'facts.json'))), [['not-read', 'No before and after', 'no facts out with --sigma and --design recorded what its recapture found here: run it without --drawn first']])
 
   const watch = await screensOut({ hub: makeHub({ apps: [WATCH] }).hub })
   assert.deepEqual(screensOf(watch.facts), [['cannot-capture', 'watch: no screens', KIND_NONE]])

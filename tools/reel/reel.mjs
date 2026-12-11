@@ -3246,7 +3246,8 @@ const CHANGES_DIR = 'changes'
 // not at all: the old one is put aside, the new one renamed in, and the old one put back if that fails.
 // A video out that draws nothing writes the canvas with a note only, keeping its publish record.
 // Publishing it is a session's, only when the owner asks ("show me the changes").
-import { lstatSync } from 'node:fs'
+import { linkSync, lstatSync } from 'node:fs'
+import { posix } from 'node:path'
 
 /** The outline drawn round a changed element in an after artboard. */
 const CV_OUTLINE_CSS = '[data-sigma-changed]{outline:3px solid #e5484d;outline-offset:-3px}'
@@ -3381,10 +3382,13 @@ const CV_MAIN_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'r
  * The same files as the hub's main holds them (main's canvas, in git), with where they were read
  * (`<ref> at <short sha>`), or why they cannot be read. Main is the first of CV_MAIN_REFS that
  * exists: never the hub's checkout. An origin/main not fetched lately is an old before: the page
- * says which commit it is.
+ * says which commit it is. `rel` is the app canvas's folder from the hub, with `/`: one that climbs
+ * out of it, or an absolute one, is never read. Git takes it literally, never as pathspec magic.
  */
-function cvFromGit(hub, rel) {
-  const git = (args, input) => spawnSync('git', ['-C', hub, ...args], { input, maxBuffer: 1024 * 1024 * 1024 })
+function cvFromGit(hub, relGiven) {
+  const rel = posix.normalize(relGiven).replace(/\/+$/, '')
+  if (posix.isAbsolute(rel) || rel === '..' || rel.startsWith('../')) return `the app canvas's folder ${relGiven} is not inside the hub: main's canvas is read from the hub's git`
+  const git = (args, input) => spawnSync('git', ['--literal-pathspecs', '-C', hub, ...args], { input, maxBuffer: 1024 * 1024 * 1024 })
   const prefix = git(['rev-parse', '--show-prefix'])
   if (prefix.status !== 0) return `the hub ${hub} is no git checkout: main's canvas is read from git`
   const ref = CV_MAIN_REFS.find((name) => git(['rev-parse', '--verify', '--quiet', `${name}^{commit}`]).status === 0)
@@ -3460,8 +3464,59 @@ function cvElements(html) {
   return top
 }
 
-/** What an element is by itself: its tag, its attributes but its reference, and its own text. */
-const cvOwn = (el) => JSON.stringify([el.tag, el.attrs.filter(([name]) => !CV_ASIDE.has(name)).map(([name, value]) => `${name}=${value}`).sort(), el.text])
+/** A colour in hex as one form: lower case, the short form written long (`#FFF` is `#ffffff`). */
+const cvHex = (value) =>
+  value.replace(/#([0-9a-f]{3,8})\b/gi, (all, hex) => {
+    const h = hex.toLowerCase()
+    if (h.length === 3 || h.length === 4) return `#${[...h].map((c) => c + c).join('')}`
+    return h.length === 6 || h.length === 8 ? `#${h}` : all
+  })
+
+/**
+ * A style attribute as a set of declarations: each property lower case, its value trimmed, its
+ * spaces collapsed, its hex colours in one form; sorted. A `;` inside brackets or quotes is the
+ * value's own. Two drawings of one look that a second model pass wrote apart read the same.
+ */
+function cvStyle(style) {
+  const declarations = []
+  const take = (text) => {
+    const colon = text.indexOf(':')
+    const declaration = colon < 0 ? text.trim().replace(/\s+/g, ' ') : `${text.slice(0, colon).trim().toLowerCase()}:${cvHex(text.slice(colon + 1).trim().replace(/\s+/g, ' '))}`
+    if (declaration !== '' && declaration !== ':') declarations.push(declaration)
+  }
+  let depth = 0
+  let quote = ''
+  let start = 0
+  for (let i = 0; i < style.length; i++) {
+    const c = style[i]
+    if (quote !== '') {
+      if (c === quote) quote = ''
+    } else if (c === '"' || c === "'") quote = c
+    else if (c === '(') depth += 1
+    else if (c === ')') depth = Math.max(0, depth - 1)
+    else if (c === ';' && depth === 0) {
+      take(style.slice(start, i))
+      start = i + 1
+    }
+  }
+  take(style.slice(start))
+  return declarations.sort().join(';')
+}
+
+/**
+ * What an element is by itself: its tag, its attributes but its reference, and its own text. Its
+ * style is read as a set of declarations, and its text with its spaces collapsed: what a second model
+ * pass changes without changing the look (an order, a case, a line wrapped elsewhere) is no change.
+ */
+const cvOwn = (el) =>
+  JSON.stringify([
+    el.tag,
+    el.attrs
+      .filter(([name]) => !CV_ASIDE.has(name))
+      .map(([name, value]) => `${name}=${name === 'style' ? cvStyle(value) : value}`)
+      .sort(),
+    el.text.map((text) => text.replace(/\s+/g, ' ')),
+  ])
 
 /** An element and everything in it. */
 const cvDeep = (el, memo) => {
@@ -3743,7 +3798,7 @@ function changesCanvas(apps, { at, synced = null }) {
       order.push(afterName)
       sidecar[afterName] = { role: beforeName === null && pick.isNew ? 'new' : 'changed', state: ref, route: null }
       shownHere = true
-      outcomes.set(key, { shown: true, before: beforeName === null ? null : `${CHANGES_DIR}/${beforeName}`, noBefore, after: `${CHANGES_DIR}/${afterName}`, w: after.w, h: after.h, outlined, toDraw: after.toDraw, brief })
+      outcomes.set(key, { shown: true, before: beforeName === null ? null : `${CHANGES_DIR}/${beforeName}`, noBefore, after: `${CHANGES_DIR}/${afterName}`, artboard: state.artboard, w: after.w, h: after.h, outlined, toDraw: after.toDraw, brief })
       y += Math.max(after.h, shownBefore?.h ?? 0) + CV_GAP_Y
     }
     pages.push({ id: page, name: input.app })
@@ -3794,15 +3849,58 @@ function cvPidAlive(pid) {
 }
 
 /**
- * What a run killed mid-write left beside `dir` (as sigma init's initRecover puts right). The names
- * `.<name>.part-<pid>` and `.<name>.old-<pid>[-<stamp>]` beside it are reserved for cvWriteFolder:
- * whatever holds one is taken for a leftover. A leftover whose pid still runs is another write in
- * progress, and is left alone. Of the rest, when `dir` is gone, the newest old copy is put back, its
- * publish record with it: newest by its name's stamp (cvWriteFolder's Date.now()), else, for an old
- * copy named before stamps, by its mtime, then by name. Then every other leftover is removed. An
- * entry gone, or one that is no folder, is never put back.
+ * When the process `pid` started, as a short tag: a hash of what `ps -o lstart=` says, read in UTC.
+ * It tells a run from a later process the system gave its pid. Null when it does not run, or when
+ * `ps` cannot say (a system without it): the caller then never takes a leftover for a stopped run's.
  */
-function cvRecover(dir, { alive = cvPidAlive } = {}) {
+function cvStartOf(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  const read = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } })
+  const at = read.status === 0 && typeof read.stdout === 'string' ? read.stdout.trim() : ''
+  return at === '' ? null : createHash('sha256').update(at).digest('hex').slice(0, 8)
+}
+
+/**
+ * Whether the run named by a leftover or a lock still runs: its pid does, and, when the name says
+ * when it started, the process with that pid started then (else the pid was given to another). A
+ * start that cannot be read is taken as the same: what may be a live run's write is never touched.
+ */
+const cvRuns = (pid, start, { alive = cvPidAlive, startOf = cvStartOf }) => {
+  if (!alive(pid)) return false
+  if (start === null) return true
+  const now = startOf(pid)
+  return now === null || now === start
+}
+
+/** A leftover's name after its prefix: `<pid>[-<start>][-<stamp>]`, the start 8 hex digits, the stamp Date.now(). */
+function cvLeftoverName(rest) {
+  const [pid = '', ...more] = rest.split('-')
+  let start = null
+  let stamp = null
+  for (const part of more) {
+    if (start === null && stamp === null && /^[0-9a-f]{8}$/.test(part)) start = part
+    else if (/^\d+$/.test(part)) stamp = Number(part)
+  }
+  return { pid: /^\d+$/.test(pid) ? Number(pid) : Number.NaN, start, stamp }
+}
+
+/** This process in a leftover's name: its pid, and its start when `ps` can say it. */
+const cvOwnName = () => {
+  const start = cvStartOf(process.pid)
+  return start === null ? `${process.pid}` : `${process.pid}-${start}`
+}
+
+/**
+ * What a run killed mid-write left beside `dir` (as sigma init's initRecover puts right). The names
+ * `.<name>.part-<pid>[-<start>]` and `.<name>.old-<pid>[-<start>][-<stamp>]` beside it are reserved
+ * for cvWriteFolder: whatever holds one is taken for a leftover. A leftover whose run still runs (its
+ * pid, started when its name says) is another write in progress, and is left alone. Of the rest, when
+ * `dir` is gone, the newest old copy is put back, its publish record with it: newest by its name's
+ * stamp (cvWriteFolder's Date.now()), else, for an old copy named before stamps, by its mtime, then
+ * by name. Then every other leftover is removed. An entry gone, or one that is no folder, is never
+ * put back.
+ */
+function cvRecover(dir, check = {}) {
   const parent = dirname(dir)
   const name = basename(dir)
   if (!existsSync(parent)) return
@@ -3810,8 +3908,8 @@ function cvRecover(dir, { alive = cvPidAlive } = {}) {
   for (const entry of readdirSync(parent)) {
     const old = entry.startsWith(`.${name}.old-`)
     if (!old && !entry.startsWith(`.${name}.part-`)) continue
-    const [pid = '', stamp] = entry.slice((old ? `.${name}.old-` : `.${name}.part-`).length).split('-')
-    if (alive(Number(pid))) continue
+    const { pid, start, stamp } = cvLeftoverName(entry.slice((old ? `.${name}.old-` : `.${name}.part-`).length))
+    if (Number.isInteger(pid) && pid > 0 && cvRuns(pid, start, check)) continue
     let info
     try {
       info = lstatSync(join(parent, entry))
@@ -3819,54 +3917,133 @@ function cvRecover(dir, { alive = cvPidAlive } = {}) {
       if ((error).code === 'ENOENT') continue
       throw error
     }
-    left.push({ entry, old, folder: info.isDirectory(), when: stamp !== undefined && /^\d+$/.test(stamp) ? Number(stamp) : info.mtimeMs })
+    left.push({ entry, old, folder: info.isDirectory(), when: stamp ?? info.mtimeMs })
   }
   const [newest] = left.filter((l) => l.old && l.folder).sort((a, b) => b.when - a.when || (a.entry < b.entry ? 1 : a.entry > b.entry ? -1 : 0))
   if (!existsSync(dir) && newest !== undefined) renameSync(join(parent, newest.entry), dir)
   for (const { entry } of left) rmSync(join(parent, entry), { recursive: true, force: true })
 }
 
+/** How long a writer waits for another's lock by default, and how often it looks. */
+const CV_LOCK_WAIT_MS = 60_000
+const CV_LOCK_POLL_MS = 100
+/** A lock with no owner written yet, older than this, was left by a writer that stopped in between. */
+const CV_OWNERLESS_MS = 30_000
+
+/** Waits `ms` here, the process held: the write it guards is synchronous. */
+const cvSleep = (ms) => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms))
+}
+
 /**
- * Writes the changes canvas whole, after cvRecover. It is written into a dot folder beside `dir` (one
- * no design tool reads, `.<name>.part-<pid>`), the old folder is renamed aside (to
- * `.<name>.old-<pid>-<Date.now()>`, so the newest is known), the new one renamed in, then the old one
- * deleted. A rename that fails puts the old folder back; if that fails too, the error says so, and
- * the next run's recovery puts it back. An old folder that cannot be deleted once the new one is in
- * place is a warning: the canvas is written, and the next run's recovery removes it.
+ * Takes the lock of the folder `dir`: `.<name>.lock` beside it, created only when absent (O_EXCL),
+ * holding this process's pid and start. A live holder (its pid, started then) is waited for, up to
+ * `wait` ms, then refused with an error. A holder that stopped, or whose pid another process has now,
+ * loses its lock: it is moved aside, and put back if it turns out a new holder's. Returns the release.
  */
-function cvWriteFolder(dir, files, { rename = renameSync, remove = (at) => rmSync(at, { recursive: true, force: true }), warn = () => {} } = {}) {
-  cvRecover(dir)
-  const part = join(dirname(dir), `.${basename(dir)}.part-${process.pid}`)
-  const old = join(dirname(dir), `.${basename(dir)}.old-${process.pid}-${Date.now()}`)
-  rmSync(part, { recursive: true, force: true })
-  try {
-    for (const [file, bytes] of files) {
-      const target = join(part, ...file.split('/'))
-      mkdirSync(dirname(target), { recursive: true })
-      writeFileSync(target, bytes)
-    }
-    const had = existsSync(dir)
-    if (had) rename(dir, old)
+function cvLock(dir, wait, check) {
+  const file = join(dirname(dir), `.${basename(dir)}.lock`)
+  const start = cvStartOf(process.pid)
+  const own = `${process.pid}${start === null ? '' : ` ${start}`}\n`
+  const deadline = Date.now() + wait
+  mkdirSync(dirname(dir), { recursive: true })
+  for (;;) {
     try {
-      rename(part, dir)
-    } catch (error) {
-      if (had) {
+      writeFileSync(file, own, { flag: 'wx' })
+      return () => {
         try {
-          rename(old, dir)
-        } catch (restore) {
-          const failed = error
-          failed.message = `${failed.message}; the old canvas could not be put back either, it waits in ${old} for the next run: ${(restore).message}`
+          if (readFileSync(file, 'utf8') === own) rmSync(file, { force: true })
+        } catch {
+          // gone already: nothing to release
         }
       }
+    } catch (error) {
+      if ((error).code !== 'EEXIST') throw error
+    }
+    let text
+    let mtime
+    try {
+      text = readFileSync(file, 'utf8')
+      mtime = statSync(file).mtimeMs
+    } catch (error) {
+      if ((error).code === 'ENOENT') continue
       throw error
     }
-  } finally {
-    rmSync(part, { recursive: true, force: true })
+    const [pidText = '', holderStart = ''] = text.trim().split(/\s+/)
+    const pid = /^\d+$/.test(pidText) ? Number(pidText) : 0
+    const live = pid > 0 ? cvRuns(pid, /^[0-9a-f]{8}$/.test(holderStart) ? holderStart : null, check) : Date.now() - mtime < CV_OWNERLESS_MS
+    if (!live) {
+      // moved aside, never removed in place: a writer that took it meanwhile keeps it
+      const aside = `${file}.broken-${process.pid}`
+      try {
+        renameSync(file, aside)
+      } catch (error) {
+        if ((error).code === 'ENOENT') continue
+        throw error
+      }
+      if (readFileSync(aside, 'utf8') !== text) {
+        try {
+          linkSync(aside, file)
+        } catch {
+          // a third writer took the place: the one moved aside is waited for no more
+        }
+      }
+      rmSync(aside, { force: true })
+      continue
+    }
+    if (Date.now() >= deadline) throw new Error(`another video out is writing the changes canvas ${dir} (${pid > 0 ? `pid ${pid}` : 'a writer starting up'}): run facts out again once it is done`)
+    cvSleep(Math.min(CV_LOCK_POLL_MS, deadline - Date.now()))
   }
+}
+
+/**
+ * Writes the changes canvas whole, one writer at a time: under the folder's lock (cvLock), after
+ * cvRecover. It is written into a dot folder beside `dir` (one no design tool reads,
+ * `.<name>.part-<pid>-<start>`), the old folder is renamed aside (to
+ * `.<name>.old-<pid>-<start>-<Date.now()>`, so the newest is known), the new one renamed in, then the
+ * old one deleted. A rename that fails puts the old folder back; if that fails too, the error says
+ * so, and the next run's recovery puts it back. An old folder that cannot be deleted once the new one
+ * is in place is a warning: the canvas is written, and the next run's recovery removes it.
+ */
+function cvWriteFolder(dir, files, { rename = renameSync, remove = (at) => rmSync(at, { recursive: true, force: true }), warn = () => {}, wait = CV_LOCK_WAIT_MS, ...check } = {}) {
+  const release = cvLock(dir, wait, check)
   try {
-    remove(old)
-  } catch (error) {
-    warn(`reel: the changes canvas is written, but its old copy ${old} could not be removed (the next run removes it): ${(error).message}`)
+    cvRecover(dir, check)
+    const named = cvOwnName()
+    const part = join(dirname(dir), `.${basename(dir)}.part-${named}`)
+    const old = join(dirname(dir), `.${basename(dir)}.old-${named}-${Date.now()}`)
+    rmSync(part, { recursive: true, force: true })
+    try {
+      for (const [file, bytes] of files) {
+        const target = join(part, ...file.split('/'))
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(target, bytes)
+      }
+      const had = existsSync(dir)
+      if (had) rename(dir, old)
+      try {
+        rename(part, dir)
+      } catch (error) {
+        if (had) {
+          try {
+            rename(old, dir)
+          } catch (restore) {
+            const failed = error
+            failed.message = `${failed.message}; the old canvas could not be put back either, it waits in ${old} for the next run: ${(restore).message}`
+          }
+        }
+        throw error
+      }
+    } finally {
+      rmSync(part, { recursive: true, force: true })
+    }
+    try {
+      remove(old)
+    } catch (error) {
+      warn(`reel: the changes canvas is written, but its old copy ${old} could not be removed (the next run removes it): ${(error).message}`)
+    }
+  } finally {
+    release()
   }
 }
 
@@ -4346,14 +4523,17 @@ async function readRunFolder(runDirArg, { root, recap }) {
 //      the preview's order. Each changed screen is shown on the changes canvas (changes-canvas.ts):
 //      main's frame from git, the branch's from the hub, what changed outlined. The recapture leaves
 //      a changed frame "to draw", with its brief: `sigma to-draw` names it, and it is printed
-//      (`reel: to draw:`) for the session's model pass. The canvas goes into the feature's design
+//      (`reel: to draw:`) for the session's model pass, with the artboard the frame is in. The canvas goes into the feature's design
 //      folder under changes/. Each screen whose frame a model drew is a side-by-side scene, its
 //      frames drawn from those artboards while the video renders, then deleted: no picture is kept.
 //      A React Native story's motion clip plays after it. A frame still to draw is a row. What the
 //      preview reached and did not capture is one row: the gate captures it before merge;
-//   5. what the recapture found is kept beside the reel (sigma-pass.json). Once the model pass drew
-//      the frames, `--drawn` writes the changes canvas and the chapter again from it and from the
-//      frames as drawn, and captures nothing: a second recapture would find no tree changed.
+//   5. what the recapture found is kept beside the reel (sigma-pass.json), with the hub's HEAD. Once
+//      the model pass drew the frames, `--drawn` writes the changes canvas and the chapter again from
+//      it and from the frames as drawn, and captures nothing: a second recapture would find no tree
+//      changed. A hub whose HEAD moved since, or a recapture run since, is refused.
+// The apps' canvases are in the design folder the sigma block names, resolved from the hub as Sigma
+// resolves it; one outside the hub is refused, since main's is read from the hub's git.
 // The clips are copied beside the reel, under screens/. Sigma runs through its CLI (tools/sigma/sigma.mjs,
 // or REEL_SIGMA), its files are read, never its code. Each call leads its own process group, held
 // (held.ts) with the gate lock while this process owns it: a SIGINT or SIGTERM kills the group and
@@ -4409,6 +4589,32 @@ const sigmaReal = (p) => {
   } catch {
     return resolve(p)
   }
+}
+
+/** A path's real form: its deepest folder that exists, resolved through links, then the rest as given. */
+const sigmaRealish = (p) => {
+  const rest = []
+  for (let at = resolve(p); ; ) {
+    try {
+      return join(realpathSync(at), ...rest)
+    } catch {
+      const up = dirname(at)
+      if (up === at) return resolve(p)
+      rest.unshift(basename(at))
+      at = up
+    }
+  }
+}
+
+/**
+ * The design folder the sigma block names, from the hub, with `/` (empty: the hub itself), resolved
+ * as Sigma resolves it (src/sigma/hub.ts: `path.resolve(hub, design)`): with `./`, through `..`, or
+ * absolute. Null when it is outside the hub.
+ */
+function sigmaDesignRel(hub, design) {
+  const rel = relative(sigmaReal(hub), sigmaRealish(resolve(hub, design)))
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null
+  return rel.split(sep).join('/')
 }
 
 /** The screens chapter when no hub was given. */
@@ -4626,14 +4832,21 @@ const sigmaImageOf = (v) => {
 /** A path from the reel's folder, with `/`. */
 const sigmaFromReel = (reelDir, file) => relative(reelDir, file).split(sep).join('/')
 
+/** The hub's HEAD commit, in full; null when it has none. */
+const sigmaHeadOf = (hub) => sigmaGit(hub, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])
+
 /**
  * The pass kept beside the reel, for this hub and design folder; or why it cannot be read: there is
- * none, it is another hub's or design folder's, or a recapture ran since (its record is newer).
+ * none, it is another hub's or design folder's, the hub's HEAD moved since (the canvas it read is
+ * another commit's), or a recapture ran since (its record is newer).
  */
 function sigmaPassOf(reelDir, hub, design, root) {
   const raw = readJsonObject(join(reelDir, SIGMA_PASS_FILE))
   if (raw === null || raw.version !== 1 || !Array.isArray(raw.items) || !Array.isArray(raw.waiting) || !Array.isArray(raw.apps)) return SIGMA_NO_PASS
   if (raw.hub !== hub || raw.design !== design) return `the last facts out with --sigma here was for ${sigmaString(raw.hub) ?? 'another hub'} and ${sigmaString(raw.design) ?? 'another design folder'}: run it without --drawn for this one first`
+  const head = sigmaHeadOf(hub)
+  const was = typeof raw.head === 'string' ? raw.head : null
+  if (was !== head) return `the hub's HEAD moved since the recapture facts out recorded (from ${was?.slice(0, 12) ?? 'no commit'} to ${head?.slice(0, 12) ?? 'no commit'}): run facts out without --drawn first`
   const pass = raw
   for (const app of pass.apps) {
     const at = sigmaString(readJsonObject(app.record)?.at)
@@ -4683,6 +4896,14 @@ async function sigmaScreens({
   wait = async () => null,
 }
 ) {
+  // an older pass never stands for this run: a run that stops before its canvas, or reads no hub, leaves none
+  if (!drawn) {
+    try {
+      rmSync(join(reelDir, SIGMA_PASS_FILE), { force: true })
+    } catch (error) {
+      log(`reel: the pass an earlier facts out kept could not be removed (${(error).message}): --drawn may read it`)
+    }
+  }
   if (hubArg === null) return sigmaNotGiven()
   const item = (kind, text, fields) => ({ kind, text, cause: null, detail: null, missing: null, ...fields })
   const unread = (missing, from) => [item('not-read', 'No before and after', { missing, from })]
@@ -4706,12 +4927,13 @@ async function sigmaScreens({
   if (block === null) return unread(`Sigma is not set up in ${hub}: its grimoire.config.json has no sigma block (sigma setup --hub ${hub})`, shownConfig)
   const hubApps = sigmaAppsOf(hub, loaded.config, block)
   if (typeof hubApps === 'string') return unread(`the sigma block of ${shownConfig ?? configFile} is not valid: ${hubApps}`, shownConfig)
-  // where the apps' canvases live in the hub, as Sigma reads it (src/sigma/hub.ts)
-  const designRel = (sigmaString(block.design) ?? SIGMA_DESIGN_DEFAULT).replace(/\/+$/, '')
+  // where the apps' canvases live in the hub, as Sigma resolves it (src/sigma/hub.ts)
+  if (block.design !== undefined && (typeof block.design !== 'string' || block.design === '')) return unread(`the sigma block of ${shownConfig ?? configFile} is not valid: design must be a folder of the hub, as a string`, shownConfig)
+  const designNamed = typeof block.design === 'string' ? block.design : SIGMA_DESIGN_DEFAULT
+  const designRel = sigmaDesignRel(hub, designNamed)
+  if (designRel === null) return unread(`the sigma block's design folder ${designNamed} is outside the hub ${hub}: Sigma keeps the app canvases in the hub, where git holds main's`, shownConfig)
 
   const base = sigmaBaseOf(folder.recap)
-  // an older pass never stands for this run: a run that stops before its canvas leaves none
-  rmSync(join(reelDir, SIGMA_PASS_FILE), { force: true })
   try {
     rmSync(screens, { recursive: true, force: true })
   } catch {
@@ -4894,14 +5116,14 @@ async function sigmaScreens({
         out.push(item('preview-left', `${app.name}: ${sigmaCount(left.length, 'more state')} reached, not captured again`, { detail: `the gate captures them before merge: a preview takes ${cap}${on === null ? '' : `, on ${on}`}. Left: ${named}`, from }))
       }
       renders()
-      if (picks.length > 0) passApps.push({ app: app.name, rel: `${designRel}/${app.name}`, picks, failed, record: recordFile, recordAt: at })
+      if (picks.length > 0) passApps.push({ app: app.name, rel: designRel === '' ? app.name : `${designRel}/${app.name}`, picks, failed, record: recordFile, recordAt: at })
     }
   } finally {
     gate?.release()
   }
   if (design === null) return out
   // what the recapture found, kept for --drawn once the model pass drew the frames it left to draw
-  const pass = { version: 1, hub, design, items: out, waiting: waiting.map((w) => ({ at: out.indexOf(w.item), key: w.key, pick: w.pick, clip: w.clip })), apps: passApps }
+  const pass = { version: 1, hub, design, head: sigmaHeadOf(hub), items: out, waiting: waiting.map((w) => ({ at: out.indexOf(w.item), key: w.key, pick: w.pick, clip: w.clip })), apps: passApps }
   try {
     mkdirSync(reelDir, { recursive: true })
     writeFileSync(join(reelDir, SIGMA_PASS_FILE), `${JSON.stringify(pass, null, 2)}\n`)
@@ -4974,7 +5196,11 @@ async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log,
       const why = unlisted.get(w.key.slice(0, w.key.indexOf('/')))
       const brief = outcome.brief !== null ? `brief ${outcome.brief}` : why !== undefined ? `its brief is not known: ${why}` : 'no brief: run sigma init again, or capture the state'
       w.item.missing = `its frame is still to draw (${brief}): run the model pass on it, then facts out again with --drawn`
-      toDraw.push(`reel: to draw: ${w.key.slice(0, w.key.indexOf('/'))}/${w.pick.id} (${w.pick.platform}): ${brief}`)
+      // the artboard the frame is in: frames that share one go to one subagent of the model pass
+      const name = w.key.slice(0, w.key.indexOf('/'))
+      const rel = apps.find((app) => app.app === name)?.rel ?? name
+      const artboard = shownPath(join(hub, ...rel.split('/'), ...outcome.artboard.split('/')), root)
+      toDraw.push(`reel: to draw: ${name}/${w.pick.id} (${w.pick.platform}): ${brief}; artboard ${artboard}`)
       continue
     }
     let clip = null
@@ -8501,7 +8727,7 @@ export {
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 // the changes canvas's parts, for their tests
-export { ARTBOARD_SCRIPT, CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, changesCanvas, cvOutline, cvPidAlive, cvRecover, cvWriteFolder }
+export { ARTBOARD_SCRIPT, CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, CV_TO_DRAW, changesCanvas, cvFrame, cvFromGit, cvOutline, cvPidAlive, cvRecover, cvStartOf, cvWaits, cvWriteFolder }
 
 const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]\n       reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
@@ -9123,4 +9349,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 b2dc785d95bd5b7a8878f073668be1686d4eed23f37c0cc4dfaf223d99117e4a · body 02a3d0649925728a8b9fb91b9cf649235b0c74e8dc39c41ffa39f6a78834da1f · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 936d7cbd63fda3d09c296ee772256e22270a94af65c3d6df828b2eee62d262c4 · body 93e7617dc8e0221bbfb77358051c2410692f37b6bdb7a65541a31ed8d1fd6f0a · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

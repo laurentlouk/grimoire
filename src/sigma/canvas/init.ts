@@ -25,12 +25,12 @@
 //     `draw/pictures.json`: `sigma init --cleanup` deletes them, with the briefs and the overlays,
 //     once every frame is drawn. A failed capture keeps every picture, for `--resume`.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createFsStore } from '../capture/store.ts'
 import type { StoryResult } from '../capture/types.ts'
 import { readCaptureManifest } from '../generator/site.ts'
-import { lockBlockedMessage, processAlive, takeGateLock } from '../gate/lock.ts'
+import { lockBlockedMessage, processAlive, processStartOf, takeGateLock } from '../gate/lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
@@ -94,6 +94,10 @@ export type InitOptions = {
   /** The canvas's caps; Claude Design's by default. */
   limits?: CanvasLimits
   isAlive?: (pid: number) => boolean
+  /** When a process started, as a tag (`processStartOf` by default): what tells a run from a later process given its pid. */
+  startOf?: (pid: number) => string | null
+  /** How long a run waits for another's lock on an app's design folder before it refuses, in ms; 60 s by default. */
+  swapWait?: number
   sleep?: (ms: number) => Promise<void>
   /** Fetches an asset CDN image; Node's own by default. */
   fetch?: CdnFetch
@@ -128,19 +132,41 @@ function initSizeOf(dir: string): { files: number; bytes: number } {
   return { files, bytes }
 }
 
+/** How a leftover or a lock is told live: the pid check, and the start of a pid. */
+type InitRunCheck = { isAlive: (pid: number) => boolean; startOf: (pid: number) => string | null }
+
+/**
+ * Whether the run a leftover or a lock names still runs: its pid does, and, when the name says when
+ * it started, the process with that pid started then (else the pid was given to another). A start
+ * that cannot be read is taken as the same: what may be a live run's write is never touched.
+ */
+function initRuns(pid: number, start: string | null, { isAlive, startOf }: InitRunCheck): boolean {
+  if (!(Number.isInteger(pid) && pid > 0 && isAlive(pid))) return false
+  if (start === null) return true
+  const now = startOf(pid)
+  return now === null || now === start
+}
+
+/** A leftover's name after its prefix, `<pid>[-<start>]`: the pid, and the start when it has one (8 hex digits). */
+function initLeftoverName(rest: string): { pid: number; start: string | null } {
+  const [pid = '', start = ''] = rest.split('-')
+  return { pid: /^\d+$/.test(pid) ? Number(pid) : Number.NaN, start: /^[0-9a-f]{8}$/.test(start) ? start : null }
+}
+
 /**
  * What a run stopped mid-write left beside `target`: a half-written `.<name>.writing-*` folder is
  * removed; when `target` is gone and a `.<name>.old-*` folder holds it, it is put back first (the
- * first by name), and any other old copy removed. A leftover named after a process that still runs
- * (`isAlive`) is another run's write in progress: it is left alone, never put back or removed.
+ * first by name), and any other old copy removed. A leftover named after a run that still runs (its
+ * pid, started when its name says) is another run's write in progress: it is left alone, never put
+ * back or removed.
  */
-function initRecover(target: string, isAlive: (pid: number) => boolean): void {
+function initRecover(target: string, check: InitRunCheck): void {
   const parent = path.dirname(target)
   const name = path.basename(target)
   if (!existsSync(parent)) return
   const dead = (entry: string, prefix: string): boolean => {
-    const pid = Number(entry.slice(prefix.length).split('-')[0])
-    return !(Number.isInteger(pid) && pid > 0 && isAlive(pid))
+    const { pid, start } = initLeftoverName(entry.slice(prefix.length))
+    return !initRuns(pid, start, check)
   }
   const left = readdirSync(parent).sort()
   for (const entry of left.filter((entry) => entry.startsWith(`.${name}.writing-`) && dead(entry, `.${name}.writing-`))) rmSync(path.join(parent, entry), { recursive: true, force: true })
@@ -150,28 +176,110 @@ function initRecover(target: string, isAlive: (pid: number) => boolean): void {
   for (const entry of olds) rmSync(path.join(parent, entry), { recursive: true, force: true })
 }
 
-/** Writes `files` as the folder `target`, whole or not at all: beside it first, then swapped into its place. */
-function initWriteWhole(target: string, files: readonly { path: string; bytes: Buffer }[], pid: number): void {
-  const parent = path.dirname(target)
-  const name = path.basename(target)
-  const staging = path.join(parent, `.${name}.writing-${pid}`)
-  const old = path.join(parent, `.${name}.old-${pid}`)
-  rmSync(staging, { recursive: true, force: true })
-  rmSync(old, { recursive: true, force: true })
-  try {
-    for (const file of files) {
-      const at = path.join(staging, file.path)
-      mkdirSync(path.dirname(at), { recursive: true })
-      writeFileSync(at, file.bytes)
+/** How often a run looks at another's lock on a design folder, and how long a lock with no owner yet is a starting run's. */
+const INIT_LOCK_POLL_MS = 100
+const INIT_OWNERLESS_MS = 30_000
+
+/** Waits `ms` here, the process held: the swap it guards is synchronous. */
+const initSleep = (ms: number): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms))
+}
+
+/**
+ * Takes the lock of the folder `target`: `.<name>.lock` beside it, created only when absent
+ * (O_EXCL), holding the pid and its start. A live holder (its pid, started then) is waited for, up to
+ * `wait` ms, then refused with an error. A holder that stopped, or whose pid another process has now,
+ * loses its lock: it is moved aside, and put back if it turns out a new holder's. Returns the release.
+ */
+function initLock(target: string, pid: number, wait: number, check: InitRunCheck): () => void {
+  const file = path.join(path.dirname(target), `.${path.basename(target)}.lock`)
+  const start = check.startOf(pid)
+  const own = `${pid}${start === null ? '' : ` ${start}`}\n`
+  const deadline = Date.now() + wait
+  mkdirSync(path.dirname(target), { recursive: true })
+  for (;;) {
+    try {
+      writeFileSync(file, own, { flag: 'wx' })
+      return () => {
+        try {
+          if (readFileSync(file, 'utf8') === own) rmSync(file, { force: true })
+        } catch {
+          // Gone already: nothing to release.
+        }
+      }
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') throw error
     }
-    if (existsSync(target)) renameSync(target, old)
-    renameSync(staging, target)
-  } catch (error) {
-    rmSync(staging, { recursive: true, force: true })
-    if (!existsSync(target) && existsSync(old)) renameSync(old, target)
-    throw error
+    let text: string
+    let mtime: number
+    try {
+      text = readFileSync(file, 'utf8')
+      mtime = statSync(file).mtimeMs
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT') continue
+      throw error
+    }
+    const [pidText = '', holderStart = ''] = text.trim().split(/\s+/)
+    const holder = /^\d+$/.test(pidText) ? Number(pidText) : 0
+    const live = holder > 0 ? initRuns(holder, /^[0-9a-f]{8}$/.test(holderStart) ? holderStart : null, check) : Date.now() - mtime < INIT_OWNERLESS_MS
+    if (!live) {
+      // Moved aside, never removed in place: a run that took it meanwhile keeps it.
+      const aside = `${file}.broken-${pid}`
+      try {
+        renameSync(file, aside)
+      } catch (error) {
+        if ((error as { code?: string }).code === 'ENOENT') continue
+        throw error
+      }
+      if (readFileSync(aside, 'utf8') !== text) {
+        try {
+          linkSync(aside, file)
+        } catch {
+          // A third run took the place: the one moved aside is waited for no more.
+        }
+      }
+      rmSync(aside, { force: true })
+      continue
+    }
+    if (Date.now() >= deadline) throw new Error(`another sigma init is writing ${target} (${holder > 0 ? `pid ${holder}` : 'a run starting up'}): run it again once that one is done`)
+    initSleep(Math.min(INIT_LOCK_POLL_MS, deadline - Date.now()))
   }
-  rmSync(old, { recursive: true, force: true })
+}
+
+/**
+ * Writes `files` as the folder `target`, whole or not at all, one run at a time: under the folder's
+ * lock (initLock), after initRecover, beside it first, then swapped into its place. Its leftovers are
+ * named `.<name>.writing-<pid>-<start>` and `.<name>.old-<pid>-<start>`.
+ */
+function initWriteWhole(target: string, files: readonly { path: string; bytes: Buffer }[], pid: number, wait: number, check: InitRunCheck): void {
+  const release = initLock(target, pid, wait, check)
+  try {
+    initRecover(target, check)
+    const parent = path.dirname(target)
+    const name = path.basename(target)
+    const start = check.startOf(pid)
+    const named = start === null ? `${pid}` : `${pid}-${start}`
+    const staging = path.join(parent, `.${name}.writing-${named}`)
+    const old = path.join(parent, `.${name}.old-${named}`)
+    rmSync(staging, { recursive: true, force: true })
+    rmSync(old, { recursive: true, force: true })
+    try {
+      for (const file of files) {
+        const at = path.join(staging, file.path)
+        mkdirSync(path.dirname(at), { recursive: true })
+        writeFileSync(at, file.bytes)
+      }
+      if (existsSync(target)) renameSync(target, old)
+      renameSync(staging, target)
+    } catch (error) {
+      rmSync(staging, { recursive: true, force: true })
+      if (!existsSync(target) && existsSync(old)) renameSync(old, target)
+      throw error
+    }
+    rmSync(old, { recursive: true, force: true })
+  } finally {
+    release()
+  }
 }
 
 /** Deletes every file under `dirs` but those `keep` names, and the folders left empty; the files kept, sorted. */
@@ -221,7 +329,8 @@ function carriedThrough(app: HubApp, design: string, only: readonly string[]): {
 async function initApp(app: HubApp, hub: { hub: string; design: string }, options: InitOptions): Promise<InitApp> {
   const { capture, log, now } = options
   // A run that stopped while it swapped the folder in left it beside its place: put right first.
-  initRecover(path.join(hub.design, app.name), options.isAlive ?? processAlive)
+  const check: InitRunCheck = { isAlive: options.isAlive ?? processAlive, startOf: options.startOf ?? processStartOf }
+  initRecover(path.join(hub.design, app.name), check)
   const version = await codeVersionOf(app, hub.hub)
   const resume = options.resume || resumes(app, version.versionKey)
   const at = now().toISOString()
@@ -270,7 +379,7 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const earlier = earlierCanvasesOf(hub.design, app.name, platform)
   const output = writeCanvas(previous === null ? { ...input, earlier } : { ...input, previous, earlier })
   const target = path.join(hub.design, app.name)
-  initWriteWhole(target, output.files, options.pid)
+  initWriteWhole(target, output.files, options.pid, options.swapWait ?? 60_000, check)
   const briefs = writeBriefs(app, target, output.briefs, screenshotsOf(app.captureDir, input.stories))
 
   // The pictures the capture took: measured, then deleted (spec D1), but the screenshots the briefs name.

@@ -97,7 +97,7 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
 - **Amended by issue #254 after #283: the changes canvas shows the model's drawings.** *(2026-12-11, the rework of PR #280)* Sigma draws no element any more (D2 as amended). So:
   - **before:** main's frame of the screen, as a model drew it, read from the app's canvas in git. A frame main never drew is no before, and the page's note says so.
   - **after:** the branch's frame. The recapture leaves each changed screen "to draw", with its brief.
-  - Facts out names each frame to draw (`reel: to draw:`). The session runs the model pass on those frames, one subagent per frame, then `facts out --drawn`. That writes the canvas again from the drawings, and captures nothing.
+  - Facts out names each frame to draw (`reel: to draw:`), with its brief and its artboard. The session runs the model pass on those frames, one subagent per frame, frames that share an artboard to one, then `facts out --drawn`. That writes the canvas again from the drawings, and captures nothing.
   - A frame still to draw is shown as its dashed box, never outlined, and its brief is named. In the video it is a row, not a scene.
   - **what changed** is the two drawings compared, element by element: each element's tag, style and own text, its reference left aside. It is no longer exact to the tree: a model drew both sides.
   - A frame that shares its artboard with others, on a page past the file cap, is taken out alone.

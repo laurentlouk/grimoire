@@ -12291,6 +12291,18 @@ const processAlive = (pid) => {
   }
 }
 
+/**
+ * When the process `pid` started, as a short tag: a hash of what `ps -o lstart=` says, read in UTC.
+ * It tells a run from a later process the system gave its pid. Null when it does not run, or when
+ * `ps` cannot say (a system without it): a caller then never takes what it named for a stopped run's.
+ */
+const processStartOf = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  const read = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } })
+  const at = read.status === 0 && typeof read.stdout === 'string' ? read.stdout.trim() : ''
+  return at === '' ? null : createHash('sha256').update(at).digest('hex').slice(0, 8)
+}
+
 function readHolder(dir) {
   let text
   try {
@@ -15569,6 +15581,7 @@ async function runRecapture(options
 //     `draw/pictures.json`: `sigma init --cleanup` deletes them, with the briefs and the overlays,
 //     once every frame is drawn. A failed capture keeps every picture, for `--resume`.
 
+import { linkSync } from 'node:fs'
 
 /** Why an app is not written: not a native app, nothing captures it, or its repo is not main's clean code. */
 function initSkip(app) {
@@ -15600,18 +15613,37 @@ function initSizeOf(dir) {
 }
 
 /**
+ * Whether the run a leftover or a lock names still runs: its pid does, and, when the name says when
+ * it started, the process with that pid started then (else the pid was given to another). A start
+ * that cannot be read is taken as the same: what may be a live run's write is never touched.
+ */
+function initRuns(pid, start, { isAlive, startOf }) {
+  if (!(Number.isInteger(pid) && pid > 0 && isAlive(pid))) return false
+  if (start === null) return true
+  const now = startOf(pid)
+  return now === null || now === start
+}
+
+/** A leftover's name after its prefix, `<pid>[-<start>]`: the pid, and the start when it has one (8 hex digits). */
+function initLeftoverName(rest) {
+  const [pid = '', start = ''] = rest.split('-')
+  return { pid: /^\d+$/.test(pid) ? Number(pid) : Number.NaN, start: /^[0-9a-f]{8}$/.test(start) ? start : null }
+}
+
+/**
  * What a run stopped mid-write left beside `target`: a half-written `.<name>.writing-*` folder is
  * removed; when `target` is gone and a `.<name>.old-*` folder holds it, it is put back first (the
- * first by name), and any other old copy removed. A leftover named after a process that still runs
- * (`isAlive`) is another run's write in progress: it is left alone, never put back or removed.
+ * first by name), and any other old copy removed. A leftover named after a run that still runs (its
+ * pid, started when its name says) is another run's write in progress: it is left alone, never put
+ * back or removed.
  */
-function initRecover(target, isAlive) {
+function initRecover(target, check) {
   const parent = path.dirname(target)
   const name = path.basename(target)
   if (!existsSync(parent)) return
   const dead = (entry, prefix) => {
-    const pid = Number(entry.slice(prefix.length).split('-')[0])
-    return !(Number.isInteger(pid) && pid > 0 && isAlive(pid))
+    const { pid, start } = initLeftoverName(entry.slice(prefix.length))
+    return !initRuns(pid, start, check)
   }
   const left = readdirSync(parent).sort()
   for (const entry of left.filter((entry) => entry.startsWith(`.${name}.writing-`) && dead(entry, `.${name}.writing-`))) rmSync(path.join(parent, entry), { recursive: true, force: true })
@@ -15621,28 +15653,110 @@ function initRecover(target, isAlive) {
   for (const entry of olds) rmSync(path.join(parent, entry), { recursive: true, force: true })
 }
 
-/** Writes `files` as the folder `target`, whole or not at all: beside it first, then swapped into its place. */
-function initWriteWhole(target, files, pid) {
-  const parent = path.dirname(target)
-  const name = path.basename(target)
-  const staging = path.join(parent, `.${name}.writing-${pid}`)
-  const old = path.join(parent, `.${name}.old-${pid}`)
-  rmSync(staging, { recursive: true, force: true })
-  rmSync(old, { recursive: true, force: true })
-  try {
-    for (const file of files) {
-      const at = path.join(staging, file.path)
-      mkdirSync(path.dirname(at), { recursive: true })
-      writeFileSync(at, file.bytes)
+/** How often a run looks at another's lock on a design folder, and how long a lock with no owner yet is a starting run's. */
+const INIT_LOCK_POLL_MS = 100
+const INIT_OWNERLESS_MS = 30_000
+
+/** Waits `ms` here, the process held: the swap it guards is synchronous. */
+const initSleep = (ms) => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms))
+}
+
+/**
+ * Takes the lock of the folder `target`: `.<name>.lock` beside it, created only when absent
+ * (O_EXCL), holding the pid and its start. A live holder (its pid, started then) is waited for, up to
+ * `wait` ms, then refused with an error. A holder that stopped, or whose pid another process has now,
+ * loses its lock: it is moved aside, and put back if it turns out a new holder's. Returns the release.
+ */
+function initLock(target, pid, wait, check) {
+  const file = path.join(path.dirname(target), `.${path.basename(target)}.lock`)
+  const start = check.startOf(pid)
+  const own = `${pid}${start === null ? '' : ` ${start}`}\n`
+  const deadline = Date.now() + wait
+  mkdirSync(path.dirname(target), { recursive: true })
+  for (;;) {
+    try {
+      writeFileSync(file, own, { flag: 'wx' })
+      return () => {
+        try {
+          if (readFileSync(file, 'utf8') === own) rmSync(file, { force: true })
+        } catch {
+          // Gone already: nothing to release.
+        }
+      }
+    } catch (error) {
+      if ((error).code !== 'EEXIST') throw error
     }
-    if (existsSync(target)) renameSync(target, old)
-    renameSync(staging, target)
-  } catch (error) {
-    rmSync(staging, { recursive: true, force: true })
-    if (!existsSync(target) && existsSync(old)) renameSync(old, target)
-    throw error
+    let text
+    let mtime
+    try {
+      text = readFileSync(file, 'utf8')
+      mtime = statSync(file).mtimeMs
+    } catch (error) {
+      if ((error).code === 'ENOENT') continue
+      throw error
+    }
+    const [pidText = '', holderStart = ''] = text.trim().split(/\s+/)
+    const holder = /^\d+$/.test(pidText) ? Number(pidText) : 0
+    const live = holder > 0 ? initRuns(holder, /^[0-9a-f]{8}$/.test(holderStart) ? holderStart : null, check) : Date.now() - mtime < INIT_OWNERLESS_MS
+    if (!live) {
+      // Moved aside, never removed in place: a run that took it meanwhile keeps it.
+      const aside = `${file}.broken-${pid}`
+      try {
+        renameSync(file, aside)
+      } catch (error) {
+        if ((error).code === 'ENOENT') continue
+        throw error
+      }
+      if (readFileSync(aside, 'utf8') !== text) {
+        try {
+          linkSync(aside, file)
+        } catch {
+          // A third run took the place: the one moved aside is waited for no more.
+        }
+      }
+      rmSync(aside, { force: true })
+      continue
+    }
+    if (Date.now() >= deadline) throw new Error(`another sigma init is writing ${target} (${holder > 0 ? `pid ${holder}` : 'a run starting up'}): run it again once that one is done`)
+    initSleep(Math.min(INIT_LOCK_POLL_MS, deadline - Date.now()))
   }
-  rmSync(old, { recursive: true, force: true })
+}
+
+/**
+ * Writes `files` as the folder `target`, whole or not at all, one run at a time: under the folder's
+ * lock (initLock), after initRecover, beside it first, then swapped into its place. Its leftovers are
+ * named `.<name>.writing-<pid>-<start>` and `.<name>.old-<pid>-<start>`.
+ */
+function initWriteWhole(target, files, pid, wait, check) {
+  const release = initLock(target, pid, wait, check)
+  try {
+    initRecover(target, check)
+    const parent = path.dirname(target)
+    const name = path.basename(target)
+    const start = check.startOf(pid)
+    const named = start === null ? `${pid}` : `${pid}-${start}`
+    const staging = path.join(parent, `.${name}.writing-${named}`)
+    const old = path.join(parent, `.${name}.old-${named}`)
+    rmSync(staging, { recursive: true, force: true })
+    rmSync(old, { recursive: true, force: true })
+    try {
+      for (const file of files) {
+        const at = path.join(staging, file.path)
+        mkdirSync(path.dirname(at), { recursive: true })
+        writeFileSync(at, file.bytes)
+      }
+      if (existsSync(target)) renameSync(target, old)
+      renameSync(staging, target)
+    } catch (error) {
+      rmSync(staging, { recursive: true, force: true })
+      if (!existsSync(target) && existsSync(old)) renameSync(old, target)
+      throw error
+    }
+    rmSync(old, { recursive: true, force: true })
+  } finally {
+    release()
+  }
 }
 
 /** Deletes every file under `dirs` but those `keep` names, and the folders left empty; the files kept, sorted. */
@@ -15692,7 +15806,8 @@ function carriedThrough(app, design, only) {
 async function initApp(app, hub, options) {
   const { capture, log, now } = options
   // A run that stopped while it swapped the folder in left it beside its place: put right first.
-  initRecover(path.join(hub.design, app.name), options.isAlive ?? processAlive)
+  const check = { isAlive: options.isAlive ?? processAlive, startOf: options.startOf ?? processStartOf }
+  initRecover(path.join(hub.design, app.name), check)
   const version = await codeVersionOf(app, hub.hub)
   const resume = options.resume || resumes(app, version.versionKey)
   const at = now().toISOString()
@@ -15741,7 +15856,7 @@ async function initApp(app, hub, options) {
   const earlier = earlierCanvasesOf(hub.design, app.name, platform)
   const output = writeCanvas(previous === null ? { ...input, earlier } : { ...input, previous, earlier })
   const target = path.join(hub.design, app.name)
-  initWriteWhole(target, output.files, options.pid)
+  initWriteWhole(target, output.files, options.pid, options.swapWait ?? 60_000, check)
   const briefs = writeBriefs(app, target, output.briefs, screenshotsOf(app.captureDir, input.stories))
 
   // The pictures the capture took: measured, then deleted (spec D1), but the screenshots the briefs name.
@@ -18039,9 +18154,9 @@ export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit,
 // The code-improvement report (spec D9): what the Design System flags.
 export { codeImprovements, renderedLookOf, styledBoxOf }
 // A model draws every frame (issue #283): its brief, the frames still to draw, the compare.
-export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
+export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
 export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
-export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
+export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
 
@@ -18857,4 +18972,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 c223c2a89306ade3f1ed91b487c7992b2f4442b10ece18b5e118f8fde8c1845c · body d93d17e7de8d53116dadbce5da4509483e02f3849345269d9783904f93a6c51d · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 c3311039a6abb053dde870fb520ebc79c4587b38ccacfc59b95e199ace471572 · body b9a3fed1f5eeedbd4741ff8014c934639d38525aedfa5d8e35f65f67e099b698 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

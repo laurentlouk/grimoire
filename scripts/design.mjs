@@ -1057,4 +1057,4 @@ export function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))
-// grimoire build · sha256 1154eaa74760b34665d4e49e2277a5faad1553aa122e3a9a519533c11a67bbcf · body 74f510dbc36d90999cc101b054ad06740b85b5fedef0930fed20924c458935b4 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/design/check.ts src/design/pack.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 da22efa76b2b730bbfe7c28e4098980569a47e04d5af8d44b3a6bafdf127b89a · body 74f510dbc36d90999cc101b054ad06740b85b5fedef0930fed20924c458935b4 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/design/check.ts src/design/pack.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build

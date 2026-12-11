@@ -105,8 +105,8 @@ test('an after still to draw is shown as its box, never outlined, its brief name
   const briefs = new Map([['home', '/hub/captures/shop/draw/home/index.json']])
   const { files, outcomes } = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main, mainFrom: 'main at 1a2b3c4', branch, picks: [pickOf('home'), pickOf('cart')], failed: [], briefs }], AT)
   assert.deepEqual(Object.fromEntries(outcomes), {
-    'shop/ios/home': { shown: true, before: 'changes/shop.home.before.dc.html', noBefore: null, after: 'changes/shop.home.after.dc.html', w: 390, h: 844, outlined: [], toDraw: true, brief: '/hub/captures/shop/draw/home/index.json' },
-    'shop/ios/cart': { shown: true, before: null, noBefore: 'main never drew it', after: 'changes/shop.cart.after.dc.html', w: 390, h: 844, outlined: [], toDraw: false, brief: null },
+    'shop/ios/home': { shown: true, before: 'changes/shop.home.before.dc.html', noBefore: null, after: 'changes/shop.home.after.dc.html', artboard: 'screens/project/home.dc.html', w: 390, h: 844, outlined: [], toDraw: true, brief: '/hub/captures/shop/draw/home/index.json' },
+    'shop/ios/cart': { shown: true, before: null, noBefore: 'main never drew it', after: 'changes/shop.cart.after.dc.html', artboard: 'screens/project/cart.dc.html', w: 390, h: 844, outlined: [], toDraw: false, brief: null },
   })
   // both sides as they are: the box Sigma wrote, unmarked; main's own box is never a before
   assert.equal(files.get('shop.home.before.dc.html').toString('utf8'), home)
@@ -133,7 +133,7 @@ test('a frame that shares its artboard (a sheet) is taken out alone, sized from 
       .replace(`data-props='{"$preview":{"width":390,"height":844}}'`, `data-props='{"$preview":{"width":390,"height":900}}'`)
   assert.equal(files.get('shop.list--b.before.dc.html').toString('utf8'), alone(list(row('Two'))))
   assert.equal(files.get('shop.list--b.after.dc.html').toString('utf8'), marked(alone(list(row('Two, edited'))), ['<div style="padding: 12px">Two, edited', '<div data-sigma-changed="changed" style="padding: 12px">Two, edited']))
-  assert.deepEqual(outcomes.get('shop/ios/list--b'), { shown: true, before: 'changes/shop.list--b.before.dc.html', noBefore: null, after: 'changes/shop.list--b.after.dc.html', w: 390, h: 900, outlined: ['0.0.0'], toDraw: false, brief: null })
+  assert.deepEqual(outcomes.get('shop/ios/list--b'), { shown: true, before: 'changes/shop.list--b.before.dc.html', noBefore: null, after: 'changes/shop.list--b.after.dc.html', artboard: 'screens/project/list.dc.html', w: 390, h: 900, outlined: ['0.0.0'], toDraw: false, brief: null })
 
   // main's canvas names an artboard that holds no frame of the state: no before, and the note says why
   const unreadable = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main: app(sheet('')), mainFrom: 'main at 1a2b3c4', branch: app(after), picks: [pickOf('list--b')], failed: [] }], AT)
@@ -184,7 +184,7 @@ test('a restore that fails too keeps the first error, names the second, and the 
     renameSync(from, to)
   }
   assert.throws(() => reel.cvWriteFolder(dir, files, { rename: failing }), (error) => {
-    assert.match(error.message, /^EXDEV: the new canvas could not go in; the old canvas could not be put back either, it waits in \S+\.changes\.old-\d+-\d+ for the next run: EBUSY: the old canvas could not come back$/)
+    assert.match(error.message, /^EXDEV: the new canvas could not go in; the old canvas could not be put back either, it waits in \S+\.changes\.old-\d+-[0-9a-f]{8}-\d+ for the next run: EBUSY: the old canvas could not come back$/)
     return true
   })
   assert.ok(!existsSync(dir))
@@ -206,7 +206,7 @@ test('an old copy that cannot be removed once the canvas is in place is a warnin
   reel.cvWriteFolder(dir, new Map([['canvas.json', Buffer.from('the new canvas')]]), { remove, warn: (line) => warned.push(line) })
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'the new canvas')
   assert.equal(warned.length, 1)
-  assert.match(warned[0], /^reel: the changes canvas is written, but its old copy \S+\.changes\.old-\d+-\d+ could not be removed \(the next run removes it\): EPERM: not removed$/)
+  assert.match(warned[0], /^reel: the changes canvas is written, but its old copy \S+\.changes\.old-\d+-[0-9a-f]{8}-\d+ could not be removed \(the next run removes it\): EPERM: not removed$/)
   // this run still runs: its old copy is kept; the next run removes it
   reel.cvRecover(dir)
   assert.equal(readdirSync(design).length, 2)
@@ -318,4 +318,115 @@ test('a canvas with nothing to draw is a note, and keeps the canvas it was publi
   assert.equal(outcomes.size, 0)
   assert.deepEqual(JSON.parse(files.get('canvas.json').toString('utf8')).notes, { nothing: { x: 0, y: 0, w: 360, text: reel.CV_NOTHING } })
   assert.deepEqual(JSON.parse(files.get('design.json').toString('utf8')), { schema: 1, spec: null, canvas: synced, assets: {}, boards: {} })
+})
+
+test("a second model pass's noise outlines nothing: properties reordered, colour case and short hex, spacing, re-wrapped text; a colour changed is outlined", () => {
+  const before = board(list('  <div style="padding: 12px; color: #FFF; background-color:#1A2B3C">Apples and\n    pears</div>', row('Bread')))
+  const after = board(list('  <div style="BACKGROUND-COLOR: #1a2b3c;color:#ffffff ;  padding:12px;">Apples   and pears</div>', row('Bread')))
+  assert.deepEqual(reel.cvOutline(before, after), { html: after, outlined: [], coarse: false })
+  // a colour that is another colour, short or long, is a change
+  const recoloured = board(list('  <div style="padding: 12px; color: #FFE; background-color:#1A2B3C">Apples and pears</div>', row('Bread')))
+  const drawn = reel.cvOutline(before, recoloured)
+  assert.deepEqual(drawn.outlined, ['0.0'])
+  assert.equal(drawn.html, marked(recoloured, ['<div style="padding: 12px; color: #FFE', '<div data-sigma-changed="changed" style="padding: 12px; color: #FFE']))
+  // so is a word changed, or one property more
+  assert.deepEqual(reel.cvOutline(before, board(list('  <div style="padding: 12px; color: #fff; background-color: #1a2b3c">Apples and plums</div>', row('Bread')))).outlined, ['0.0'])
+  assert.deepEqual(reel.cvOutline(before, board(list('  <div style="padding: 12px; color: #fff; background-color: #1a2b3c; margin: 0">Apples and pears</div>', row('Bread')))).outlined, ['0.0'])
+})
+
+test('a frame Sigma writes to draw is read as Sigma writes it: its mark, its escaped name, its size; once drawn, it waits no more', async () => {
+  const sigma = await import('../../sigma/sigma.mjs')
+  assert.equal(reel.CV_TO_DRAW, sigma.TO_DRAW_MARK)
+  const box = sigma.toDrawFrame('promo&code', 'Checkout · Promo <code>', 390, 900)
+  const html = board(box)
+  assert.deepEqual(reel.cvFrame(html, 'promo&code'), { html: box, toDraw: true })
+  assert.equal(reel.cvWaits(html), true)
+  assert.equal(sigma.frameToDraw(html, 'promo&code'), true)
+  // on a sheet, beside a drawn frame, it is taken out alone at its own size
+  const sheet = board(`<div style="width: 860px; height: 900px; display: flex; gap: 80px">\n  ${frame('home', list(row('Apples')))}\n  ${box}\n</div>`)
+  const app = appFiles([['home', 'list.dc.html', sheet, 860, 900], ['promo&code', 'list.dc.html', sheet, 860, 900]])
+  const { outcomes } = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main: appFiles([]), mainFrom: 'main at 1a2b3c4', branch: app, picks: [pickOf('promo&code', true)], failed: [], briefs: new Map() }], AT)
+  assert.deepEqual(outcomes.get('shop/ios/promo&code'), { shown: true, before: null, noBefore: 'none, a new screen', after: 'changes/shop.promo-code.after.dc.html', artboard: 'screens/project/list.dc.html', w: 390, h: 900, outlined: [], toDraw: true, brief: null })
+  // the model drew it: the mark is gone from its tag, and the artboard waits on nothing
+  const drawn = html.replace(` ${sigma.TO_DRAW_MARK}`, '')
+  assert.deepEqual(reel.cvFrame(drawn, 'promo&code'), { html: box.replace(` ${sigma.TO_DRAW_MARK}`, ''), toDraw: false })
+  assert.equal(reel.cvWaits(drawn), false)
+  assert.equal(sigma.frameToDraw(drawn, 'promo&code'), false)
+})
+
+/** A tag a leftover's name carries for a start no process had. */
+const NO_START = '00000000'
+
+test('a leftover named after a live pid that started at another time (the pid reused) is a stopped run’s; one whose start cannot be read is left alone', () => {
+  const own = reel.cvStartOf(process.pid)
+  assert.match(own, /^[0-9a-f]{8}$/)
+  assert.notEqual(own, NO_START)
+  assert.equal(reel.cvStartOf(deadPid()), null)
+  // a pid that runs, but the leftover's start is another's: the run that left it stopped
+  const design = temp('design')
+  leftover(design, `.changes.old-${process.pid}-${NO_START}-1765447200000`, 'a stopped run’s old canvas')
+  leftover(design, `.changes.part-${process.pid}-${NO_START}`, 'half a canvas')
+  reel.cvRecover(path.join(design, 'changes'))
+  assert.deepEqual(readdirSync(design), ['changes'])
+  assert.equal(readFileSync(path.join(design, 'changes', 'canvas.json'), 'utf8'), 'a stopped run’s old canvas')
+  // the same pid and start: this run's write, left alone
+  const live = temp('design')
+  leftover(live, `.changes.old-${process.pid}-${own}-1765447200000`, 'the live run’s old canvas')
+  reel.cvRecover(path.join(live, 'changes'))
+  assert.deepEqual(readdirSync(live), [`.changes.old-${process.pid}-${own}-1765447200000`])
+  // a start that cannot be read is no proof the run stopped: left alone
+  const unknown = temp('design')
+  leftover(unknown, `.changes.old-${process.pid}-${NO_START}-1765447200000`, 'maybe a live run’s')
+  reel.cvRecover(path.join(unknown, 'changes'), { startOf: () => null })
+  assert.deepEqual(readdirSync(unknown), [`.changes.old-${process.pid}-${NO_START}-1765447200000`])
+})
+
+/** A process that runs `ms` and is no child of this one (its end is seen while this one waits): its pid. */
+const writerFor = (ms) =>
+  Number(
+    spawnSync(process.execPath, ['-e', `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${ms})'], { detached: true, stdio: 'ignore' }); c.unref(); process.stdout.write(String(c.pid))`], { encoding: 'utf8' }).stdout,
+  )
+
+test('two writers never swap at once: a live writer’s lock is waited for, then refused; one that ends is waited out; a stopped one’s, or a reused pid’s, is broken', () => {
+  const design = temp('design')
+  const dir = path.join(design, 'changes')
+  const lock = path.join(design, '.changes.lock')
+  const files = (text) => new Map([['canvas.json', Buffer.from(text)]])
+  // a live writer holds it: refused once the wait is over, nothing written, its lock kept
+  writeFileSync(lock, `${process.pid} ${reel.cvStartOf(process.pid)}\n`)
+  assert.throws(() => reel.cvWriteFolder(dir, files('refused'), { wait: 0 }), { message: `another video out is writing the changes canvas ${dir} (pid ${process.pid}): run facts out again once it is done` })
+  assert.deepEqual(readdirSync(design), ['.changes.lock'])
+  // a writer that ends while this one waits: its lock is taken then
+  const writer = writerFor(400)
+  writeFileSync(lock, `${writer} ${reel.cvStartOf(writer)}\n`)
+  reel.cvWriteFolder(dir, files('after the wait'), { wait: 20000 })
+  assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'after the wait')
+  assert.deepEqual(readdirSync(design), ['changes'])
+  // a stopped writer's lock, and a live pid that is another process than the lock's: broken
+  for (const holder of [`${deadPid()} ${NO_START}`, `${process.pid} ${NO_START}`]) {
+    writeFileSync(lock, `${holder}\n`)
+    reel.cvWriteFolder(dir, files(holder), { wait: 0 })
+    assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), holder)
+    assert.deepEqual(readdirSync(design), ['changes'])
+  }
+})
+
+test("main's canvas is read from git with its folder taken literally: a name that reads as pathspec magic; never from outside the hub", () => {
+  const hub = temp('hub')
+  const git = (...args) => assert.equal(spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd: hub }).status, 0)
+  git('init', '-q', '-b', 'main')
+  // `:art` read as a pathspec is `art`: its colon the start of magic
+  for (const folder of [':art', 'art']) {
+    mkdirSync(path.join(hub, folder, 'shop', 'screens', 'project'), { recursive: true })
+    writeFileSync(path.join(hub, folder, 'shop', 'sigma.json'), `{"from":"${folder}"}`)
+    writeFileSync(path.join(hub, folder, 'shop', 'screens', 'project', 'canvas.json'), '{}')
+  }
+  git('add', '.')
+  git('commit', '-q', '-m', 'main')
+  const read = reel.cvFromGit(hub, ':art/shop')
+  assert.equal(typeof read, 'object', read)
+  assert.deepEqual([...read.files.keys()].sort(), ['screens/project/canvas.json', 'sigma.json'])
+  assert.equal(read.files.get('sigma.json').toString('utf8'), '{"from":":art"}')
+  // a folder that climbs out of the hub, or an absolute one, is never read
+  for (const rel of ['../shop', 'art/../../shop', '/shop']) assert.equal(reel.cvFromGit(hub, rel), `the app canvas's folder ${rel} is not inside the hub: main's canvas is read from the hub's git`)
 })

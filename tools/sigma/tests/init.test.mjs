@@ -662,6 +662,45 @@ test('a design folder a stopped run moved aside is put back before the capture, 
   assert.equal(readFileSync(path.join(design, 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
 })
 
+test('a leftover named after a live pid that started at another time (the pid reused) is a stopped run’s: put back; with its own start, a live run’s', { skip: NEEDS_DEPS }, async () => {
+  const own = sigma.processStartOf(process.pid)
+  assert.match(own, /^[0-9a-f]{8}$/)
+  assert.equal(sigma.processStartOf(deadPid()), null)
+  for (const [tag, kept] of [['00000000', false], [own, true]]) {
+    const app = initApp()
+    const { hub, dir } = initHub(app)
+    const design = path.join(hub, 'sigma', 'design')
+    const left = `.mobile.old-${process.pid}-${tag}`
+    mkdirSync(path.join(design, left), { recursive: true })
+    writeFileSync(path.join(design, left, 'sigma.json'), '{"version":1}\n')
+    const { report } = await init(hub, initCapture(dir, app, [], { stops: 2 }))
+    assert.equal(report.status, 'failed')
+    // a reused pid's copy comes back as the app's folder; this run's own is never touched
+    assert.deepEqual(readdirSync(design).sort(), kept ? [left] : ['mobile'])
+    assert.equal(readFileSync(path.join(design, kept ? left : 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
+  }
+})
+
+test('two runs never swap the design folder at once: a live run’s lock refuses this one past its wait; a stopped run’s is broken', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  const design = path.join(hub, 'sigma', 'design')
+  const lock = path.join(design, '.mobile.lock')
+  mkdirSync(design, { recursive: true })
+  writeFileSync(lock, `${process.pid} ${sigma.processStartOf(process.pid)}\n`)
+  const { report } = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
+  assert.equal(report.status, 'failed')
+  assert.equal(report.message, `mobile: another sigma init is writing ${path.join(design, 'mobile')} (pid ${process.pid}): run it again once that one is done: nothing written`)
+  assert.deepEqual(readdirSync(design), ['.mobile.lock'])
+  // its holder stopped, or its pid is another process's now: the lock is broken, the folder written
+  for (const holder of [`${deadPid()} 00000000`, `${process.pid} 00000000`]) {
+    writeFileSync(lock, `${holder}\n`)
+    const again = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
+    assert.equal(again.report.status, 'done', again.text)
+    assert.deepEqual(readdirSync(design), ['mobile'])
+  }
+})
+
 // ── After init: a recapture rewrites only the states whose tree hash changed (spec D1) ────────────
 
 const PILL = 'components/atoms/pill/pill.tsx'

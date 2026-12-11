@@ -9,6 +9,8 @@
 //  behind a live holder up to its wait, breaks the lock of a holder that is gone (or of a taker that
 //  died before writing its owner), and otherwise reports BLOCKED, naming the holder.
 
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -40,6 +42,18 @@ export const processAlive = (pid: number): boolean => {
   } catch (error) {
     return (error as { code?: string }).code === 'EPERM'
   }
+}
+
+/**
+ * When the process `pid` started, as a short tag: a hash of what `ps -o lstart=` says, read in UTC.
+ * It tells a run from a later process the system gave its pid. Null when it does not run, or when
+ * `ps` cannot say (a system without it): a caller then never takes what it named for a stopped run's.
+ */
+export const processStartOf = (pid: number): string | null => {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  const read = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } })
+  const at = read.status === 0 && typeof read.stdout === 'string' ? read.stdout.trim() : ''
+  return at === '' ? null : createHash('sha256').update(at).digest('hex').slice(0, 8)
 }
 
 function readHolder(dir: string): GateLockHolder | null {

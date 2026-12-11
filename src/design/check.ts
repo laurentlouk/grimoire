@@ -22,8 +22,8 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { CHANGES_DIR } from './changes-dir.ts'
 import { fileURLToPath } from 'node:url'
+import { CHANGES_DIR } from './changes-dir.ts'
 import {
   ASSETS_DIR, BLOB_PREFIX, DS_DIR, INDEX_FILE, SIDECAR_FILE, STATE_REF, assetFiles, canonicalRef, canvasFiles, isRecord, isTextFile,
   readIndex, readSidecar, references, resolveRef, showsOnCanvas, splitRef,

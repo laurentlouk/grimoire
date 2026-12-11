@@ -16,14 +16,17 @@
 //      the preview's order. Each changed screen is shown on the changes canvas (changes-canvas.ts):
 //      main's frame from git, the branch's from the hub, what changed outlined. The recapture leaves
 //      a changed frame "to draw", with its brief: `sigma to-draw` names it, and it is printed
-//      (`reel: to draw:`) for the session's model pass. The canvas goes into the feature's design
+//      (`reel: to draw:`) for the session's model pass, with the artboard the frame is in. The canvas goes into the feature's design
 //      folder under changes/. Each screen whose frame a model drew is a side-by-side scene, its
 //      frames drawn from those artboards while the video renders, then deleted: no picture is kept.
 //      A React Native story's motion clip plays after it. A frame still to draw is a row. What the
 //      preview reached and did not capture is one row: the gate captures it before merge;
-//   5. what the recapture found is kept beside the reel (sigma-pass.json). Once the model pass drew
-//      the frames, `--drawn` writes the changes canvas and the chapter again from it and from the
-//      frames as drawn, and captures nothing: a second recapture would find no tree changed.
+//   5. what the recapture found is kept beside the reel (sigma-pass.json), with the hub's HEAD. Once
+//      the model pass drew the frames, `--drawn` writes the changes canvas and the chapter again from
+//      it and from the frames as drawn, and captures nothing: a second recapture would find no tree
+//      changed. A hub whose HEAD moved since, or a recapture run since, is refused.
+// The apps' canvases are in the design folder the sigma block names, resolved from the hub as Sigma
+// resolves it; one outside the hub is refused, since main's is read from the hub's git.
 // The clips are copied beside the reel, under screens/. Sigma runs through its CLI (tools/sigma/sigma.mjs,
 // or REEL_SIGMA), its files are read, never its code. Each call leads its own process group, held
 // (held.ts) with the gate lock while this process owns it: a SIGINT or SIGTERM kills the group and
@@ -31,7 +34,7 @@
 // that cannot run, the chapter says why. Nothing is guessed.
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { RUN_FILES, readJsonObject, shownPath } from './run-folder.ts'
 import type { Json, RunFolder } from './run-folder.ts'
@@ -102,6 +105,32 @@ const sigmaReal = (p: string): string => {
   } catch {
     return resolve(p)
   }
+}
+
+/** A path's real form: its deepest folder that exists, resolved through links, then the rest as given. */
+const sigmaRealish = (p: string): string => {
+  const rest: string[] = []
+  for (let at = resolve(p); ; ) {
+    try {
+      return join(realpathSync(at), ...rest)
+    } catch {
+      const up = dirname(at)
+      if (up === at) return resolve(p)
+      rest.unshift(basename(at))
+      at = up
+    }
+  }
+}
+
+/**
+ * The design folder the sigma block names, from the hub, with `/` (empty: the hub itself), resolved
+ * as Sigma resolves it (src/sigma/hub.ts: `path.resolve(hub, design)`): with `./`, through `..`, or
+ * absolute. Null when it is outside the hub.
+ */
+export function sigmaDesignRel(hub: string, design: string): string | null {
+  const rel = relative(sigmaReal(hub), sigmaRealish(resolve(hub, design)))
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null
+  return rel.split(sep).join('/')
 }
 
 /** The screens chapter when no hub was given. */
@@ -337,19 +366,26 @@ type SigmaPassApp = { app: string; rel: string; picks: CvPick[]; failed: CvAppIn
 
 /**
  * What a recapture found, kept beside the reel (SIGMA_PASS_FILE) for `--drawn`: the hub and design
- * folder it was for, the chapter's items as they stood before the canvas, the screens waiting for it
- * (each by its item's place), and the apps they belong to.
+ * folder it was for, the hub's HEAD then (null: no commit), the chapter's items as they stood before
+ * the canvas, the screens waiting for it (each by its item's place), and the apps they belong to.
  */
-type SigmaPass = { version: 1; hub: string; design: string; items: SigmaItem[]; waiting: { at: number; key: string; pick: CvPick; clip: string | null }[]; apps: SigmaPassApp[] }
+type SigmaPass = { version: 1; hub: string; design: string; head: string | null; items: SigmaItem[]; waiting: { at: number; key: string; pick: CvPick; clip: string | null }[]; apps: SigmaPassApp[] }
+
+/** The hub's HEAD commit, in full; null when it has none. */
+const sigmaHeadOf = (hub: string): string | null => sigmaGit(hub, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])
 
 /**
  * The pass kept beside the reel, for this hub and design folder; or why it cannot be read: there is
- * none, it is another hub's or design folder's, or a recapture ran since (its record is newer).
+ * none, it is another hub's or design folder's, the hub's HEAD moved since (the canvas it read is
+ * another commit's), or a recapture ran since (its record is newer).
  */
 function sigmaPassOf(reelDir: string, hub: string, design: string, root: string): SigmaPass | string {
   const raw = readJsonObject(join(reelDir, SIGMA_PASS_FILE))
   if (raw === null || raw.version !== 1 || !Array.isArray(raw.items) || !Array.isArray(raw.waiting) || !Array.isArray(raw.apps)) return SIGMA_NO_PASS
   if (raw.hub !== hub || raw.design !== design) return `the last facts out with --sigma here was for ${sigmaString(raw.hub) ?? 'another hub'} and ${sigmaString(raw.design) ?? 'another design folder'}: run it without --drawn for this one first`
+  const head = sigmaHeadOf(hub)
+  const was = typeof raw.head === 'string' ? raw.head : null
+  if (was !== head) return `the hub's HEAD moved since the recapture facts out recorded (from ${was?.slice(0, 12) ?? 'no commit'} to ${head?.slice(0, 12) ?? 'no commit'}): run facts out without --drawn first`
   const pass = raw as unknown as SigmaPass
   for (const app of pass.apps) {
     const at = sigmaString(readJsonObject(app.record)?.at)
@@ -408,6 +444,14 @@ export async function sigmaScreens({
   log: (line: string) => void
   wait?: () => Promise<number | null>
 }): Promise<SigmaItem[]> {
+  // an older pass never stands for this run: a run that stops before its canvas, or reads no hub, leaves none
+  if (!drawn) {
+    try {
+      rmSync(join(reelDir, SIGMA_PASS_FILE), { force: true })
+    } catch (error) {
+      log(`reel: the pass an earlier facts out kept could not be removed (${(error as Error).message}): --drawn may read it`)
+    }
+  }
   if (hubArg === null) return sigmaNotGiven()
   const item = (kind: string, text: string, fields: { cause?: string | null; detail?: string | null; missing?: string | null; from: string | null; screen?: SigmaShot }): SigmaItem => ({ kind, text, cause: null, detail: null, missing: null, ...fields })
   const unread = (missing: string, from: string | null) => [item('not-read', 'No before and after', { missing, from })]
@@ -431,12 +475,13 @@ export async function sigmaScreens({
   if (block === null) return unread(`Sigma is not set up in ${hub}: its grimoire.config.json has no sigma block (sigma setup --hub ${hub})`, shownConfig)
   const hubApps = sigmaAppsOf(hub, loaded.config, block)
   if (typeof hubApps === 'string') return unread(`the sigma block of ${shownConfig ?? configFile} is not valid: ${hubApps}`, shownConfig)
-  // where the apps' canvases live in the hub, as Sigma reads it (src/sigma/hub.ts)
-  const designRel = (sigmaString(block.design) ?? SIGMA_DESIGN_DEFAULT).replace(/\/+$/, '')
+  // where the apps' canvases live in the hub, as Sigma resolves it (src/sigma/hub.ts)
+  if (block.design !== undefined && (typeof block.design !== 'string' || block.design === '')) return unread(`the sigma block of ${shownConfig ?? configFile} is not valid: design must be a folder of the hub, as a string`, shownConfig)
+  const designNamed = typeof block.design === 'string' ? block.design : SIGMA_DESIGN_DEFAULT
+  const designRel = sigmaDesignRel(hub, designNamed)
+  if (designRel === null) return unread(`the sigma block's design folder ${designNamed} is outside the hub ${hub}: Sigma keeps the app canvases in the hub, where git holds main's`, shownConfig)
 
   const base = sigmaBaseOf(folder.recap)
-  // an older pass never stands for this run: a run that stops before its canvas leaves none
-  rmSync(join(reelDir, SIGMA_PASS_FILE), { force: true })
   try {
     rmSync(screens, { recursive: true, force: true })
   } catch {
@@ -619,14 +664,14 @@ export async function sigmaScreens({
         out.push(item('preview-left', `${app.name}: ${sigmaCount(left.length, 'more state')} reached, not captured again`, { detail: `the gate captures them before merge: a preview takes ${cap}${on === null ? '' : `, on ${on}`}. Left: ${named}`, from }))
       }
       renders()
-      if (picks.length > 0) passApps.push({ app: app.name, rel: `${designRel}/${app.name}`, picks, failed, record: recordFile, recordAt: at })
+      if (picks.length > 0) passApps.push({ app: app.name, rel: designRel === '' ? app.name : `${designRel}/${app.name}`, picks, failed, record: recordFile, recordAt: at })
     }
   } finally {
     gate?.release()
   }
   if (design === null) return out
   // what the recapture found, kept for --drawn once the model pass drew the frames it left to draw
-  const pass: SigmaPass = { version: 1, hub, design, items: out, waiting: waiting.map((w) => ({ at: out.indexOf(w.item), key: w.key, pick: w.pick, clip: w.clip })), apps: passApps }
+  const pass: SigmaPass = { version: 1, hub, design, head: sigmaHeadOf(hub), items: out, waiting: waiting.map((w) => ({ at: out.indexOf(w.item), key: w.key, pick: w.pick, clip: w.clip })), apps: passApps }
   try {
     mkdirSync(reelDir, { recursive: true })
     writeFileSync(join(reelDir, SIGMA_PASS_FILE), `${JSON.stringify(pass, null, 2)}\n`)
@@ -699,7 +744,11 @@ async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log,
       const why = unlisted.get(w.key.slice(0, w.key.indexOf('/')))
       const brief = outcome.brief !== null ? `brief ${outcome.brief}` : why !== undefined ? `its brief is not known: ${why}` : 'no brief: run sigma init again, or capture the state'
       w.item.missing = `its frame is still to draw (${brief}): run the model pass on it, then facts out again with --drawn`
-      toDraw.push(`reel: to draw: ${w.key.slice(0, w.key.indexOf('/'))}/${w.pick.id} (${w.pick.platform}): ${brief}`)
+      // the artboard the frame is in: frames that share one go to one subagent of the model pass
+      const name = w.key.slice(0, w.key.indexOf('/'))
+      const rel = apps.find((app) => app.app === name)?.rel ?? name
+      const artboard = shownPath(join(hub, ...rel.split('/'), ...outcome.artboard.split('/')), root)
+      toDraw.push(`reel: to draw: ${name}/${w.pick.id} (${w.pick.platform}): ${brief}; artboard ${artboard}`)
       continue
     }
     let clip: string | null = null

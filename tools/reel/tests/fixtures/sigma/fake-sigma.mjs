@@ -10,7 +10,8 @@
 //     FAKE_SIGMA_RECORD (JSON) is merged into the
 //     record, as a preview's `preview`, `left` and `stale`. FAKE_SIGMA_DESIGN names the canvases the
 //     recapture draws again: its <app>/ takes the place of the hub's sigma/design/<app>/, as Sigma
-//     rewrites the app's canvas from the new trees (empty: the app canvas is gone);
+//     rewrites the app's canvas from the new trees (empty: the app canvas is gone). The app's canvas
+//     is in the design folder the hub's sigma block names, resolved from the hub as Sigma does;
 //   • `to-draw` lists the screens of the hub's app canvas whose frame is still marked to draw, as Sigma
 //     does (--json): each with its brief, <capture>/draw/<state>/index.json, when that file exists.
 //     FAKE_SIGMA_TO_DRAW=error: it fails as Sigma does.
@@ -29,6 +30,15 @@ let gate = null
 try {
   gate = JSON.parse(readFileSync(path.join(process.env.SIGMA_GATE_LOCK_DIR ?? '/tmp/grimoire-sigma-gate.lock', 'owner'), 'utf8'))
 } catch {}
+/** The app's canvas folder: in the sigma block's design folder, from the hub, else sigma/design. */
+const designOf = (hub, app) => {
+  let design = 'sigma/design'
+  try {
+    const named = JSON.parse(readFileSync(path.join(hub, 'grimoire.config.json'), 'utf8')).sigma?.design
+    if (typeof named === 'string' && named !== '') design = named
+  } catch {}
+  return path.join(path.resolve(hub, design), app)
+}
 if (process.env.FAKE_SIGMA_LOG) appendFileSync(process.env.FAKE_SIGMA_LOG, `${JSON.stringify({ cmd, args, cwd: process.cwd(), gate })}\n`)
 
 if (cmd === 'states') {
@@ -62,7 +72,7 @@ if (cmd === 'recapture') {
   }
   cpSync(process.env.FAKE_SIGMA_CAPTURE, capture, { recursive: true })
   if (process.env.FAKE_SIGMA_DESIGN !== undefined) {
-    const design = path.join(opt('--hub'), 'sigma', 'design', app)
+    const design = designOf(opt('--hub'), app)
     rmSync(design, { recursive: true, force: true })
     if (process.env.FAKE_SIGMA_DESIGN) cpSync(path.join(process.env.FAKE_SIGMA_DESIGN, app), design, { recursive: true })
   }
@@ -77,7 +87,7 @@ if (cmd === 'to-draw') {
     process.exit(1)
   }
   const app = opt('--app')
-  const design = path.join(opt('--hub'), 'sigma', 'design', app)
+  const design = designOf(opt('--hub'), app)
   let states = []
   try {
     states = JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).states
