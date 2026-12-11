@@ -9,8 +9,8 @@
 //
 //  `<dir>` is a feature's capture folder, never main's baseline (spec D1): its `images/` and
 //  `clips/` hold the pictures of the feature capturing there, the one `pictures.json` names
-//  (pictures.ts). Other features' pictures are set aside under `features/<name>/`, for
-//  `sigma baseline --refresh` to delete once their feature is done.
+//  (pictures.ts). Another feature's are deleted before a capture starts, and by
+//  `sigma baseline --refresh`.
 //
 //  Every file is written whole or not at all: into `<file>.tmp`, then renamed into place, so a run
 //  killed mid-write leaves a temp, never a truncated file that would count as stored. A capture

@@ -783,7 +783,7 @@ export async function compareArtboard(options: { hub: string; app: string; state
   if (entry.kind === 'component' && brief === null) throw new Error(`${options.state} is a component's story, compared in the box its brief names, and it has no brief: run sigma init again, or capture the state`)
   const frame: Box = entry.kind === 'component' && brief !== null ? { x: brief.frame.x, y: brief.frame.y, width: brief.frame.width, height: brief.frame.height } : { x: 0, y: 0, width: window.width, height: window.height }
   const screenshot = (story === undefined ? undefined : screenshotsOf(app.captureDir, [story]).get(options.state)) ?? (brief?.screenshot !== null && brief?.screenshot !== undefined && existsSync(brief.screenshot) ? brief.screenshot : null)
-  if (screenshot === null) throw new Error(`no screenshot of ${options.state} in the capture folder: sigma init --cleanup deleted it, or it was never captured. Capture the state again to compare it`)
+  if (screenshot === null) throw new Error(`no screenshot of ${options.state} in the capture folder: sigma init --cleanup deleted it, a capture on another branch did, or it was never captured. Capture the state again to compare it`)
   const leftOut = entry.kind === 'component' ? null : (options.insets ?? (tree === null ? (brief?.leftOut ?? null) : safeAreaInsetsOf(tree)))
   const overlay = overlayFileOf(app.captureDir, options.state)
   // The last run's overlay goes first: what is left is this run's, or nothing.

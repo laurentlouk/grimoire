@@ -9,6 +9,9 @@
 //  2. The machine's gate lock (lock.ts): the refresh captures on the gate's devices and browser.
 //     Once it holds the lock, each app is read again: a refresh that ran meanwhile may have
 //     recorded its baseline at the ref's HEAD already. A failure stops the run, naming every app.
+//     An app still on the ref once read again then loses the pictures of every feature but the
+//     ref's (capture/pictures.ts), and the report names them: a feature branch's are another's,
+//     merged or not, and nobody asks GitHub. An app skipped then keeps its pictures.
 //  3. Per app, what the ref's code changed since the baseline is selected as the gate selects a
 //     PR's change (against.ts), and the capture folder reset to the baseline to capture it: files
 //     added, deleted and renamed included, new states captured as new, gone ones dropped. When
@@ -27,10 +30,7 @@
 //  5. The safety net of "commit the canvas?" (spec D6), for each app refreshed or already current:
 //     its canvas (`sigma/design/<app>/`, once `sigma init` wrote it) is drawn again from main's
 //     baseline, by tree hash (canvas/rewrite.ts): what main changed is rewritten, and a PR committed
-//     with a yes and then closed unmerged is drawn back to main. Then the pictures of each done
-//     feature are deleted (capture/pictures.ts): its latest PR merged or closed, as gh says, or its
-//     branch gone here and on every remote; the ref's own and the checked-out feature's are kept.
-//     Last, one local hub commit when anything under the design
+//     with a yes and then closed unmerged is drawn back to main. Last, one local hub commit when anything under the design
 //     folder changed, naming each app's commit and the ref (canvas/commit.ts); none when nothing did.
 //  What the refresh never sees: a change outside the app's code, such as the hub's capture config or
 //  quarantine file, or a file of its repo outside the app's root (the capture's code version leaves
@@ -43,8 +43,7 @@ import type { CdnFetch } from '../canvas/cdn.ts'
 import { commitCanvas, type DrawnApp, type HubCommit } from '../canvas/commit.ts'
 import { canvasChanges, designDirOf, readCanvasRecord, takeDesignFolder, type CanvasRewrite } from '../canvas/rewrite.ts'
 import { failedStates } from '../capture/manifest.ts'
-import { deleteDonePictures } from '../capture/pictures.ts'
-import type { GhRunner } from './others.ts'
+import { clearOtherPictures } from '../capture/pictures.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { someFiles } from '../reach.ts'
 import type { Manifest } from '../types.ts'
@@ -64,11 +63,11 @@ export type RefreshReport = {
   message: string
   /** `current`: the baseline, already at the ref's HEAD `commit`. `failed`: why its refresh failed; each app after it is skipped, the run having stopped. */
   apps: (RefreshedApp | { name: string; current: string; commit: string } | { name: string; skipped: string } | { name: string; failed: string })[]
-  /** Why an app was captured whole; what the pictures' cleanup kept, and why. */
+  /** Why an app was captured whole; why the pictures' cleanup deleted nothing. */
   notes: string[]
   /** Each app refreshed or current whose canvas `sigma init` wrote: what drawing it again from the ref did. */
   canvas: ({ name: string } & CanvasRewrite)[]
-  /** Each app whose done features' pictures were deleted: those features. */
+  /** Each app whose other features' pictures were deleted: those features. */
   pictures: { name: string; deleted: string[] }[]
   /** The hub commit of the canvas, or why none was made; null when nothing under the design folder changed. */
   commit: HubCommit | null
@@ -91,8 +90,6 @@ export type RefreshOptions = {
   fetch?: CdnFetch
   /** How long the canvas rewrite waits for another run's hold on an app's design folder, in ms (canvas/rewrite.ts). */
   folderWait?: number
-  /** Asks GitHub whether a feature's PR merged or closed (`deleteDonePictures`); none: only a branch gone everywhere is done. */
-  gh?: GhRunner | null
 }
 
 type Baseline = NonNullable<ReturnType<typeof readBaseline>>
@@ -172,8 +169,18 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
   return 'skipped' in recorded ? `${app.name}: the refreshed board was not recorded: ${recorded.skipped}` : entry
 }
 
-/** Draws each app's canvas again from its baseline at the ref, deletes the done features' pictures, and commits the canvas once. */
-async function settleCanvas(hub: { hub: string; design: string; out: string }, apps: { app: HubApp; baseline: string; commit: string }[], options: RefreshOptions, report: Pick<RefreshReport, 'canvas' | 'pictures' | 'notes' | 'commit'>): Promise<void> {
+/**
+ * Deletes the pictures in the app's capture folder of every feature but the ref's (capture/pictures.ts),
+ * and reports them: before a capture would, which deletes them as it starts, saying nothing.
+ */
+function clearPictures(app: HubApp, report: Pick<RefreshReport, 'pictures' | 'notes'>): void {
+  const pictures = clearOtherPictures(app.root, app.captureDir)
+  if (pictures.deleted.length > 0) report.pictures.push({ name: app.name, deleted: pictures.deleted })
+  report.notes.push(...pictures.notes.map((note) => `${app.name}: ${note}`))
+}
+
+/** Draws each app's canvas again from its baseline at the ref, and commits the canvas once. */
+async function settleCanvas(hub: { hub: string; design: string; out: string }, apps: { app: HubApp; baseline: string; commit: string }[], options: RefreshOptions, report: Pick<RefreshReport, 'canvas' | 'commit'>): Promise<void> {
   const drawn: DrawnApp[] = []
   // Each app's design folder is held from its rewrite through the commit (canvas/rewrite.ts step 5).
   const releases: (() => void)[] = []
@@ -191,9 +198,6 @@ async function settleCanvas(hub: { hub: string; design: string; out: string }, a
         report.canvas.push({ name: app.name, ...rewrite })
         if (!('skipped' in rewrite)) drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit })
       }
-      const pictures = await deleteDonePictures(app.root, app.captureDir, options.ref, options.gh ?? null)
-      if (pictures.deleted.length > 0) report.pictures.push({ name: app.name, deleted: pictures.deleted })
-      report.notes.push(...pictures.notes.map((note) => `${app.name}: ${note}`))
     }
     const changed = report.canvas.some((entry) => !('skipped' in entry) && entry.written.length + entry.removed.length > 0)
     report.commit = commitCanvas(hub.hub, drawn, options.ref, changed)
@@ -239,13 +243,24 @@ export async function runBaselineRefresh(options: RefreshOptions): Promise<Refre
   })
   if (!lock.taken) return end('blocked', lockBlockedMessage(options.lockDir, lock.holder), [])
   try {
+    // An app current before the wait loses every other feature's pictures only if, read again under
+    // the lock, it is still on the ref: its repo may have left it while this run waited.
+    apps.forEach((app, at) => {
+      const entry = entries[at]
+      if (entry === undefined || !('current' in entry)) return
+      const again = triage(app)
+      if ('entry' in again && 'current' in again.entry) clearPictures(app, settled)
+    })
     for (const { at, app } of work) {
       // Read again under the lock: another refresh may have recorded the baseline while this one waited.
       const triaged = triage(app)
       if ('entry' in triaged) {
         entries[at] = triaged.entry
+        if ('current' in triaged.entry) clearPictures(app, settled)
         continue
       }
+      // On the ref, under the lock: every other feature's pictures go before its capture would.
+      clearPictures(app, settled)
       const refreshed = await refreshApp(app, triaged.baseline, triaged.head, hub, options, notes)
       if (typeof refreshed === 'string') {
         entries[at] = { name: app.name, failed: refreshed }
@@ -253,7 +268,7 @@ export async function runBaselineRefresh(options: RefreshOptions): Promise<Refre
       }
       entries[at] = refreshed
     }
-    // 5. Each app at the ref: its canvas drawn again from its baseline, its done features' pictures deleted, one commit.
+    // 5. Each app at the ref: its canvas drawn again from its baseline, one commit.
     const atRef = apps.flatMap((app, at) => {
       const entry = entries[at]
       if (entry === undefined) return []

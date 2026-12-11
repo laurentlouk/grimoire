@@ -192,7 +192,7 @@ import { declaredStates } from './declared.ts'
 import type { GhRunner } from './gate/others.ts'
 import { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
 import { runBaselineRefresh, type RefreshReport } from './gate/refresh.ts'
-import { deleteDonePictures, featureDone, featureFolder, featureOf, useFeaturePictures } from './capture/pictures.ts'
+import { clearOtherPictures, featureOf, useFeaturePictures } from './capture/pictures.ts'
 import { runCanvasPr, type CanvasPrReport } from './canvas/pr.ts'
 import type { HubCommit } from './canvas/commit.ts'
 import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers } from './gate/others.ts'
@@ -414,7 +414,7 @@ export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit,
 export { codeImprovements, renderedLookOf, styledBoxOf }
 // A model draws every frame (issue #283): its brief, the frames still to draw, the compare.
 export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
-export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
+export { clearOtherPictures, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
 export { clearFolderLock, folderLockOf, procStatStart, procStatState, takeFolderLock }
 
@@ -935,7 +935,6 @@ async function baselineMain(args: string[]): Promise<number> {
         capture: captureCommand,
         now: () => new Date(),
         log: (line) => process.stderr.write(`sigma baseline: ${line}\n`),
-        gh: realGh,
       })
       for (const note of report.notes) process.stderr.write(`sigma baseline: note: ${note}\n`)
       for (const app of report.apps) process.stdout.write(`${refreshLine(app, ref)}\n`)
@@ -943,7 +942,7 @@ async function baselineMain(args: string[]): Promise<number> {
         const what = 'skipped' in app ? `skipped: ${app.skipped}` : app.changed.length === 0 && app.written.length + app.removed.length === 0 ? `as ${ref} draws it: nothing to rewrite` : `drawn again from ${ref}: ${app.changed.length === 0 ? 'no state changed' : `changed: ${app.changed.join(', ')}`}; ${app.written.length} files written, ${app.removed.length} removed${app.toDraw.length === 0 ? '' : `; to draw by the model pass: ${app.toDraw.join(', ')}`}`
         process.stdout.write(`${app.name}: canvas: ${what}\n`)
       }
-      for (const app of report.pictures) process.stdout.write(`${app.name}: pictures deleted, their feature done: ${app.deleted.join(', ')}\n`)
+      for (const app of report.pictures) process.stdout.write(`${app.name}: pictures deleted, of branches not checked out: ${app.deleted.join(', ')}\n`)
       const committed = hubCommitLine(report.commit, hub)
       if (committed !== '') process.stdout.write(committed)
       if (report.status !== 'done') {

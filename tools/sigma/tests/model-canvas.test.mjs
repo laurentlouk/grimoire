@@ -120,7 +120,7 @@ test('sigma compare-artboard: a bad call prints the usage; a state the canvas do
   assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--insets', '54,-1'), [2, '', usage])
   assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', 'screens-gone--default'), [1, '', "sigma compare-artboard: screens-gone--default is not a state of mobile's canvas: its sigma.json does not name it\n"])
   sigma.runInitCleanup({ hub, app: null, force: true })
-  assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME), [1, '', `sigma compare-artboard: no screenshot of ${HOME} in the capture folder: sigma init --cleanup deleted it, or it was never captured. Capture the state again to compare it\n`])
+  assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME), [1, '', `sigma compare-artboard: no screenshot of ${HOME} in the capture folder: sigma init --cleanup deleted it, a capture on another branch did, or it was never captured. Capture the state again to compare it\n`])
   assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', PILL), [1, '', `sigma compare-artboard: ${PILL} is a component's story, compared in the box its brief names, and it has no brief: run sigma init again, or capture the state\n`])
 })
 

@@ -245,10 +245,10 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
   - A screen whose tree changed is to draw again, with a new brief and the recapture's screenshot. Its report line names it: run the model pass on it.
   - A tree that comes back to one the hub's last 20 commits of the design folder drew gets that drawing back.
 - **Pictures and clips belong to the feature that took them:** the app repo's branch, by its exact name. A detached HEAD's are its commit's.
-  - They sit in the capture folder's `images/` and `clips/` while that feature captures. `pictures.json` names it.
-  - Once another feature captures, they move to `features/<folder>/`. The folder is the branch's safe name plus 8 hex of a hash of its exact name, so `a/b` and `a-b` never share one. Its `feature.json` names the branch.
-  - They never go into the baseline. The refresh deletes them once the feature is done.
-  - Folders an older Sigma named by the safe name alone are moved to their branch's folder on the next capture. One that two live branches could have written is left in place, and the refresh names it in a note.
+  - They sit in the capture folder's `images/` and `clips/`. `pictures.json` names their branch.
+  - **Only the checked-out branch's are kept.** A capture on another branch deletes them, and so does the refresh, which runs on main. Going back to a branch means capturing it again. The canvas in the hub keeps the design across branches.
+  - So switch branch only once the model pass drew what the last one left to draw: its screenshots go with the branch.
+  - They never go into the baseline. What an older Sigma set aside under `features/` is deleted on the next capture or refresh.
 - **A failed capture records nothing.** Its exit code is the run's.
 - **A React Native recapture runs on the devices.** Never start one while another capture is running on the simulators.
 - **`--platform`** captures one platform only. What the change reached on the others is stale: it keeps its old capture, off the new board, until a whole capture or the gate takes it.

@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma, stateTreeHash } from './support.mjs'
-import { appRepo, failingCapture, fakeCapture, fakeGh, featureFolderOf, git, hubOver, readJson, stateTree, stoppingCapture, webCapture, webHubOver, writeCapture } from './gate-support.mjs'
+import { appRepo, failingCapture, fakeCapture, fakeGh, git, hubOver, readJson, stateTree, stoppingCapture, webCapture, webHubOver, writeCapture } from './gate-support.mjs'
 
 const MAIN_AT = new Date('2026-12-03T09:30:00.000Z')
 const AT = new Date('2026-12-04T10:00:00.000Z')
@@ -798,8 +798,8 @@ test('a file the PR adds that no state reaches and that may still change what re
     ['atoms-pill--time', null, 'atoms-pill--time@pr', 'captured', true, [PILL]],
     ['molecules-toggletabs--first-active', null, 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL]],
   ])
-  // main's pictures are set aside under its feature (the refresh never deletes main's); the PR's are the ones in place.
-  assert.deepEqual(readdirSync(path.join(dir, 'features', featureFolderOf('main'), 'images')).sort(), ['atoms-pill--time@main.png', 'molecules-toggletabs--first-active@main.png'])
+  // main's pictures are deleted: only the PR's, its branch checked out, are in place.
+  assert.equal(existsSync(path.join(dir, 'features')), false)
   assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time@pr.png', 'molecules-toggletabs--first-active@pr.png'])
   assert.deepEqual(readJson(path.join(dir, 'pictures.json')), { version: 2, feature: 'pill-colour' })
 })
