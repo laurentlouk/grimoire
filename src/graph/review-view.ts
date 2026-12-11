@@ -3,11 +3,12 @@
 // calls it with the page's context. It reads the review change-review.mjs wrote (D.view.review), and
 // opens on the change drawn (spec 2026-12-09 D1, D7), each drawing review-svg.mjs's own SVG in a
 // shadow root, so its styles and the page's never meet:
-//   before  The change drawn: screens (a place for the designed screens), flow, data, then the
+//   before  The change drawn: screens (each designed screen beside today's, D5), flow, data, then the
 //           architecture when it changes; the user flows rules as the plan would leave them; then,
 //           folded, the plan batch by batch: each slice's tasks and what it changes, now beside planned
 //   after   Built, and what drifted: the counts, the drift grouped by kind with what each kind means
-//           and what to do, then planned against built drawn; then, folded, each batch with what was
+//           and what to do, then planned against built drawn, each designed screen beside the
+//           build's picture of its state (D9); then, folded, each batch with what was
 //           built as planned, differently, or not
 // Read-only: an acknowledgement is written by grimoire-live's pane, `change-review.mjs ack`, or the
 // graph page served by `graph.mjs serve`.
@@ -25,9 +26,12 @@ interface Item { id: string; part: string; op: string; target: string; why: stri
 interface Task { id: string; title?: string | null; slice?: Slice; repo?: string | null }
 interface Drift { kind: string; text: string }
 interface Drawing { kind: string; title: string; alt?: string; svg: string }
+// one side of a designed screen: its picture inline, else why there is none
+interface Side { label: string; src: string | null; why: string | null }
+interface Screen { file: string; title: string; role: string; state: string | null; canvas: string | null; folder: string; designed: Side; beside: Side }
 interface Review {
   id: string; title: string; at: string; base?: string | null; delta?: { shown: string; spec: string } | null
-  tasks?: Task[]; items?: Item[]; drift?: Drift[]; counts?: Record<string, number>; unplanned?: unknown[]; explain?: Record<string, string>; drawings?: Drawing[]
+  tasks?: Task[]; items?: Item[]; drift?: Drift[]; counts?: Record<string, number>; unplanned?: unknown[]; explain?: Record<string, string>; drawings?: Drawing[]; screens?: Screen[]
 }
 interface Rule { id: string; holds: boolean; says: string; text: string }
 interface FlowMap { title: string; rules?: Rule[]; overlay?: { plannedRules?: Rule[] | null; plannedWhy?: string | null } | null }
@@ -53,8 +57,21 @@ export function reviewClient(ctx: ReviewCtx): { view: () => El } {
     return h('figure', { class: 'rvfig' }, box, h('figcaption', { class: 'muted' }, d.title))
   }
   const place = (name: string, key: string, xs: Drawing[], empty: string, tab: string | null): El => h('section', { class: 'rvplace', 'data-place': key }, h('h3', null, name, ' ', tab ? go(tab) : null), xs.length ? xs.map(figure) : h('p', { class: 'muted' }, empty))
+  // a designed screen beside today's (before) or the build's (recap): two pictures, or a card saying why
+  // one is missing; a designed side not drawn names its artboard in the design and on the canvas
+  const SCREENS: Screen[] = (R && R.screens) || []
+  const side = (s: Screen, x: Side, designed: boolean): El => h('figure', { class: 'rvside', 'data-side': x.label.toLowerCase() },
+    x.src ? h('img', { src: x.src, alt: `${s.title}: ${x.label.toLowerCase()}` })
+      : h('div', { class: 'rvmissing' }, h('b', null, designed ? 'Not drawn' : 'Missing'), h('p', null, x.why || 'no picture'),
+        designed ? h('p', { class: 'muted mono' }, `${s.folder}/${s.file}${s.canvas ? ` · canvas ${s.canvas}` : ''}`) : null),
+    h('figcaption', { class: 'muted' }, x.label))
+  const screen = (s: Screen): El => h('div', { class: 'rvscreen', 'data-screen': s.file },
+    h('h4', null, s.title, h('span', { class: 'muted' }, ` · ${s.role}${s.state ? ` · ${s.state}` : ''}`)),
+    h('div', { class: 'rvpair' }, side(s, s.designed, true), side(s, s.beside, false)))
+  const screensPlace = (): El => h('section', { class: 'rvplace', 'data-place': 'screens' }, h('h3', null, 'Screens'),
+    SCREENS.length ? SCREENS.map(screen) : h('p', { class: 'muted' }, 'No designed screen yet: the screens this change touches show here once its design has them.'))
   const drawings = (screens: boolean): El => h('section', { class: 'rvdraw' },
-    screens ? place('Screens', 'screens', [], 'No designed screen yet: the screens this change touches show here once its design has them.', null) : null,
+    screens ? screensPlace() : null,
     place('Flow', 'flow', DRAWN.filter((d) => d.kind === 'flows'), (D.flows || []).length ? 'This change touches no user flow.' : 'This project keeps no user flows map.', 'flows'),
     place('Data', 'data', DRAWN.filter((d) => d.kind === 'tables'), 'This change touches no stored data.', 'data'),
     DRAWN.some((d) => d.kind === 'arch') ? place('Architecture', 'architecture', DRAWN.filter((d) => d.kind === 'arch'), '', 'architecture') : null)
@@ -131,7 +148,7 @@ export function reviewClient(ctx: ReviewCtx): { view: () => El } {
           drift.length ? kinds.map((kind) => h('div', { class: 'rvpart rvdrift' }, h('h4', null, kind.replace(/-/g, ' ')), EXPLAIN[kind] ? h('p', { class: 'muted' }, EXPLAIN[kind]) : null,
             h('ul', { class: 'rvlist' }, drift.filter((d) => d.kind === kind).map((d) => h('li', null, d.text))))) : h('p', null, 'Everything planned was built as planned, and nothing else changed.')),
         h('h3', null, 'Planned against built'),
-        drawings(false),
+        drawings(SCREENS.length > 0),
         flowRules(),
         h('details', { class: 'rvfold' }, h('summary', null, `Each batch, against the plan (${plural(groups().length, 'batch', 'batches')})`),
           groups().map((g) => h('section', { class: 'rvbatch' }, h('h4', null, g.slice === null ? 'Not in a batch' : `Batch ${g.slice}`),

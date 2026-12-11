@@ -74,3 +74,31 @@ export function appCanvas(hubArg: string, app: string): AppCanvas | string {
   const screens = typeof raw['screens'] === 'string' ? raw['screens'] : 'screens/project'
   return { app, dir, rel, platform: raw['platform'], screens, states, uncaptured }
 }
+
+/**
+ * Where each app of the hub's sigma block lands its captures, as Sigma's own hub.ts reads it: its
+ * capture config's `outDir`, else `<out>/<name>`, `out` being `sigma/captures` when the block names none.
+ * A map by app name, or why the block does not read.
+ */
+export function captureDirsOf(hubArg: string): Map<string, string> | string {
+  const hub = resolve(hubArg)
+  const block = sigmaBlock(hub)
+  if (typeof block === 'string') return block
+  if (!Array.isArray(block['apps'])) return `the hub ${hub} has no sigma block with apps: run sigma setup --hub ${hub} first`
+  const out = resolve(hub, typeof block['out'] === 'string' ? block['out'] : 'sigma/captures')
+  const dirs = new Map<string, string>()
+  for (const entry of block['apps']) {
+    if (!isRecord(entry) || typeof entry['name'] !== 'string') continue
+    let outDir: string | null = null
+    if (typeof entry['capture'] === 'string') {
+      try {
+        const config: unknown = JSON.parse(readFileSync(resolve(hub, entry['capture']), 'utf8'))
+        if (isRecord(config) && typeof config['outDir'] === 'string') outDir = config['outDir']
+      } catch {
+        // a capture config that does not read: its captures are at the default place
+      }
+    }
+    dirs.set(entry['name'], outDir === null ? join(out, entry['name']) : resolve(hub, outDir))
+  }
+  return dirs
+}

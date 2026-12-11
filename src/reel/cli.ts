@@ -94,6 +94,7 @@ import { CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, CV_TO_DRAW, changesCanvas, cvF
 import { clearFolderLock, folderLockOf, leftoverName, lockHomeOf, procStatStart, procStatState, processAlive, processStartOf, runName, takeFolderLock } from '../sigma/gate/run-lock.ts'
 import { factsInMain } from './facts-in.ts'
 import { DRAWING_CSS, OUT_DRAWINGS, factsOutMain, lightForm, rowLine } from './facts-out.ts'
+import { sigmaDesignedStates } from './sigma-screens.ts'
 import { flowOutside } from './flows.ts'
 import { FILM_USAGE, filmMain } from './film.ts'
 import { narratedMain, wordCount } from './narrated.ts'
@@ -112,6 +113,7 @@ export {
   DEFAULT_PERSONAS,
   DRAWING_CSS,
   OUT_DRAWINGS,
+  sigmaDesignedStates,
   FPS,
   GRIMOIRE_LOOK,
   HEADING_AT,

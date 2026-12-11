@@ -30,6 +30,7 @@ const SERIAL = new Set([
   'tools/reel/tests/video-out-render.test.mjs', // video out rendered: Chrome and FFmpeg, on a shared machine
   'tools/reel/tests/look-render.test.mjs', // a render in an app's look: Chrome and FFmpeg
   'tools/reel/tests/check-render.test.mjs', // the pinned tools' reference, rendered with Chrome and FFmpeg
+  'scripts/design-render.test.mjs', // a design's artboards drawn offline in Chrome, on a shared machine
 ])
 // The loop-durability files that drive real git sandboxes and shells for most of the suite's time.
 // `--fast` leaves them out for quick local iteration; CI and `npm test` always run them.

@@ -1,0 +1,82 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-10T09:00:00Z"
+  },
+  "title": "What a render refuses",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [],
+  "boards": {
+    "Fine.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Fine"
+    },
+    "Unknown.dc.html": {
+      "x": 200,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Unknown"
+    },
+    "Throws.dc.html": {
+      "x": 400,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Throws"
+    },
+    "Font.dc.html": {
+      "x": 600,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Font"
+    },
+    "Blob.dc.html": {
+      "x": 800,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Blob"
+    },
+    "Bare.dc.html": {
+      "x": 1000,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Bare"
+    },
+    "Missing.dc.html": {
+      "x": 1200,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Missing"
+    },
+    "Later.dc.html": {
+      "x": 1400,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Later"
+    }
+  },
+  "order": [
+    "Fine.dc.html",
+    "Unknown.dc.html",
+    "Throws.dc.html",
+    "Font.dc.html",
+    "Blob.dc.html",
+    "Bare.dc.html",
+    "Missing.dc.html",
+    "Later.dc.html"
+  ],
+  "notes": {},
+  "designSystems": []
+}

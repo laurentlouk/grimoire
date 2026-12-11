@@ -11,7 +11,9 @@
 //        changes canvas, written into the feature's design folder (--design, inside the root) under
 //        changes/, its clips copied under screens/. A changed screen whose frame is still to draw is
 //        printed (`reel: to draw:`): once the model pass drew it, --drawn writes the canvas and the
-//        facts again from the frames as drawn, and captures nothing. Exit 0 when written, 2 on a bad
+//        facts again from the frames as drawn, and captures nothing. When the recap holds the run's
+//        design, the chapter opens on each designed screen beside what was built (designed.ts, spec
+//        2026-12-09 D9), a state the capture lacks shown missing. Exit 0 when written, 2 on a bad
 //        call or a folder that is no run.
 //
 // The classification (spec D10) is outFacts, one pure function of the folder as read. Each task's
@@ -28,6 +30,8 @@ import { flowClipScenes, flowOutside, flowRead, flowSeeItRun, flowShell } from '
 import type { FlowFacts } from './flows.ts'
 import { RUN_FILES, readJsonObject, readRunFolder, shownPath } from './run-folder.ts'
 import type { Json, LandedRecord, RunFolder } from './run-folder.ts'
+import { designedScenes, readDesigned } from './designed.ts'
+import type { DesignedItem, DesignedPair } from './designed.ts'
 import { sigmaNotGiven, sigmaScenes, sigmaScreens } from './sigma-screens.ts'
 import type { SigmaItem, SigmaShot } from './sigma-screens.ts'
 import type { Mark, Reel, Scene, StatsScene, StatusScene, Tone } from './types.ts'
@@ -41,7 +45,7 @@ export type OutGroup = 'got' | 'run' | 'screens' | 'built' | 'plan' | 'well' | '
  * `from`: the file it came from (relative to the run folder, or the recap's path), with the event's
  * `seq` when it is a journal event.
  */
-export type OutItem = { id: string; group: OutGroup; kind: string; task: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; seq: number | null; screen?: SigmaShot; drawing?: Drawing }
+export type OutItem = { id: string; group: OutGroup; kind: string; task: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; seq: number | null; screen?: SigmaShot; designed?: DesignedPair; drawing?: Drawing }
 
 // ── the drawings: a change review's (scripts/change-review.mjs), today then the change (spec 2026-12-09 D8) ──
 
@@ -507,7 +511,7 @@ function tasksOf(f: RunFolder): OutTask[] {
  */
 export function outFacts(
   f: RunFolder,
-  { flows = null, screens = sigmaNotGiven(), drawings = [] }: { flows?: FlowFacts | null; screens?: readonly SigmaItem[]; drawings?: readonly DrawingRead[] } = {},
+  { flows = null, screens = sigmaNotGiven(), drawings = [], designed = [] }: { flows?: FlowFacts | null; screens?: readonly SigmaItem[]; drawings?: readonly DrawingRead[]; designed?: readonly DesignedItem[] } = {},
 ): OutFacts {
   const items: OutItem[] = []
   // each item's id is given once its group is in order, at the end
@@ -555,6 +559,8 @@ export function outFacts(
   // ── see it run: the user flows the run reaches, filmed or not (flows.ts); what changed on screen: Sigma's recapture (sigma-screens.ts) ──
   const seen = flowSeeItRun(flows)
   for (const x of seen.items) push('run', x.kind, x)
+  // the designed screens first, each beside what was built (designed.ts); then Sigma's before and after
+  for (const d of designed) items.push({ id: '', group: 'screens', kind: d.kind, task: null, text: d.text, cause: d.cause, detail: d.detail, missing: d.missing, from: d.from, seq: null, ...(d.designed ? { designed: d.designed } : {}) })
   for (const s of screens) items.push({ id: '', group: 'screens', kind: s.kind, task: null, text: s.text, cause: s.cause, detail: s.detail, missing: s.missing, from: s.from, seq: null, ...(s.screen ? { screen: s.screen } : {}) })
 
   // ── how it's built: the recap's drawings first (readDrawings), then each landed task, its files and its time ──
@@ -812,6 +818,7 @@ const OUT_MARK: Record<string, Mark> = {
   changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other', 'preview-left': 'other', component: 'other',
   film: 'done', 'not-reached': 'other',
   drawing: 'other', 'no-drawing': 'missing',
+  designed: 'done', 'designed-missing': 'missing', 'designed-unread': 'missing',
 }
 const markOfItem = (i: OutItem): Mark => (i.group === 'hard' && i.kind === 'replan' ? 'hard' : (OUT_MARK[i.kind] ?? 'missing'))
 
@@ -969,8 +976,8 @@ export function outStoryboard(facts: OutFacts, svgs: ReadonlyMap<string, string>
       case 'well-wrong':
         return [...status('well'), ...status('wrong')]
       case 'screens': {
-        // each changed state side by side (its clip after it), then the rest as rows
-        const shots = sigmaScenes(of('screens'), OUT_PERSONA.screens, placed)
+        // each designed screen beside what was built; each changed state side by side (its clip after it); then the rest as rows
+        const shots = [...designedScenes(of('screens'), OUT_PERSONA.screens, placed), ...sigmaScenes(of('screens'), OUT_PERSONA.screens, placed)]
         const rest = of('screens').filter((i) => !placed[i.id])
         return [...shots, ...(rest.length || !shots.length ? status('screens', rest) : [])]
       }
@@ -1103,7 +1110,10 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
   // the recap's drawings, beside it (where run-folder.ts reads the recap), kept in the reel's own folder
   rmSync(join(dir, DRAWINGS_DIR), { recursive: true, force: true })
   const drawings = folder.recap ? readDrawings(recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json'), { reelDir: dir, root, what: 'the recap' }) : []
-  const facts = outFacts(folder, { flows, screens, drawings })
+  // the design's screens, beside what was built: paired again after the recapture when a hub is given
+  // (with no recap, readDesigned still removes an earlier run's designed/)
+  const designed = readDesigned(folder.recap ? (recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json')) : null, { reelDir: dir, root, hub })
+  const facts = outFacts(folder, { flows, screens, drawings, designed })
   const { skeleton, placed } = outStoryboard(facts, drawingSvgs(drawings))
   const cards = outCards(facts, skeleton, placed)
   mkdirSync(dir, { recursive: true })

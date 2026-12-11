@@ -153,6 +153,15 @@ When the project keeps user flows maps (`docs/architecture/*.flows.json`, `/grim
 
 The delta's `flows` changes take the same states and the same unplanned rule as its data and architecture changes.
 
+## The designed screens
+
+A design folder beside the spec (`<date>-<topic>.design/`, beside `<date>-<topic>.delta.json`) is the spec of each screen it draws.
+
+- **The brief carries it.** The implementer's brief names the folder, and each new or changed artboard of this issue's slice with the state or route it stands for (`design.json` `boards`). The implementer builds each screen to its artboard: the same elements, in the same order, with the same copy.
+- **The pictures.** `node <plugin root>/scripts/design.mjs render <folder> <out>` draws each artboard offline. Give the implementer the PNGs (`render.json` names them). An artboard that cannot be drawn says why there; the markup is still the spec.
+- **After the build, capture what the design names.** `sigma recapture --hub <hub> --app <app> --preview --states <the design's states>` captures them first. `design.mjs pair <folder> --hub <hub>` lists them in `states`. On a shared machine, it waits on `/tmp/grimoire-sigma-gate.lock`, as the gate does.
+- **Then the recap, designed beside built.** Add `--design <folder>` when the folder is not beside the delta, and `--sigma <hub>` to the recap below. It pairs each artboard with the picture of its state. A state the capture lacks is drift (`design-missing`), with the reason.
+
 ## After it is built: what drifted
 
 Once the PR is open, run `node <plugin root>/scripts/change-review.mjs recap --root <workspace> --base <the PR's base> --tasks <the tasks file> --id <issue slug>` (with the same `--delta`).
@@ -166,7 +175,10 @@ Put its drift (`recap.md`'s first section; its page is `recap.html`) at the top 
 - built differently;
 - changed outside the plan;
 - a broken user flows rule;
-- the reach drift: planned, not changed; changed though unaffected; reached outside the design.
+- the reach drift: planned, not changed; changed though unaffected; reached outside the design;
+- each designed screen the capture lacks (`design-missing`).
+
+With a design, add a **Designed beside built** list to the PR: each artboard with its picture's state, or why it is missing (`recap.md`'s section of that name). The recap page shows the pairs.
 
 Tell the user in the same message as the PR.
 

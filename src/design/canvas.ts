@@ -45,6 +45,8 @@ export const ASSETS_DIR = 'assets'
 export const DS_DIR = 'ds'
 /** Where an upload lives on the canvas: `/_blob/<id>`. */
 export const BLOB_PREFIX = '/_blob/'
+/** The largest side of an artboard, in CSS pixels: a frame's `w` and `h`, and a page's height as drawn. */
+export const MAX_SIDE = 8000
 /** Files a pack rewrites and a check scans: the rest is copied as bytes. */
 const TEXT_EXTENSIONS = new Set(['.html', '.css', '.js', '.json', '.svg', '.md', '.txt'])
 
@@ -109,7 +111,7 @@ export function readIndex(raw: unknown): { index: CanvasIndex | null; faults: st
     if (!isRecord(board)) { faults.push(fault(`${where}: must be an object`)); continue }
     if (!finite(board['x']) || !finite(board['y'])) faults.push(fault(`${where}: x and y must be numbers`))
     const { w, h } = board
-    if (!finite(w) || !finite(h) || w < 40 || w > 8000 || h < 40 || h > 8000) faults.push(fault(`${where}: w and h must be numbers from 40 to 8000`))
+    if (!finite(w) || !finite(h) || w < 40 || w > MAX_SIDE || h < 40 || h > MAX_SIDE) faults.push(fault(`${where}: w and h must be numbers from 40 to ${MAX_SIDE}`))
     if (board['page'] !== undefined && !(typeof board['page'] === 'string' && pageIds.has(board['page']))) faults.push(fault(`${where}: page ${JSON.stringify(board['page'])} is not in pages`))
     if (board['expand'] !== undefined && board['expand'] !== 'fill') faults.push(fault(`${where}: expand must be "fill"`))
   }

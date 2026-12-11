@@ -512,7 +512,8 @@ function drawHome(src) {
 // ── usage ──
 console.log('usage')
 eq(cli().code, 2, 'no command: usage')
-eq(cli('render', 'x').code, 2, 'an unknown command: usage')
+eq(cli('draw', 'x').code, 2, 'an unknown command: usage')
+eq(cli('render', 'x').code, 2, 'render takes a folder and an out folder')
 eq(cli('record', folder()).code, 2, 'record needs --slug and --version')
 eq([cli('today', folder(), '--hub', TMP, '--app', 'garden').code, cli('today', folder(), '--hub', TMP, '--app', 'garden').err.split('\n')[0]], [2, 'design today: today needs --hub, --app and --state'], 'today needs --hub, --app and --state')
 eq(cli('today', folder(), '--hub', TMP, '--app', 'garden', '--state', 's', '--as', 'flows/Today.dc.html').err.split('\n')[0], 'design today: --as flows/Today.dc.html: an artboard at the design\'s root: a name that ends .dc.html, starts with a letter, a digit or _, then only those, "." and "-"', 'a copy goes at the design\'s root, where its ds/ links resolve')

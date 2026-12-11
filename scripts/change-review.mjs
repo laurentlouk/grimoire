@@ -7,6 +7,7 @@
 //                                         [--tasks <file.json>] [--id <id>] [--title <t>] [--checkout <repo>=<dir>]…
 //   node scripts/change-review.mjs recap  --root <project> [--delta …] [--base <ref>] [--result <file.json>]
 //                                         [--tasks <file.json>] [--id <id>] [--title <t>] [--checkout <repo>=<dir>]…
+//                                         [--design <folder>] [--sigma <hub>]   (before takes these two too)
 //   node scripts/change-review.mjs ack    --root <project> --id <id> [--change <delta id>]… [--all] [--by <name>]
 //   node scripts/change-review.mjs list   --root <project> [--json]
 //
@@ -32,6 +33,12 @@
 // pane draws where no page runs. Each drawing's today form is written beside it (<file>.today.svg, the
 // report's `diagrams[].today`): what is there before the change, with no mark, which the videos show
 // first. Its `today` is null when nothing of the drawing is there today (the change adds all of it).
+// The designed screens (spec 2026-12-09 D5, D9) come from the design folder beside the delta
+// (<date>-<topic>.design/ for <date>-<topic>.delta.json), or from --design. Its artboards are drawn
+// offline (scripts/design.mjs render) into <report>/design/. Each is then paired (design.mjs pair):
+// before, with today's artboard of its state; in the recap, with the picture of its state in the
+// last capture of --sigma's hub (designed beside built). A designed state the capture lacks is drift
+// (design-missing). An artboard that cannot be drawn offline shows its cause, never a guess.
 // --checkout <repo>=<dir> (repeatable) reads that repository from the checkout its branch lives in (a
 // worktree beside the hub's configured checkout), with an index of its own (graph project.mjs), so
 // the hub's index and its configured checkouts are left alone. Every report names each checkout it
@@ -118,6 +125,7 @@ export const EXPLAIN = {
   halted: 'The run stopped before the end. Resume it by state (/orchestrate on the same project) once the cause is fixed.',
   'reach-not-changed': 'roast\'s closing sweep found the design changes this, and the branch has not changed it: its slice did not land, or the change went elsewhere. Read the code there; acknowledge it only if it no longer needs to change.',
   'reach-changed-anyway': 'The design read this and judged it unaffected or out of scope, and the branch changed it. Either the design\'s reasoning or the build is wrong: read the change, then acknowledge it (the design was wrong) or revert it.',
+  'design-missing': 'A screen the design names is not in the capture taken after the build: the state was not built, was renamed, or was not captured again. Capture it (sigma recapture --preview --states <its id>), or correct the state the design names.',
   'reach-outside': 'The branch changed this, or it still names a contract the branch changed, and roast\'s sweep never recorded it: code the design did not look at. Read it: a caller left behind is a bug to fix; a change that belongs is a gap the design missed, to record in the delta.',
 }
 // → [{ kind, text, ack?: delta id }] in the order a reader should see them
@@ -198,6 +206,7 @@ export function markdown(r) {
     out.push('## User flows rules', '')
     out.push(...r.rules.map((x) => `- ${x.holds ? '✓' : '✗'} ${x.map}: ${x.id}: ${x.says}${x.holds ? '' : ` — ${x.text}`}`), '')
   }
+  if (r.design) out.push(...designMarkdown(r), '')
   if (r.answer) out.push('## The graph\'s answer (graph_changes)', '', '```', r.answer, '```', '')
   return out.join('\n')
 }
@@ -414,24 +423,30 @@ const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').re
 function writeAtomic(file, text) { const tmp = `${file}.tmp-${process.pid}`; writeFileSync(tmp, text); renameSync(tmp, file) }
 export function reportsDir(root) { return path.join(root, '.grimoire', 'changes') }
 
-export async function makeReport(kind, { root, delta = null, base = null, tasksFile = null, resultFile = null, id = null, title = null, checkouts = null, now = new Date() }) {
+export async function makeReport(kind, { root, delta = null, base = null, tasksFile = null, resultFile = null, id = null, title = null, checkouts = null, design = null, sigma = null, now = new Date() }) {
   const g = await gather(root, { delta, base, checkouts })
   const tasks = readTasks(tasksFile)
   const result = resultFile ? JSON.parse(readFileSync(resultFile, 'utf8')) : null
   const unplanned = kind === 'recap' ? g.read.unplanned : []
-  const drift = kind === 'recap' ? driftOf({ items: g.items, unplanned, tasks, result, rules: g.rules }) : []
   const t = title || (g.delta ? path.basename(g.delta.spec || g.file.shown).replace(/\.(md|json)$/, '') : path.basename(g.project.root))
   const rid = id || `${stamp(now)}-${slug(t) || 'run'}`
   if (!ID.test(rid)) throw new Error(`id ${JSON.stringify(rid)}: letters, digits, . _ - only`)
+  // a bad --design is refused before the report's folder is made: it leaves nothing behind
+  const folder = designFolderOf(g.project.root, g.file ? g.file.abs : null, design)
+  if (design && !folder) throw new Error(`--design ${design}: no canvas.json there: not a design folder`)
+  const dir = path.join(reportsDir(g.project.root), rid)
+  mkdirSync(dir, { recursive: true })
+  // the designed screens, drawn and paired (D5, D9): in the recap, a designed state the capture lacks is drift
+  const designed = folder ? designOf(kind, folder, { root: g.project.root, dir, hub: sigma ? path.resolve(root, sigma) : null }) : null
+  const drift = kind === 'recap' ? [...driftOf({ items: g.items, unplanned, tasks, result, rules: g.rules }), ...designDrift(designed)] : []
   const r = {
     schema: SCHEMA, kind, id: rid, title: t, at: now.toISOString(), base: g.base, checkouts: g.checkouts,
     delta: g.file ? { shown: g.file.shown, spec: g.delta.spec } : null,
     tasks, items: g.items, unplanned, rules: g.rules, drift,
     counts: counts(g.items, drift), answer: g.answer,
+    ...(designed ? { design: designed } : {}),
     ...(kind === 'recap' ? { explain: EXPLAIN } : {}),
   }
-  const dir = path.join(reportsDir(g.project.root), rid)
-  mkdirSync(dir, { recursive: true })
   // its diagrams, beside it: what the pane draws (their paths kept in the report) and what its page opens on
   const drawn = await diagramsOf(kind, g, { base, dir })
   r.diagrams = drawn.map(({ svg, today, ...d }) => ({ ...d, file: path.basename(d.file), today: today ? { title: today.title, file: path.basename(today.file), alt: today.alt } : null }))
@@ -443,11 +458,104 @@ export async function makeReport(kind, { root, delta = null, base = null, tasksF
   let page = null, pageWhy = null
   try {
     const { renderGraph } = await import(path.join(GRAPH, 'render.mjs'))
-    const html = await renderGraph(g.project, { view: kind === 'before' ? 'before' : 'after', review: { ...r, checkouts: r.checkouts.map(({ path: _local, ...c }) => c), drawings: drawn.map((d) => ({ kind: d.kind, title: d.title, alt: d.alt, svg: d.svg })) }, delta: g.file ? g.file.shown : null, base: base || null })
+    const html = await renderGraph(g.project, { view: kind === 'before' ? 'before' : 'after', review: { ...r, checkouts: r.checkouts.map(({ path: _local, ...c }) => c), drawings: drawn.map((d) => ({ kind: d.kind, title: d.title, alt: d.alt, svg: d.svg })), screens: screensOf(kind, r.design, dir) }, delta: g.file ? g.file.shown : null, base: base || null })
     page = path.join(dir, `${kind}.html`)
     writeAtomic(page, html)
   } catch (e) { pageWhy = e.message }
   return { report: r, dir, page, pageWhy }
+}
+
+// ── the designed screens: drawn offline, then beside today (before) or beside what was built (recap) ──
+const DESIGN_CLI = path.join(HERE, 'design.mjs')
+// The design folder of a report: --design, else the one beside the delta (<x>.design/ for <x>.delta.json).
+// Null when there is none: a design folder holds canvas.json.
+export function designFolderOf(root, deltaFile, given) {
+  const folder = given ? path.resolve(root, given) : deltaFile && /\.delta\.json$/.test(deltaFile) ? deltaFile.replace(/\.delta\.json$/, '.design') : null
+  return folder && existsSync(path.join(folder, 'canvas.json')) ? folder : null
+}
+// Why a child process failed, for a reason: it could not run or was stopped (its error), else the last
+// line it wrote to stderr (design.mjs says a crash in one line there), else its exit code.
+const lastLine = (r) => (r.error ? r.error.message : (r.stderr || '').trim().split('\n').at(-1) || `exit ${r.status}`)
+// Draws the design's artboards into <dir>/design/ and pairs each one: what the report keeps, each path
+// relative to the report's folder. A built picture is copied beside them (design/built/), so the report
+// reads alone once the capture moves on.
+export function designOf(kind, folder, { root, dir, hub = null }) {
+  const out = path.join(dir, 'design')
+  const head = { folder: path.relative(root, folder).split(path.sep).join('/') || '.', canvas: null }
+  const drawn = spawnSync(process.execPath, [DESIGN_CLI, 'render', folder, out], { encoding: 'utf8', timeout: 600000 })
+  // render exits 1 only when an artboard is not drawn (each says why); anything else is a render that
+  // could not run (2: not a design folder, a crash), its reason on stderr
+  if (drawn.status !== 0 && drawn.status !== 1) return { ...head, why: `design.mjs render failed: ${lastLine(drawn)}`, boards: [] }
+  const paired = spawnSync(process.execPath, [DESIGN_CLI, 'pair', folder, '--render', out, ...(kind === 'recap' && hub ? ['--hub', hub] : [])], { encoding: 'utf8', timeout: 120000 })
+  let pairs
+  try { pairs = JSON.parse(paired.stdout) } catch { return { ...head, why: `design.mjs pair failed: ${lastLine(paired)}`, boards: [] } }
+  const rel = (file) => (file ? path.relative(dir, file).split(path.sep).join('/') : null)
+  const copyBuilt = (b) => {
+    if (!b.image) return null
+    const to = path.join(out, 'built', `${b.app}-${b.platform}-${b.state}.png`)
+    mkdirSync(path.dirname(to), { recursive: true })
+    writeFileSync(to, readFileSync(b.image))
+    return rel(to)
+  }
+  const pngOf = (file) => { const b = pairs.boards.find((x) => x.file === file); return b ? rel(b.designed.png) : null }
+  const boards = pairs.boards.map((b) => ({
+    file: b.file, title: b.title, role: b.role, state: b.state, route: b.route,
+    designed: { png: rel(b.designed.png), size: b.designed.size, cause: b.designed.cause },
+    today: b.today ? { file: b.today, png: pngOf(b.today) } : null,
+    ...(kind === 'recap' ? { built: b.built ? { ...b.built, image: copyBuilt(b.built) } : null } : {}),
+  }))
+  return { ...head, canvas: pairs.canvas, why: null, ...(kind === 'recap' ? { states: pairs.states } : {}), boards }
+}
+// Each designed state the capture does not hold, as drift: a recap only.
+export function designDrift(design) {
+  return (design ? design.boards : []).filter((b) => b.built && b.built.missing).map((b) => ({ kind: 'design-missing', text: `screen ${b.file} (${b.state || b.route || 'no state'}): ${b.built.missing}` }))
+}
+// The designed screens in words, for <kind>.md.
+export function designMarkdown(r) {
+  const d = r.design
+  const out = [r.kind === 'recap' ? '## Designed beside built' : '## The designed screens', '', `The design \`${d.folder}\`${d.canvas ? ` (canvas \`${d.canvas}\`)` : ''}.`, '']
+  if (d.why) return [...out, d.why]
+  const drawnText = (b) => (b.designed.png ? `drawn (\`${b.designed.png}\`)` : `not drawn: ${b.designed.cause ? b.designed.cause.text : 'not rendered'}`)
+  for (const b of d.boards.filter((x) => x.role !== 'today')) {
+    const of = b.state || b.route || 'no state'
+    const beside = r.kind === 'recap'
+      ? ` · built: ${b.built ? (b.built.image ? `\`${b.built.image}\`` : `missing: ${b.built.missing}`) : 'not read'}`
+      : b.today ? ` · today: \`${b.today.file}\`` : ''
+    out.push(`- \`${b.file}\` (${b.role}, ${of}): ${drawnText(b)}${beside}`)
+  }
+  return out
+}
+// The most bytes of pictures one page inlines: past it, a picture is a card that says so.
+export const MAX_INLINE_BYTES = 8 * 1048576
+const bytesText = (n) => (n >= 1048576 ? `${Math.round((n / 1048576) * 10) / 10} MB` : `${n} bytes`)
+// The screens as the page shows them: each new or changed artboard, its picture beside today's (before)
+// or beside the build's (recap), each picture inline, in page order, until the page holds `maxInline`
+// bytes of them; a side with no picture says why (not drawn, missing, too large to inline, unreadable).
+export function screensOf(kind, design, dir, { maxInline = MAX_INLINE_BYTES } = {}) {
+  if (!design) return []
+  let inlined = 0
+  // the side with its picture inline, or the reason it has none
+  const inline = (label, rel) => {
+    let bytes
+    try { bytes = readFileSync(path.join(dir, rel)) } catch { return { label, src: null, why: `its picture ${rel} could not be read` } }
+    if (inlined + bytes.length > maxInline) return { label, src: null, why: `too large to inline: ${rel} (the page inlines at most ${bytesText(maxInline)} of pictures)` }
+    inlined += bytes.length
+    return { label, src: `data:image/png;base64,${bytes.toString('base64')}`, why: null }
+  }
+  const why = (b) => (b.designed.cause ? b.designed.cause.text : 'not rendered')
+  const today = (b) => (b.today
+    ? (b.today.png ? inline('Today', b.today.png) : { label: 'Today', src: null, why: `today's artboard ${b.today.file} is not drawn` })
+    : { label: 'Today', src: null, why: b.role === 'new' ? 'a new screen: nothing today' : 'the design has no today artboard of this state' })
+  const built = (b) => (b.built
+    ? (b.built.image ? inline('Built', b.built.image) : { label: 'Built', src: null, why: b.built.missing })
+    : { label: 'Built', src: null, why: 'not read' })
+  return design.boards.filter((b) => b.role !== 'today').map((b) => {
+    const designed = b.designed.png ? inline('Designed', b.designed.png) : { label: 'Designed', src: null, why: why(b) }
+    return {
+      file: b.file, title: b.title || b.file, role: b.role, state: b.state || b.route || null, canvas: design.canvas, folder: design.folder,
+      designed, beside: kind === 'recap' ? built(b) : today(b),
+    }
+  })
 }
 
 // Who acknowledges: the git user.name the root sees, else the system user (as the graph page's server)
@@ -532,7 +640,7 @@ async function main() {
   // --change <id> or --change=<id> (the pane's form: an id can never read as a flag)
   const many = (k) => a.flatMap((x, i) => (x.startsWith(`--${k}=`) ? [x.slice(k.length + 3)] : x === `--${k}` && a[i + 1] && !a[i + 1].startsWith('--') ? [a[i + 1]] : []))
   const root = path.resolve(opt('root') || '.')
-  for (const k of ['base', 'delta']) if (opt(k) && opt(k).startsWith('-')) { console.error(`change-review: --${k} never starts with -`); process.exit(2) }
+  for (const k of ['base', 'delta', 'design', 'sigma']) if (opt(k) && opt(k).startsWith('-')) { console.error(`change-review: --${k} never starts with -`); process.exit(2) }
   if (cmd === 'before' || cmd === 'recap') {
     // --checkout <repo>=<dir>, repeatable, one per repository. Every way it can be wrong is a usage
     // error (exit 2), checked here before any work: no <repo>=, a repository named twice, one the
@@ -549,7 +657,7 @@ async function main() {
       console.error(`change-review: ${e.message}`)
       process.exit(2)
     }
-    const { report, dir, page, pageWhy } = await makeReport(cmd, { root, delta: opt('delta'), base: opt('base'), tasksFile: opt('tasks'), resultFile: opt('result'), id: opt('id'), title: opt('title'), checkouts })
+    const { report, dir, page, pageWhy } = await makeReport(cmd, { root, delta: opt('delta'), base: opt('base'), tasksFile: opt('tasks'), resultFile: opt('result'), id: opt('id'), title: opt('title'), checkouts, design: opt('design'), sigma: opt('sigma') })
     const k = report.counts
     console.log(`${cmd} ${report.id}: ${k.changes} planned change(s)${cmd === 'recap' ? ` · ${k['planned-built']} built as planned · ${k.pending} pending · ${k['built-differently']} built differently · ${report.drift.length} drift item(s)` : ''} · ${k.unacked} to acknowledge`)
     for (const c of report.checkouts || []) console.log(`  checkout: ${c.repo} ${c.path} (${checkoutText(c)})`)

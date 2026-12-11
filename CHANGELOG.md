@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.118.0 — Seeing a change 6: the offline renderer, and designed beside built
+
+Grimoire draws a design's artboards itself, offline, and checks the build against them: each designed screen beside the picture of its state after the build (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D5 and D9; issue #236).
+
+- **Grimoire's own runtime for the design format** (`src/design/runtime.ts`), written from the format's documented syntax. The canvas's runtime is never loaded.
+  - Holes, attributes (a whole hole passes its raw value; `class` and `for`), `<sc-if>`, `<sc-for>` with `$index`, and `<dc-import>` of a sibling with the props its importer passes.
+  - `DCLogic`: `props` at their `data-props` defaults, `state` at its initial value, `renderVals()`. Handlers are bound and never fired; no lifecycle method runs.
+  - `<x-import>` of a design system's bundle component, through a small `React` stand-in, since a `today` artboard copied from the app canvas uses one.
+  - `<sc-if>` reads as false a falsy value, an empty array, and the strings `"false"`, `"0"` and `""`, so a literal `value="false"` hides its children.
+  - An unknown tag or a script error is its verdict, never a half-drawn page.
+- **`design.mjs render <folder> <out>`** (`src/design/render.ts`): one PNG per artboard at its frame's size, a page at its width and its height there, in the reel's offline Chrome (`src/reel/chrome.ts`). `render.json` names each artboard drawn or not, and why. These give their cause and no PNG:
+  - an unknown tag; a script error, or an `<x-import>` whose component is not on the page; an error after the artboard is drawn (a timer that throws, a promise no one catches), read after a short quiet window;
+  - a network font, any other network request, a file outside the design folder, or a link in it that leads outside, nowhere, or to a folder (never copied to the staging folder);
+  - a `/_blob/` address `design.json` does not map;
+  - a page taller than 8000 px at its width (`too-tall`);
+  - an artboard that does not load `./support.js`; no Chrome on the machine.
+  - The earlier `render.json` and PNGs are deleted before any work, and each PNG and `render.json` is written whole (a temp file, then a rename): a stale picture is never shown, even when the render then fails.
+  - Exit 0 when all are drawn, 1 when one is not (and only then), 2 when it could not render at all: a usage error, not a design folder, or a crash, said in one line on stderr.
+- **`design.mjs pair <folder> [--hub <hub>] [--render <out>]`** (`src/design/pair.ts`): each artboard beside its render, the `today` artboard of its state, and the picture of its state in the hub's last capture. A route-only screen is found through the catalog's routes. A state the capture lacks is missing, with the reason. `states` lists what the design names, per app and platform, for `sigma recapture --preview --states`.
+- **Designed beside built in the reports** (`scripts/change-review.mjs`):
+  - `before` and `recap` take the design beside the delta (`<x>.design/` for `<x>.delta.json`), or `--design <folder>`, and draw it into the report's `design/`;
+  - the plan page's Screens show each new or changed artboard beside today's;
+  - the recap, with `--sigma <hub>`, pairs each one with the build's picture, copied beside the report. Its page opens on the pairs, and `recap.md` has a "Designed beside built" section;
+  - a designed state the capture lacks is drift, `design-missing`, with what it means and what to do;
+  - a side with no picture is a card saying why, and a designed side not drawn names its artboard and its canvas.
+  - The page admits inline `data:` pictures only when a review has screens, and inlines at most 8 MB of them: past that, a side is a card, "too large to inline", with its path.
+  - A `--design` that names no design folder is refused before the report's folder is made. A render that could not run says its own reason.
+- **The videos:**
+  - video out's "What changed on screen" opens on each designed screen beside what was built, as `stills` scenes (`src/reel/designed.ts`). A state the capture lacks shows "Built: missing", its reason a row. With `--sigma`, facts out pairs them again after its own recapture;
+  - the preview recapture names the design's states with `--states` (`src/reel/sigma-screens.ts`);
+  - video in's A and B chapters open on each variant's own designed screens (`<prototype>/<a|b>.design/`), two to a stills scene.
+  - An earlier run's `designed/`, `designed-a/` and `designed-b/` never outlive it, whether this run has a design or not.
+- **`sigma compare-artboard` serves grimoire's runtime as `./support.js`,** as `design.mjs render` does. A frame may use holes, `<sc-if>`, `<sc-for>` and `<dc-import>`. An `<x-import>` is still refused there, and a runtime verdict that fails stops the compare: a custom tag the format does not name is refused, and named.
+- **The skills:**
+  - `implement` carries the design folder in the brief, recaptures the design's states after the build, and runs the recap with `--sigma`;
+  - `review`'s spec hawk looks at each pair and lists what differs, a missing element, a wrong order, a copy change, never a pixel diff;
+  - `roast` renders the design once it checks.
+  - New evals for implement and review.
+- **The architecture:** `reel → design` (renders artboards to stills) and `page → design` (designed screens on the plan page), A6 and A7. `skills → design` also renders and pairs, and `sigma → design` serves the runtime to `compare-artboard` (recorded as unplanned in the delta, with the other unplanned reach).
+- **Tests:**
+  - `scripts/design-render.test.mjs` (in `SERIAL`: it drives Chrome): one fixture artboard per syntax feature, each PNG at its frame's size with a known pixel's colour (`<sc-if>`'s false values among them); each refusal's cause and no PNG, a late error, a link out of the folder and a page too tall among them; a crash's exit 2 with nothing stale left; `pair`; video in's designed stills;
+  - `scripts/change-review.test.mjs`: before and recap with a design, one state missing; a bad `--design`; a render that could not run; the inline cap;
+  - `tools/reel/tests/facts-out.test.mjs` and `facts-in.test.mjs`: the pairs and the variant designs as scenes and rows; no stale designed folder;
+  - `tools/sigma/tests/model-canvas.test.mjs`: an unknown custom tag refused by the compare, by name.
+
 ## 0.117.0 — The changes canvas at the end of the factory: video out shows each changed screen as main's drawing and the branch's, what changed outlined, and keeps no picture
 
 Video out showed each changed state as two pictures copied beside the reel. Now it writes a changes canvas at video out, into the feature's design folder, and the video's frames are drawn from it. Since 0.114.0 a model draws every frame, so both sides are the model's drawings (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D5 as amended; issue #254, slice 5 of #249).

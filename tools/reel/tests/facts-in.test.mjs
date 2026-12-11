@@ -13,6 +13,8 @@
 //   • each variant's measured delta drawn: what both change in the shared chapter, what only one
 //     changes in its chapter, A beside B side by side, and its designed screens; a delta missing,
 //     invalid or empty, and no B, each said;
+//   • each designed artboard's row carries its picture when drawn: here Chrome is never found
+//     (REEL_CHROME names none), so each says why (the pictures are scripts/design-render.test.mjs's);
 //   • a bad call exits 2.
 //   Run:  node tools/reel/tests/facts-in.test.mjs
 import { test } from 'node:test'
@@ -74,7 +76,8 @@ function workspace(fixture = EXPORT, { journals = true } = {}) {
     launch(claude, 'two', { runId: 'r1', root }) // the workspace's own run again: counted once
     launch(claude, 'three', { runId: 'gone', root: temp('gone') }) // a launch whose journal is gone
   }
-  return { root, dir, env: { ...process.env, CLAUDE_CONFIG_DIR: claude } }
+  // no Chrome is ever found: a variant's design is never drawn here, so no test of this file drives a browser
+  return { root, dir, env: { ...process.env, CLAUDE_CONFIG_DIR: claude, REEL_CHROME: path.join(claude, 'no-chrome') } }
 }
 
 const outOf = (root, id) => path.join(root, '.grimoire', 'reels', `${id}-in`)
@@ -283,6 +286,61 @@ test("facts in: the shared chapter opens on the spec's drawings, each today then
   assert.equal(bare.read.review, null)
   assert.deepEqual(bare.items.filter((i) => i.group === 'shared').map((i) => i.decision), ['d1', 'd2', 'd3'])
   assert.equal(existsSync(path.join(out, 'drawings')), false)
+})
+
+/** A variant's design beside its spec (docs/prototypes/<id>/<v>.design/): the render fixture, with a changed and a new screen. */
+function variantDesign(dir, v) {
+  const design = path.join(dir, `${v}.design`)
+  cpSync(path.join(FIXTURES, '..', '..', '..', '..', 'scripts', 'fixtures', 'design', 'render-ok'), design, { recursive: true })
+  const side = readJson(path.join(design, 'design.json'))
+  side.boards = {
+    'Card.dc.html': { role: 'today', state: 'sigma://shop/ios/screens-home--default', route: '/home', source: { artboard: 'sigma/design/shop/screens/project/screens-home--default.dc.html', treeHash: 'h1' } },
+    'Holes.dc.html': { role: 'changed', state: 'sigma://shop/ios/screens-home--default', route: '/home' },
+    'Page.dc.html': { role: 'new', state: null, route: '/export' },
+  }
+  writeFileSync(path.join(design, 'design.json'), JSON.stringify(side))
+  return design
+}
+
+test("facts in: each designed artboard of a variant is a row; one that could not be drawn says why, and today's is never drawn", async () => {
+  const { root, dir, env } = workspace()
+  variantDesign(dir, 'a')
+  const r = await runCli(['facts', 'in', '--prototype', dir], env)
+  assert.equal(r.code, 0, r.stderr)
+  const out = outOf(root, '2026-12-06-export')
+  const facts = readJson(path.join(out, 'facts.json'))
+  const why = `not drawn: REEL_CHROME names ${env.REEL_CHROME}, which does not exist`
+  assert.deepEqual(facts.items.filter((i) => i.group === 'a' && i.kind === 'designed').map((i) => [i.text, i.missing, i.from, i.screen ?? null]), [
+    ['Designed: Card (today)', null, 'a.design/Card.dc.html', null],
+    ['Designed: Holes (changed)', why, 'a.design/Holes.dc.html', null],
+    ['Designed: Page (new)', why, 'a.design/Page.dc.html', null],
+  ], "A's artboards: the new and changed ones say why they have no picture; today's is never drawn; B has no design")
+  assert.deepEqual(facts.items.filter((i) => i.group === 'b' && i.kind === 'designed'), [])
+  assert.deepEqual(scenesOf(readJson(path.join(out, 'skeleton.json')), 'a').filter((s) => s.kind === 'stills'), [], 'no picture, no stills scene')
+})
+
+test('facts in: an earlier run’s designed-a/ and designed-b/ never outlive it, whether the variant has a design, has none, or is not there', async () => {
+  const stale = (out) => {
+    for (const d of ['designed-a', 'designed-b']) {
+      mkdirSync(path.join(out, d), { recursive: true })
+      writeFileSync(path.join(out, d, 'Old.png'), 'an earlier render')
+    }
+  }
+  // A has a design, B has none
+  const { root, dir, env } = workspace()
+  variantDesign(dir, 'a')
+  stale(outOf(root, '2026-12-06-export'))
+  const r = await runCli(['facts', 'in', '--prototype', dir], env)
+  assert.equal(r.code, 0, r.stderr)
+  const out = outOf(root, '2026-12-06-export')
+  assert.deepEqual(readdirSync(path.join(out, 'designed-a')), ['render.json'], 'A drawn again: only what this render wrote')
+  assert.equal(existsSync(path.join(out, 'designed-b')), false, 'B has no design: its old pictures are gone')
+  // no B at all
+  const solo = workspace(SOLO, { journals: false })
+  stale(outOf(solo.root, '2026-12-06-solo'))
+  const s = await runCli(['facts', 'in', '--prototype', solo.dir], solo.env)
+  assert.equal(s.code, 0, s.stderr)
+  assert.deepEqual(['designed-a', 'designed-b'].map((d) => existsSync(path.join(outOf(solo.root, '2026-12-06-solo'), d))), [false, false])
 })
 
 test('facts in: a bad call exits 2 and says why', async () => {

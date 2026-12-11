@@ -5,11 +5,12 @@
 // calls it with the page's context. It reads the review change-review.mjs wrote (D.view.review), and
 // opens on the change drawn (spec 2026-12-09 D1, D7), each drawing review-svg.mjs's own SVG in a
 // shadow root, so its styles and the page's never meet:
-//   before  The change drawn: screens (a place for the designed screens), flow, data, then the
+//   before  The change drawn: screens (each designed screen beside today's, D5), flow, data, then the
 //           architecture when it changes; the user flows rules as the plan would leave them; then,
 //           folded, the plan batch by batch: each slice's tasks and what it changes, now beside planned
 //   after   Built, and what drifted: the counts, the drift grouped by kind with what each kind means
-//           and what to do, then planned against built drawn; then, folded, each batch with what was
+//           and what to do, then planned against built drawn, each designed screen beside the
+//           build's picture of its state (D9); then, folded, each batch with what was
 //           built as planned, differently, or not
 // Read-only: an acknowledgement is written by grimoire-live's pane, `change-review.mjs ack`, or the
 // graph page served by `graph.mjs serve`.
@@ -36,8 +37,21 @@ export function reviewClient(ctx) {
     return h('figure', { class: 'rvfig' }, box, h('figcaption', { class: 'muted' }, d.title))
   }
   const place = (name, key, xs, empty, tab) => h('section', { class: 'rvplace', 'data-place': key }, h('h3', null, name, ' ', tab ? go(tab) : null), xs.length ? xs.map(figure) : h('p', { class: 'muted' }, empty))
+  // a designed screen beside today's (before) or the build's (recap): two pictures, or a card saying why
+  // one is missing; a designed side not drawn names its artboard in the design and on the canvas
+  const SCREENS = (R && R.screens) || []
+  const side = (s, x, designed) => h('figure', { class: 'rvside', 'data-side': x.label.toLowerCase() },
+    x.src ? h('img', { src: x.src, alt: `${s.title}: ${x.label.toLowerCase()}` })
+      : h('div', { class: 'rvmissing' }, h('b', null, designed ? 'Not drawn' : 'Missing'), h('p', null, x.why || 'no picture'),
+        designed ? h('p', { class: 'muted mono' }, `${s.folder}/${s.file}${s.canvas ? ` · canvas ${s.canvas}` : ''}`) : null),
+    h('figcaption', { class: 'muted' }, x.label))
+  const screen = (s) => h('div', { class: 'rvscreen', 'data-screen': s.file },
+    h('h4', null, s.title, h('span', { class: 'muted' }, ` · ${s.role}${s.state ? ` · ${s.state}` : ''}`)),
+    h('div', { class: 'rvpair' }, side(s, s.designed, true), side(s, s.beside, false)))
+  const screensPlace = () => h('section', { class: 'rvplace', 'data-place': 'screens' }, h('h3', null, 'Screens'),
+    SCREENS.length ? SCREENS.map(screen) : h('p', { class: 'muted' }, 'No designed screen yet: the screens this change touches show here once its design has them.'))
   const drawings = (screens) => h('section', { class: 'rvdraw' },
-    screens ? place('Screens', 'screens', [], 'No designed screen yet: the screens this change touches show here once its design has them.', null) : null,
+    screens ? screensPlace() : null,
     place('Flow', 'flow', DRAWN.filter((d) => d.kind === 'flows'), (D.flows || []).length ? 'This change touches no user flow.' : 'This project keeps no user flows map.', 'flows'),
     place('Data', 'data', DRAWN.filter((d) => d.kind === 'tables'), 'This change touches no stored data.', 'data'),
     DRAWN.some((d) => d.kind === 'arch') ? place('Architecture', 'architecture', DRAWN.filter((d) => d.kind === 'arch'), '', 'architecture') : null)
@@ -114,7 +128,7 @@ export function reviewClient(ctx) {
           drift.length ? kinds.map((kind) => h('div', { class: 'rvpart rvdrift' }, h('h4', null, kind.replace(/-/g, ' ')), EXPLAIN[kind] ? h('p', { class: 'muted' }, EXPLAIN[kind]) : null,
             h('ul', { class: 'rvlist' }, drift.filter((d) => d.kind === kind).map((d) => h('li', null, d.text))))) : h('p', null, 'Everything planned was built as planned, and nothing else changed.')),
         h('h3', null, 'Planned against built'),
-        drawings(false),
+        drawings(SCREENS.length > 0),
         flowRules(),
         h('details', { class: 'rvfold' }, h('summary', null, `Each batch, against the plan (${plural(groups().length, 'batch', 'batches')})`),
           groups().map((g) => h('section', { class: 'rvbatch' }, h('h4', null, g.slice === null ? 'Not in a batch' : `Batch ${g.slice}`),
@@ -130,4 +144,4 @@ export function reviewClient(ctx) {
   }
   return { view }
 }
-// grimoire build · sha256 74c219fbe5c1cd796c1196eb8b782e5b5ee87ac314d31f2ed9465131b5c1f228 · body cec9b415f906e8fb4e1983845410b91d61dd64701d5c3852482590ba13370700 · from src/graph/review-view.ts · do not edit: npm run build
+// grimoire build · sha256 22ed1d3ed0d2d7c8cca054f5fba3cd4e23b677c7fa393bbde97d00007fc698cb · body d0633fc3d58514fed9a5134fe816dd8e2bc935791678dc0547cb598e1ea1c093 · from src/graph/review-view.ts · do not edit: npm run build

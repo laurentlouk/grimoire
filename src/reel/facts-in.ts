@@ -26,10 +26,14 @@
 // chapter, what only one changes in its own chapter, and side by side A's drawing of each kind beside
 // B's. A variant's design folder (<v>.design/) lists its designed screens, and side by side the
 // artboards the two design differently. A delta that is missing, or does not hold as one, is said.
+// Each new or changed artboard is drawn offline (designed.ts, under designed-<a|b>/): its row then
+// carries its picture, two to a stills scene in the variant's chapter; one not drawn says why.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { drawVariantDesign } from './designed.ts'
+import type { DesignShot } from './designed.ts'
 import { drawingScenes, drawingSvgs, minutesStat, readDrawings, rowLine, tokensStat } from './facts-out.ts'
 import type { Drawing, DrawingRead } from './facts-out.ts'
 import { readJsonObject, shownPath } from './run-folder.ts'
@@ -456,6 +460,8 @@ export function inFacts(read: {
   journals: number
   basis: InFacts['bill']['basis']
   screens: { a: InScreens | null; b: InScreens | null }
+  /** Each variant's own design drawn (drawVariantDesign): null when it has none. */
+  designed?: { a: DesignShot[] | null; b: DesignShot[] | null }
   sigma: string | null
   /** The change review the shared drawings come from (shown path), and its drawings (readDrawings). */
   review?: string | null
@@ -529,7 +535,21 @@ export function inFacts(read: {
     if (m) {
       const design = m.designs[v]
       if (typeof design === 'string') item(v, 'no-design', `${v.toUpperCase()}: its designed screens could not be read`, { missing: design, from: `${v}.design/design.json` })
-      else for (const board of design ?? []) item(v, 'designed', inBoardText(board), { detail: inBoardWhere(board), from: `${v}.design/${board.board}` })
+      else {
+        // each artboard's row carries its picture, drawn offline (drawVariantDesign), or why it has none
+        const shots = read.designed?.[v] ?? null
+        const whole = shots?.find((d) => d.file === '') ?? null
+        for (const board of design ?? []) {
+          const shot = shots?.find((d) => d.file === board.board) ?? null
+          const why = shot && shot.image === null ? shot.why : board.role === 'today' || shots === null ? null : (whole?.why ?? null)
+          item(v, 'designed', inBoardText(board), {
+            detail: inBoardWhere(board),
+            from: `${v}.design/${board.board}`,
+            ...(why ? { missing: `not drawn: ${why}` } : {}),
+            ...(shot && shot.image !== null ? { screen: { variant: v, app: 'design', platform: 'designed', state: board.board, title: shot.title, image: shot.image, clip: null, tall: shot.tall } } : {}),
+          })
+        }
+      }
       const delta = v === 'a' ? m.deltas.a : m.deltas.b
       const drawn = m.drawn[v]
       if (delta === null) continue
@@ -925,6 +945,7 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
     journals: journals.length,
     basis: billBasis(journals),
     screens: { a: await screensOf('a', a.variant), b: await screensOf('b', b.variant) },
+    designed: { a: drawVariantDesign(a.variant ? join(dir, 'a.design') : null, { reelDir: out, dir: 'designed-a' }), b: drawVariantDesign(b.variant ? join(dir, 'b.design') : null, { reelDir: out, dir: 'designed-b' }) },
     sigma: hub,
     review: existsSync(reviewFile) ? shownPath(reviewFile, root) : null,
     drawings,

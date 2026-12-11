@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Card</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 120px; height: 80px; background: {{ tone }}"></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tone":{"editor":"color","default":"#888888"},"$preview":{"width":120,"height":80}}'>
+class Component extends DCLogic {
+renderVals() {
+return { tone: this.props.tone ?? '#111111' };
+}
+}
+</script>
+</body>
+</html>

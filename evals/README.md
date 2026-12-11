@@ -28,14 +28,14 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | factory | 9 | 1 | 2 | 6 |
 | graph | 8 | 1 | 3 | 4 |
 | help | 3 | 1 | 1 | 1 |
-| implement | 10 | 1 | 1 | 8 |
+| implement | 11 | 1 | 1 | 9 |
 | land | 6 | 1 | 1 | 4 |
 | launch-agent | 5 | 1 | 1 | 3 |
 | logs | 7 | 1 | 1 | 5 |
 | manager | 11 | 1 | 1 | 9 |
 | orchestrate | 18 | 1 | 1 | 16 |
 | prototype | 7 | 1 | 2 | 4 |
-| review | 15 | 1 | 1 | 13 |
+| review | 16 | 1 | 1 | 14 |
 | roast | 12 | 1 | 1 | 10 |
 | setup | 20 | 1 | 2 | 17 |
 | sigma | 8 | 1 | 1 | 6 |

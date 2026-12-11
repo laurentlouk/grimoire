@@ -4,10 +4,12 @@
 //
 //  The model pass's loop closes here (issue #283). For one captured state of an app's canvas, a
 //  screen (its artboard) or a component's story (its preview in the system):
-//    1. its frame is drawn offline in headless Chromium at the device's size and density: the
-//       helmet's styles to the head, the script's holes filled, every address outside the app's
-//       design folder refused, a file elsewhere on the machine as much as the network. An
-//       `<x-import>` cannot be drawn without the canvas's runtime, so it is refused too;
+//    1. its frame is drawn offline in headless Chromium at the device's size and density, with
+//       grimoire's own runtime (src/design/runtime.ts) as the `./support.js` the viewer serves: the
+//       helmet's styles to the head, holes, `<sc-if>`, `<sc-for>` and `<dc-import>` drawn as a
+//       designer writes them; every address outside the app's design folder refused, a file
+//       elsewhere on the machine as much as the network. An `<x-import>` is refused: a frame the
+//       model draws holds its elements, so the text and element checks can read them;
 //    2. the screenshot the capture took of the state is read: the one the capture folder holds,
 //       else the one its brief names. A component's is cut to the box its story shows it in. It is
 //       only read, never kept;
@@ -47,6 +49,7 @@ import { overlayFileOf, readBrief, readBriefTree, safeAreaInsetsOf, type BriefLi
 import { artboardOfState, frameToDraw } from './frames.ts'
 import { screenshotsOf } from './input.ts'
 import { designDirOf, readCanvasRecord } from './rewrite.ts'
+import { DESIGN_RUNTIME } from '../../design/runtime.ts'
 
 /** A pixel differs when one of its channels differs by more than this, of 255. */
 export const ARTBOARD_TOLERANCE = 16
@@ -563,17 +566,20 @@ export function paintedOf(root: TextNode, frame: Box): { elements: PaintedElemen
 }
 
 /**
- * Draws an artboard with no runtime, in its own page: the helmet's styles to the head, the holes
- * filled from its script's values; then waits for the fonts and the pictures, and resolves to the
- * box of the frame of `state` (`data-sigma-state`), else of the page's first element, and the runs of
- * live text inside it, in document order, in the frame's points. A component's preview has no
- * `<x-dc>`: it is drawn as it is.
+ * Reads an artboard the runtime drew, in its own page: its verdict, an `<x-import>` refused. An
+ * artboard whose own `support.js` sits beside it was not drawn by grimoire's runtime: the helmet's
+ * styles go to the head and the holes are filled from its script's values here. Then it waits for
+ * the fonts and the pictures, and resolves to the box of the frame of `state` (`data-sigma-state`),
+ * else of the page's first element, and the runs of live text inside it, in document order, in the
+ * frame's points. A component's preview has no `<x-dc>`: it is drawn as it is.
  */
 export const ARTBOARD_SCRIPT = (state: string): string => `(async () => {
   const dc = document.querySelector('x-dc')
   const root = dc || document.body
-  if (root.querySelector('x-import')) throw new Error('an x-import cannot be drawn offline: write its elements in the artboard')
-  if (dc) {
+  const ran = window.__dcRender || null
+  if (root.querySelector('x-import') || (ran && ran.used && ran.used['x-import'])) throw new Error('an x-import cannot be drawn offline: write its elements in the artboard')
+  if (ran && !ran.ok) throw new Error('the artboard cannot be drawn: ' + ran.error)
+  if (dc && !(ran && ran.root)) {
     const script = document.querySelector('script[data-dc-script]')
     const values = script ? new Function('DCLogic', script.textContent + '\\nreturn new Component().renderVals();')(class {}) : {}
     const fill = (text) => text.replace(/\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}/g, (all, key) => (key in values ? String(values[key]) : all))
@@ -689,7 +695,7 @@ export function playwrightRender(log: (line: string) => void): ArtboardRender {
     }
     const inside = real(root) + path.sep
     // The Claude Design viewer serves `./support.js` beside every artboard; Sigma writes none, so the
-    // compare stands in for it with an empty script, as the viewer provides it, never a failed load.
+    // compare serves grimoire's own runtime there, as `design.mjs render` does, never a failed load.
     const provided = path.join(path.dirname(path.resolve(file)), 'support.js')
     try {
       const context = await browser.newContext({ viewport: { width: Math.ceil(window.width), height: Math.ceil(window.height) }, deviceScaleFactor: window.scale, reducedMotion: 'reduce', colorScheme: 'light', serviceWorkers: 'block' })
@@ -705,7 +711,7 @@ export function playwrightRender(log: (line: string) => void): ArtboardRender {
           } catch {
             // A file address that names no path is outside.
           }
-          if (at === provided && !existsSync(at)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: '' })
+          if (at === provided && !existsSync(at)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: DESIGN_RUNTIME })
           if (real(at).startsWith(inside)) return route.continue()
           outside.push(url)
           return route.abort()
