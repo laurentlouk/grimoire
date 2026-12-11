@@ -484,6 +484,14 @@ describe('repeatedImageRuns', () => {
     return story
   }
 
+  it('lists only the runs on the platforms a capture took: a --platform ios run is not failed by the journal\'s Android results', () => {
+    const stuck = (platform) => ['A/One', 'B/Two', 'C/Three', 'D/Four', 'E/Five'].map((title, i) => captured(`s-${i}--x`, title, 'redbox', platform))
+    const stories = [...stuck('ios'), ...stuck('android')]
+    assert.deepEqual(repeatedImageRuns(stories, 5, ['ios']).map((run) => [run.platform, run.ids.length]), [['ios', 5]])
+    assert.deepEqual(repeatedImageRuns(stories.slice(5), 5, ['ios']), [])
+    assert.deepEqual(repeatedImageRuns(stories).map((run) => run.platform), ['ios', 'android'])
+  })
+
   it('lists a run of unrelated stories in a row that all show one image', () => {
     const stuck = ['A/One', 'B/Two', 'C/Three', 'D/Four', 'E/Five'].map(
       (title, i) => captured(`s-${i}--x`, title, 'redbox'),

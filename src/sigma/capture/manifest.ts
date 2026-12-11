@@ -56,13 +56,14 @@ export const failedStates = (manifest: Manifest, keys?: ReadonlySet<string>): Fa
  * sign the app was stuck on one screen (an error left over every story captured after it), not
  * that the stories look alike. Hidden or empty stories that are far apart share a blank image
  * legitimately, so only a run counts, and only one of at least `minRun` stories with 3
- * different titles.
+ * different titles. `platforms`: only the runs on these, the platforms a capture took; the manifest
+ * also holds the journal's results of the others, each checked when it was captured.
  */
-export const repeatedImageRuns = (stories: ManifestStory[], minRun = 5): { platform: Platform; hash: string; ids: string[] }[] => {
+export const repeatedImageRuns = (stories: ManifestStory[], minRun = 5, platforms?: readonly Platform[]): { platform: Platform; hash: string; ids: string[] }[] => {
   type Run = { platform: Platform; hash: string; ids: string[]; titles: Set<string> }
   const runs: Run[] = []
   let current: Run | null = null
-  for (const entry of stories) {
+  for (const entry of platforms === undefined ? stories : stories.filter((story) => platforms.includes(story.platform))) {
     const hash = entry.status === 'captured' ? (entry.image?.hash ?? null) : null
     if (hash === null) {
       current = null

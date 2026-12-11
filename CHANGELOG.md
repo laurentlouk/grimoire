@@ -10,6 +10,7 @@ Since 0.114.0, a React Native capture of more than `restartEvery` stories (100 b
 - **The error says how long each launch waited:** "The app rendered no story after 3 relaunches, each waited 60 s".
 - Checked on an iPhone simulator: 8 stories with `restartEvery: 3` are all captured, the relaunched app showing its probe in 5 to 10 s.
 - **`sigma init --platform ios|android`** captures a React Native app on that platform alone. The canvas is drawn from one platform, iOS before Android: capturing the other only cost time. For an app whose platforms draw the same design, it halves init's capture. A web app is captured in Chromium whatever it says.
+- **A capture on one platform is checked on that platform alone.** Its manifest also holds the journal's results of the other platform, and the check for an app stuck on one screen read them too: a `--platform ios` run failed on 15 Android stories an earlier run had left stuck (`repeatedImageRuns`, `src/sigma/capture/manifest.ts`).
 - **A screenshot command the device fails is tried again,** up to 3 times in a row, before the capture stops. On a loaded machine an emulator's `adb exec-out screencap` took up to 15 s, and one went past its 60 s limit: the whole capture stopped, its resume stopped the same way 50 stories later, and `sigma init` of a 952-story app failed. A call settle gave up on (its signal aborted) is not tried again. On the simulator, each try takes a new scratch file, and the failed one is removed (`src/sigma/drivers/rn/devices.ts`).
 
 **Tests** (`tools/sigma/tests/rn-run.test.mjs`):
@@ -17,6 +18,8 @@ Since 0.114.0, a React Native capture of more than `restartEvery` stories (100 b
 - the probe that does not render after the app showed stories is asked 12 times before the next probe;
 - giving up takes 4 launches of 12 probes each, the probes rotating, and its message says each waited 60 s;
 - a relaunched app gets its 30 tries to connect and its 12 time-outs, counted apart.
+
+**Tests** (`tools/sigma/tests/capture-manifest.test.mjs`), new: the stuck check lists only the runs on the platforms a capture took.
 
 **Tests** (`tools/sigma/tests/init.test.mjs`), new: `--platform ios` asks the capture for iOS alone and draws from it; `--dry-run` says so; another platform is refused.
 

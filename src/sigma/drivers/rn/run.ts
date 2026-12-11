@@ -407,7 +407,8 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   if (manifest.timing !== undefined) options.onTiming?.(manifest.timing)
-  const stuck = repeatedImageRuns(manifest.stories)
+  // The platforms this run took: a --platform ios run is not failed by the journal's Android results.
+  const stuck = repeatedImageRuns(manifest.stories, undefined, args.platforms)
   for (const group of stuck) {
     warn(
       `${group.platform}: ${group.ids.length} stories in a row show the same image ${group.hash} (${group.ids[0]} to ${group.ids[group.ids.length - 1]}): the app was probably stuck on one screen`,
