@@ -1,0 +1,242 @@
+{
+  "schema": 1,
+  "title": "Seeing the project, and the manager briefing",
+  "summary": "Two journeys. The graph page: the user asks to see the project, gets one local page (overview, architecture, system map, files, hotspots, user flows, data, the notes), and serves it to edit notes in the Docs tab or acknowledge a design's changes in the Data tab, with what they are told when a save or an acknowledgement is refused. The briefing: the user asks what needs the team, gets it grouped Decide, Do, Hand to AI, Waiting on others and Not now, ticks ready issues, and each project starts in a conversation of its own.",
+  "groups": [
+    { "id": "open", "label": "Opening the page", "color": "cyan" },
+    { "id": "notes", "label": "Editing a note", "color": "emerald" },
+    { "id": "delta", "label": "Acknowledging a design's changes", "color": "violet" },
+    { "id": "brief", "label": "The briefing", "color": "amber" },
+    { "id": "launch", "label": "Launching", "color": "orange" },
+    { "id": "never", "label": "Never reached", "color": "rose" }
+  ],
+  "states": [
+    {
+      "id": "ask-graph", "label": "Asking to see the project (`/grimoire:graph`)", "group": "open", "start": true,
+      "sources": ["skills/graph/SKILL.md:1-4", "skills/graph/SKILL.md:26-34"]
+    },
+    {
+      "id": "page-open", "label": "Graph page open on the overview, a read-only snapshot: architecture, system map, files, symbols, hotspots, user flows, data and the notes a tab away", "group": "open", "end": true,
+      "sources": ["tools/graph/graph.mjs:68-89", "tools/graph/lib/render.mjs:839", "tools/graph/lib/render.mjs:1241-1242", "tools/graph/lib/data-view.mjs:645", "tools/graph/lib/docs-view.mjs:230"],
+      "note": "Every tab is one state here: the page opens on the overview and each view is one click away. On this snapshot the Data tab says to serve the page to acknowledge, and the Docs tab that editing needs the served page."
+    },
+    {
+      "id": "served-open", "label": "Editable page open at the local address the server printed, with its token", "group": "open", "end": true,
+      "sources": ["tools/graph/graph.mjs:91-106", "tools/graph/lib/serve.mjs:85-94", "tools/graph/lib/serve.mjs:170-172", "skills/graph/SKILL.md:42-48"]
+    },
+    {
+      "id": "note-edit", "label": "A note open in the Docs tab, in Edit or Split", "group": "notes",
+      "sources": ["tools/graph/lib/docs-view.mjs:178", "tools/graph/lib/docs-view.mjs:309-316"]
+    },
+    {
+      "id": "note-saved", "label": "Note saved, the time shown", "group": "notes", "end": true,
+      "sources": ["tools/graph/lib/docs-view.mjs:262-273", "tools/graph/lib/serve.mjs:105-122"]
+    },
+    {
+      "id": "note-conflict", "label": "Told the note changed on disk since it was opened: Load disk version, or Overwrite with mine", "group": "notes",
+      "sources": ["tools/graph/lib/docs-view.mjs:183-186", "tools/graph/lib/docs-view.mjs:274", "tools/graph/lib/docs-view.mjs:298-306", "tools/graph/lib/serve.mjs:116-117"]
+    },
+    {
+      "id": "delta-shown", "label": "Data tab showing the design's changes, each with who acknowledged it, or Acknowledge", "group": "delta", "end": true,
+      "sources": ["tools/graph/lib/data-view.mjs:583-596", "tools/graph/lib/data-view.mjs:621-647", "tools/graph/lib/render.mjs:386-391"],
+      "note": "The Architecture tab shows the same changes and sends the same acknowledgement, so it is not drawn apart."
+    },
+    {
+      "id": "delta-acked", "label": "Acknowledged: who and when written into the delta", "group": "delta", "end": true,
+      "sources": ["tools/graph/lib/data-view.mjs:606-615", "tools/graph/lib/serve.mjs:126-162"]
+    },
+    {
+      "id": "ack-stale", "label": "A change badged stale: acknowledged, then edited since, with Acknowledge again", "group": "delta", "end": true,
+      "sources": ["tools/graph/lib/data/delta.mjs:528", "tools/graph/lib/data-view.mjs:584-595", "tools/graph/lib/data-view.mjs:630"]
+    },
+    {
+      "id": "delta-refused", "label": "Not saved, told why: the delta changed on disk (with Reload), is read-only, does not validate, or another writer has it (try again in a moment)", "group": "delta",
+      "sources": ["tools/graph/lib/data-view.mjs:600-618", "tools/graph/lib/serve.mjs:138", "tools/graph/lib/serve.mjs:141-145", "tools/graph/lib/serve.mjs:161"]
+    },
+    {
+      "id": "page-elsewhere", "label": "The editable page open from another machine", "group": "never", "end": true,
+      "sources": ["tools/graph/lib/serve.mjs:25-31", "tools/graph/lib/serve.mjs:87-92", "tools/graph/lib/serve.mjs:170", "skills/graph/SKILL.md:107-109"],
+      "note": "Never reached: it listens on 127.0.0.1 only, refuses any other host or origin, and every request needs the token printed at start."
+    },
+    {
+      "id": "note-clobbered", "label": "A newer note on disk overwritten without the user choosing to", "group": "never", "end": true,
+      "sources": ["tools/graph/lib/serve.mjs:113-118", "skills/graph/SKILL.md:82", "README.md:254"]
+    },
+    {
+      "id": "delta-invalid-written", "label": "A delta that does not validate written to disk", "group": "never", "end": true,
+      "sources": ["tools/graph/lib/serve.mjs:20", "tools/graph/lib/serve.mjs:144-145"]
+    },
+    {
+      "id": "ask-brief", "label": "Asking for the briefing (`/grimoire:manager`), or its daily schedule firing", "group": "brief", "start": true,
+      "sources": ["skills/manager/SKILL.md:1-4", "skills/manager/SKILL.md:38-45"]
+    },
+    {
+      "id": "cannot-brief", "label": "Told the briefing cannot run now: no tracker set up (`/grimoire:setup`), or another briefing in progress", "group": "brief", "end": true,
+      "sources": ["skills/manager/SKILL.md:82-85", "skills/manager/SKILL.md:170", "scripts/manager.mjs:2644-2653"]
+    },
+    {
+      "id": "headless-done", "label": "Scheduled briefing written, with a launch prompt per project to paste later, nothing launched", "group": "brief", "end": true,
+      "sources": ["skills/manager/SKILL.md:47-53", "skills/manager/SKILL.md:233-244", "scripts/manager.mjs:2295-2310"]
+    },
+    {
+      "id": "briefing-shown", "label": "Briefing shown: Decide, Do and Hand to AI in full, Waiting on others and Not now as counts, ready issues as checkboxes", "group": "brief", "end": true,
+      "sources": ["skills/manager/SKILL.md:172-188", "skills/manager/SKILL.md:204-231", "skills/manager/SKILL.md:302-308", "scripts/manager.mjs:270-277", "scripts/manager.mjs:2654-2670"],
+      "note": "In the desktop app the checkboxes are a panel beside the briefing; in a terminal, a question with checkboxes. Ticking nothing launches nothing."
+    },
+    {
+      "id": "picked", "label": "Issues picked to launch: ticked, then Launch, or named in `/grimoire:manager launch <ids>`", "group": "launch", "start": true,
+      "sources": ["skills/manager/SKILL.md:31-36", "skills/manager/SKILL.md:227", "skills/manager/SKILL.md:337-346", "scripts/manager.mjs:1517-1526"],
+      "note": "A start too: the panel's Launch sends the launch command into the conversation as if the user typed it, and the user may type it."
+    },
+    {
+      "id": "launch-refused", "label": "Told why each refused id is refused: not in the latest briefing, not ready for AI, its repo not checked out, or the briefing stale", "group": "launch", "end": true,
+      "sources": ["skills/manager/SKILL.md:360-368", "scripts/manager.mjs:2259-2277"]
+    },
+    {
+      "id": "started", "label": "One new conversation per project, each sent to orchestrate, implement then review, or roast", "group": "launch", "end": true,
+      "sources": ["skills/manager/SKILL.md:328-335", "skills/manager/SKILL.md:369-375", "scripts/manager.mjs:2096"]
+    },
+    {
+      "id": "tracker-written", "label": "A ticket or pull request changed by the briefing: edited, commented, labelled or merged", "group": "never", "end": true,
+      "sources": ["skills/manager/SKILL.md:20-25", "skills/manager/SKILL.md:104-107", "skills/manager/SKILL.md:510", "README.md:328"]
+    }
+  ],
+  "steps": [
+    {
+      "from": "ask-graph", "to": "page-open", "label": "the index is refreshed and the page is written and opened", "when": "the user wants to see the code graph", "by": "app",
+      "sources": ["tools/graph/graph.mjs:74-84", "skills/graph/SKILL.md:36-40"]
+    },
+    {
+      "from": "ask-graph", "to": "served-open", "label": "the index is refreshed and the page is served on this machine", "when": "the user wants to edit the notes or acknowledge a design's changes", "by": "app",
+      "sources": ["tools/graph/graph.mjs:97-104", "skills/graph/SKILL.md:42-48"]
+    },
+    {
+      "from": "served-open", "to": "note-edit", "label": "opens a note in the Docs tab and switches to Edit (Ctrl/⌘-E)", "by": "user",
+      "sources": ["tools/graph/lib/docs-view.mjs:178", "tools/graph/lib/docs-view.mjs:313-315"]
+    },
+    {
+      "from": "note-edit", "to": "note-saved", "label": "saves (Ctrl/⌘-S)", "when": "the note did not change on disk since it was opened", "by": "user",
+      "sources": ["tools/graph/lib/docs-view.mjs:262-273", "tools/graph/lib/serve.mjs:119-122"]
+    },
+    {
+      "from": "note-edit", "to": "note-conflict", "label": "saves, or comes back to the page with unsaved edits", "when": "the note changed on disk since it was opened", "by": "user",
+      "sources": ["tools/graph/lib/docs-view.mjs:274", "tools/graph/lib/docs-view.mjs:305", "tools/graph/lib/serve.mjs:117"]
+    },
+    {
+      "from": "note-conflict", "to": "note-saved", "label": "presses Overwrite with mine", "by": "user",
+      "sources": ["tools/graph/lib/docs-view.mjs:186"]
+    },
+    {
+      "from": "note-conflict", "to": "note-edit", "label": "presses Load disk version", "by": "user",
+      "sources": ["tools/graph/lib/docs-view.mjs:185"]
+    },
+    {
+      "from": "served-open", "to": "delta-shown", "label": "opens the Data tab with the delta on", "by": "user",
+      "sources": ["tools/graph/lib/render.mjs:1241", "tools/graph/lib/data-view.mjs:42-51"]
+    },
+    {
+      "from": "delta-shown", "to": "delta-acked", "label": "presses Acknowledge, or Acknowledge all in a store", "when": "the delta sits beside its spec, is unchanged since the page loaded, and no one else is writing it", "by": "user",
+      "sources": ["tools/graph/lib/data-view.mjs:600-615", "tools/graph/lib/data-view.mjs:632", "tools/graph/lib/serve.mjs:141-159"]
+    },
+    {
+      "from": "delta-acked", "to": "ack-stale", "label": "the change is edited after it was acknowledged, and the page is loaded again", "by": "app",
+      "sources": ["tools/graph/lib/data/delta.mjs:528", "tools/graph/lib/data-view.mjs:588"]
+    },
+    {
+      "from": "ack-stale", "to": "delta-acked", "label": "presses Acknowledge again", "by": "user",
+      "sources": ["tools/graph/lib/data-view.mjs:595", "tools/graph/lib/data-view.mjs:606-615"]
+    },
+    {
+      "from": "delta-shown", "to": "delta-refused", "label": "presses Acknowledge", "when": "the delta changed on disk since, is read-only, does not validate, or the build loop is writing to it", "by": "user",
+      "sources": ["tools/graph/lib/data-view.mjs:616-618", "tools/graph/lib/serve.mjs:138", "tools/graph/lib/serve.mjs:143-145", "tools/graph/lib/serve.mjs:161"]
+    },
+    {
+      "from": "delta-refused", "to": "delta-shown", "label": "presses Reload, or tries again in a moment", "by": "user",
+      "sources": ["tools/graph/lib/data-view.mjs:102-105", "tools/graph/lib/data-view.mjs:604"]
+    },
+    {
+      "from": "ask-brief", "to": "cannot-brief", "label": "the briefing stops before it reads anything", "when": "no tracker is set up, or another briefing is still running", "by": "app",
+      "sources": ["skills/manager/SKILL.md:82-85", "scripts/manager.mjs:2646-2653"]
+    },
+    {
+      "from": "ask-brief", "to": "briefing-shown", "label": "scouts read the tracker and the open pull requests, the script reads the runs and ranks everything by written rules", "when": "someone can answer in the session", "by": "app",
+      "sources": ["skills/manager/SKILL.md:89-107", "skills/manager/SKILL.md:146-160", "scripts/manager.mjs:2654-2670"]
+    },
+    {
+      "from": "ask-brief", "to": "headless-done", "label": "the briefing is read and written with no one to ask", "when": "a scheduled run", "by": "app",
+      "sources": ["skills/manager/SKILL.md:40-53", "skills/manager/SKILL.md:156-158"]
+    },
+    {
+      "from": "briefing-shown", "to": "briefing-shown", "label": "its one shared post is replaced, or created", "when": "the project opted in to sharing (`manager.share`)", "by": "app",
+      "sources": ["skills/manager/SKILL.md:501-567", "scripts/manager.mjs:1660"],
+      "note": "A scheduled run shares too, right after its briefing: the same one post, nothing else."
+    },
+    {
+      "from": "briefing-shown", "to": "picked", "label": "ticks ready issues and presses Launch", "by": "user",
+      "sources": ["skills/manager/SKILL.md:302-308", "scripts/manager.mjs:1517-1526"]
+    },
+    {
+      "from": "picked", "to": "started", "label": "each id is checked again against the latest briefing and the repos, then its project starts", "when": "the id is in Hand to AI, its repo checked out, and the briefing fresh", "by": "app",
+      "sources": ["skills/manager/SKILL.md:347-358", "skills/manager/SKILL.md:369-375", "scripts/manager.mjs:2237-2292"],
+      "note": "A project sharing a checkout with another waits for it, and without a way to start a conversation each prompt is printed to paste."
+    },
+    {
+      "from": "picked", "to": "launch-refused", "label": "an id fails the check", "when": "it is not in the latest briefing, not ready for AI, its repo is not checked out, or the briefing is stale", "by": "app",
+      "sources": ["skills/manager/SKILL.md:360-368", "scripts/manager.mjs:2259-2277"]
+    }
+  ],
+  "rules": [
+    {
+      "id": "served-page-local",
+      "says": "The served page is never reachable from another machine: it listens on 127.0.0.1 only, and every request carries the token it printed",
+      "never": ["page-elsewhere"]
+    },
+    {
+      "id": "save-never-clobbers",
+      "says": "A save from a copy that changed on disk since is refused, and the user chooses: load the disk version or overwrite",
+      "never": ["note-clobbered"]
+    },
+    {
+      "id": "invalid-delta-never-written",
+      "says": "A delta that does not validate is never written",
+      "never": ["delta-invalid-written"]
+    },
+    {
+      "id": "notes-saved-when-served",
+      "says": "Notes are saved only from the served page: a rendered page is a read-only snapshot",
+      "after": { "state": "note-saved", "requires": ["served-open"] }
+    },
+    {
+      "id": "acks-when-served",
+      "says": "A design's changes are acknowledged only from the served page: a rendered page is a read-only snapshot",
+      "after": { "state": "delta-acked", "requires": ["served-open"] }
+    },
+    {
+      "id": "tracker-read-only",
+      "says": "The manager never writes to the tracker or GitHub, except its one opt-in shared post",
+      "never": ["tracker-written"]
+    },
+    {
+      "id": "launch-only-ticked",
+      "says": "Nothing is launched without the user ticking it",
+      "after": { "state": "started", "requires": ["picked"] }
+    }
+  ],
+  "hidden": [
+    "Told there is no index yet, or that the graph is off for this project: build the index, then ask again",
+    "The served page refused at an address without its token",
+    "Creating a new note (New note, or an unresolved link), and a note reloaded on its own when it changed on disk with no unsaved edits",
+    "Removing an acknowledgement (Unacknowledge)",
+    "The same acknowledgements made from the Architecture tab, which sends the same request",
+    "Browsing the page tab by tab: each view is folded into one state",
+    "The discovery page rendered on its own",
+    "Asked which team or project to read when a source has no scope",
+    "A source that could not be read, listed under Not checked, the briefing going ahead as partial",
+    "The briefing page and its Copy launch prompt, pasted into a new conversation",
+    "A repo that is not checked out, fixed only on the user's yes",
+    "A project waiting for another that shares its checkout, and the prompts printed to paste when no conversation can be started",
+    "Closing a run that finished outside the loop (`/grimoire:manager close`)",
+    "The one-line headline at the start of each later session",
+    "The shared post failing, recorded in the local briefing only"
+  ]
+}

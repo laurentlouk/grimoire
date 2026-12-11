@@ -106,5 +106,5 @@ Across the views:
 - **A map, not the code.** Every edge is resolved by name, with a confidence. Before stating what code does, read it at the `path:line` the page gives. A missing edge proves nothing (dynamic dispatch, reflection, config wiring, top-level code). Confirm "no callers" with grep.
 - **Keep it local.** The page holds the project's file paths, symbol names and every Markdown note.
   - Never publish, upload or share it unless the user explicitly asks. Before you do, say what it contains.
-  - `serve` listens on 127.0.0.1 only, and writes nothing but `.md` notes inside the project's repositories. Never expose it on another interface or forward its port.
+  - `serve` listens on 127.0.0.1 only. It writes only two things inside the project's repositories: `.md` notes, and the acknowledgements of a design delta beside its spec (`docs/specs/*.delta.json`). Never expose it on another interface or forward its port.
 - **Explore before asking; don't guess.** Check `grimoire.config.json` and whether the index exists before asking the user anything. When the graph is disabled (`graph.enabled: false`), say so and stop.

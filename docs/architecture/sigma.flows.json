@@ -1,0 +1,514 @@
+{
+  "schema": 1,
+  "title": "Sigma: the design board built from the code",
+  "summary": "What a person goes through with Sigma in their app's project: picking it as the design source, capturing the app's states, getting the app's components and screens as design files drawn by a model, opening the board, pasting a reference to reach the code, editing and capturing again what the change reaches, the gate on the pull request, and the canvas kept in step with main after the merge.",
+  "groups": [
+    {
+      "id": "setup",
+      "label": "Setting up",
+      "color": "cyan"
+    },
+    {
+      "id": "capture",
+      "label": "Capturing the app",
+      "color": "emerald"
+    },
+    {
+      "id": "canvas",
+      "label": "The canvas in git",
+      "color": "violet"
+    },
+    {
+      "id": "board",
+      "label": "Board and references",
+      "color": "amber"
+    },
+    {
+      "id": "change",
+      "label": "Changing the code",
+      "color": "orange"
+    },
+    {
+      "id": "gate",
+      "label": "The gate",
+      "color": "rose"
+    },
+    {
+      "id": "merge",
+      "label": "Merge and refresh",
+      "color": "slate"
+    }
+  ],
+  "states": [
+    {
+      "id": "project",
+      "label": "A project with apps and no design board yet",
+      "group": "setup",
+      "start": true,
+      "sources": [
+        "skills/setup/SKILL.md:512-537"
+      ],
+      "note": "grimoire's setup detects the design source and proposes Sigma when an app is web or React Native; Sigma's own setup follows on the user's yes."
+    },
+    {
+      "id": "set-up",
+      "label": "Sigma set up: the apps found, their capture configs drafted in the hub",
+      "group": "setup",
+      "sources": [
+        "src/sigma/cli.ts:672-709",
+        "src/sigma/setup/setup.ts:557-640",
+        "src/sigma/setup/setup.ts:533-545"
+      ],
+      "note": "Setup writes only in the hub, never in an app; it stops when git ignores the design folder, and names what Sigma's hook still needs in a React Native app."
+    },
+    {
+      "id": "captured",
+      "label": "The app's states captured: stories and routes on the pinned devices, web pages in Chromium",
+      "group": "capture",
+      "sources": [
+        "src/sigma/cli.ts:504-570",
+        "src/sigma/capture/loop.ts:283-411",
+        "src/sigma/canvas/init.ts:258-263"
+      ]
+    },
+    {
+      "id": "left-off",
+      "label": "Capture ended with states left off, each named with why",
+      "group": "capture",
+      "sources": [
+        "src/sigma/capture/quarantine.ts:11-16",
+        "src/sigma/capture/loop.ts:345-370",
+        "src/sigma/capture/settle.ts:10-15"
+      ],
+      "note": "Three outcomes the user reads: a story in the quarantine file shows as not captured with its reason; a screen that never stops moving fails as did not settle; and after relaunches that did not help, the run stops with: the app is not answering, results so far are saved, run again with resume."
+    },
+    {
+      "id": "canvas-todraw",
+      "label": "The app's components and screens written as design files, each frame a dashed box to draw",
+      "group": "canvas",
+      "sources": [
+        "src/sigma/canvas/init.ts:317-364",
+        "src/sigma/canvas/init.ts:239-301"
+      ],
+      "note": "A brief per frame goes to the capture folder; the capture's pictures are deleted but the screenshots the briefs name."
+    },
+    {
+      "id": "canvas-drawn",
+      "label": "Every frame drawn from its code and screenshot, the kept screenshots cleaned up",
+      "group": "canvas",
+      "sources": [
+        "skills/sigma/SKILL.md:84-104",
+        "skills/sigma/draw.md:1-127",
+        "src/sigma/canvas/artboard-compare.ts:55-116",
+        "src/sigma/canvas/init.ts:416-451",
+        "src/sigma/cli.ts:1180-1200"
+      ]
+    },
+    {
+      "id": "board",
+      "label": "Board open, every captured state shown",
+      "group": "board",
+      "sources": [
+        "src/sigma/cli.ts:453-503",
+        "src/sigma/build.ts:155-194"
+      ],
+      "note": "One tab per app with its design system; screens are browsed on the canvas. A state left off shows as not captured, with why."
+    },
+    {
+      "id": "ref-resolved",
+      "label": "Reference resolved: the component, its file and line, and how the canvas draws it",
+      "group": "board",
+      "sources": [
+        "src/sigma/refs.ts:111-134",
+        "src/sigma/mcp/tools.ts:170-224"
+      ]
+    },
+    {
+      "id": "edited",
+      "label": "Code edited, the states the change reaches listed",
+      "group": "change",
+      "sources": [
+        "skills/sigma/SKILL.md:210-224",
+        "src/sigma/mcp/tools.ts:255-312"
+      ]
+    },
+    {
+      "id": "recaptured",
+      "label": "What the change reaches captured again, the canvas rewritten where its trees changed",
+      "group": "change",
+      "sources": [
+        "src/sigma/cli.ts:739-834",
+        "src/sigma/recapture.ts:520-556",
+        "src/sigma/canvas/rewrite.ts:1-30"
+      ],
+      "note": "A screen whose tree changed is left to draw again, with a new brief: the model pass then runs on it (left out of the drawing, see hidden)."
+    },
+    {
+      "id": "changes-canvas",
+      "label": "Changes canvas: each changed screen before and after, what changed outlined",
+      "group": "change",
+      "end": true,
+      "sources": [
+        "src/reel/changes-canvas.ts:820-835",
+        "src/design/changes-dir.ts:1-6"
+      ]
+    },
+    {
+      "id": "gate-green",
+      "label": "Gate passed: the board published, the stamp written",
+      "group": "gate",
+      "sources": [
+        "src/sigma/gate/gate.ts:232-266",
+        "src/sigma/gate/stamp.ts:1-79"
+      ]
+    },
+    {
+      "id": "gate-failed",
+      "label": "Gate failed: each failed or missing state named, no stamp",
+      "group": "gate",
+      "sources": [
+        "src/sigma/gate/gate.ts:154-185",
+        "src/sigma/gate/gate.ts:236-239"
+      ]
+    },
+    {
+      "id": "blocked",
+      "label": "BLOCKED: another gate, refresh or init holds the machine's lock, its holder named",
+      "group": "gate",
+      "end": true,
+      "sources": [
+        "src/sigma/gate/lock.ts:29-34",
+        "src/sigma/gate/gate.ts:223-231"
+      ],
+      "note": "The run exits 1 and the user reports it; running it again once the holder is done is left out (see hidden). Init and the baseline refresh stop the same way."
+    },
+    {
+      "id": "canvas-committed",
+      "label": "The pull request's canvas committed to the hub, before the merge",
+      "group": "merge",
+      "sources": [
+        "skills/land/SKILL.md:38-52",
+        "src/sigma/canvas/pr.ts:63-110",
+        "src/sigma/canvas/commit.ts:48-70"
+      ]
+    },
+    {
+      "id": "refreshed",
+      "label": "Main's baseline refreshed: the canvas drawn from main, the finished features' pictures deleted",
+      "group": "merge",
+      "end": true,
+      "sources": [
+        "src/sigma/gate/refresh.ts:173-195",
+        "src/sigma/gate/refresh.ts:223-257",
+        "src/sigma/capture/pictures.ts:307-339"
+      ]
+    },
+    {
+      "id": "old-pictures",
+      "label": "A finished feature's pictures still kept",
+      "group": "merge",
+      "end": true,
+      "sources": [
+        "src/sigma/capture/pictures.ts:248",
+        "src/sigma/capture/pictures.ts:284-300"
+      ],
+      "note": "Forbidden by no-picture-past-feature. Reached: without gh, or when gh fails, a branch still here is kept with the note: cannot tell whether it merged, delete the branch or install gh."
+    },
+    {
+      "id": "canvas-busy",
+      "label": "That app's canvas left as it was: another Sigma run is writing it, named by its process",
+      "group": "canvas",
+      "sources": [
+        "src/sigma/canvas/rewrite.ts:177-202",
+        "src/sigma/canvas/pr.ts:111-118",
+        "src/sigma/recapture.ts:547-553",
+        "src/sigma/gate/refresh.ts:183-190"
+      ]
+    },
+    {
+      "id": "two-writers",
+      "label": "Two runs writing one app's design files at once",
+      "group": "canvas",
+      "end": true,
+      "sources": [
+        "src/sigma/canvas/rewrite.ts:177-202",
+        "src/sigma/canvas/init.ts:160-166",
+        "src/sigma/canvas/pr.ts:111-118",
+        "src/sigma/recapture.ts:547-553",
+        "src/sigma/gate/refresh.ts:183-190"
+      ],
+      "note": "Forbidden by one-writer-per-design-folder, and out of reach: init, a recapture, the pull request's canvas and the refresh each take the app's design folder lock (the changes canvas its own), and hold it through their commit."
+    },
+    {
+      "id": "stamp-on-failure",
+      "label": "A stamp written though a state the gate captured failed",
+      "group": "gate",
+      "end": true,
+      "sources": [
+        "src/sigma/gate/gate.ts:236-265"
+      ],
+      "note": "Forbidden by no-stamp-on-failure: the stamp is written only after every app passed, the board was published and the trees are unchanged."
+    }
+  ],
+  "steps": [
+    {
+      "from": "project",
+      "to": "set-up",
+      "by": "user",
+      "label": "you pick Sigma as the design source and answer Sigma's setup questions",
+      "sources": [
+        "skills/setup/SKILL.md:533-537",
+        "src/sigma/setup/setup.ts:112-184"
+      ]
+    },
+    {
+      "from": "set-up",
+      "to": "captured",
+      "by": "user",
+      "label": "you capture the app, or run `sigma init`, which captures it whole first",
+      "sources": [
+        "src/sigma/cli.ts:533-570",
+        "src/sigma/canvas/init.ts:258-263"
+      ]
+    },
+    {
+      "from": "set-up",
+      "to": "left-off",
+      "by": "app",
+      "label": "some states cannot be captured",
+      "when": "a story is quarantined, a screen never stops moving, or the app stops answering even after relaunches",
+      "sources": [
+        "src/sigma/capture/loop.ts:336-370",
+        "src/sigma/capture/settle.ts:10-15"
+      ]
+    },
+    {
+      "from": "left-off",
+      "to": "captured",
+      "by": "user",
+      "label": "you run it again with `--resume`, or go on with those states shown as not captured",
+      "sources": [
+        "src/sigma/capture/loop.ts:353-354",
+        "src/sigma/capture/loop.ts:375-397"
+      ]
+    },
+    {
+      "from": "captured",
+      "to": "canvas-todraw",
+      "by": "app",
+      "label": "init writes the app's design files in the hub",
+      "when": "the app is a React Native app on main, with no uncommitted change",
+      "sources": [
+        "src/sigma/canvas/init.ts:108-115",
+        "src/sigma/canvas/init.ts:286-301"
+      ]
+    },
+    {
+      "from": "canvas-todraw",
+      "to": "canvas-drawn",
+      "by": "app",
+      "label": "a model draws each frame from its code and screenshot until its comparison passes, then you clean up",
+      "sources": [
+        "skills/sigma/SKILL.md:92-104",
+        "src/sigma/canvas/init.ts:416-451"
+      ]
+    },
+    {
+      "from": "canvas-drawn",
+      "to": "board",
+      "by": "user",
+      "label": "you build the board and open it",
+      "sources": [
+        "src/sigma/cli.ts:453-503"
+      ]
+    },
+    {
+      "from": "board",
+      "to": "ref-resolved",
+      "by": "user",
+      "label": "you copy an element for Claude and paste its `sigma://` reference",
+      "sources": [
+        "src/sigma/refs.ts:114-134",
+        "src/sigma/mcp/tools.ts:170-224"
+      ]
+    },
+    {
+      "from": "ref-resolved",
+      "to": "edited",
+      "by": "user",
+      "label": "Claude reads the code at that line and edits it",
+      "sources": [
+        "skills/sigma/SKILL.md:218-220"
+      ]
+    },
+    {
+      "from": "edited",
+      "to": "recaptured",
+      "by": "user",
+      "label": "you recapture what the change reaches",
+      "sources": [
+        "src/sigma/cli.ts:739-834"
+      ]
+    },
+    {
+      "from": "edited",
+      "to": "changes-canvas",
+      "by": "user",
+      "label": "at video out, you ask what the run changed",
+      "sources": [
+        "src/reel/changes-canvas.ts:820-835"
+      ]
+    },
+    {
+      "from": "recaptured",
+      "to": "gate-green",
+      "by": "user",
+      "label": "you commit everything and run the gate",
+      "when": "every state the change reaches is captured",
+      "sources": [
+        "src/sigma/cli.ts:835-901",
+        "src/sigma/gate/gate.ts:232-266"
+      ]
+    },
+    {
+      "from": "recaptured",
+      "to": "gate-failed",
+      "by": "app",
+      "label": "the gate fails",
+      "when": "a state the change reaches ends failed, or the capture does not find it",
+      "sources": [
+        "src/sigma/gate/gate.ts:154-185",
+        "src/sigma/gate/gate.ts:236-239"
+      ]
+    },
+    {
+      "from": "recaptured",
+      "to": "blocked",
+      "by": "app",
+      "label": "the gate waits for the lock, then stops",
+      "when": "another gate, baseline refresh or init still holds it past the wait",
+      "sources": [
+        "src/sigma/gate/gate.ts:223-231",
+        "src/sigma/gate/lock.ts:94-113"
+      ]
+    },
+    {
+      "from": "gate-failed",
+      "to": "edited",
+      "by": "user",
+      "label": "you fix the code behind each state it names",
+      "sources": [
+        "src/sigma/gate/gate.ts:173-182"
+      ]
+    },
+    {
+      "from": "gate-green",
+      "to": "canvas-committed",
+      "by": "user",
+      "label": "land asks to commit the app's canvas, and you say yes",
+      "when": "the canvas changes on some screens",
+      "sources": [
+        "skills/land/SKILL.md:38-50",
+        "src/sigma/canvas/pr.ts:63-110"
+      ]
+    },
+    {
+      "from": "canvas-committed",
+      "to": "refreshed",
+      "by": "user",
+      "label": "you merge, then refresh main's baseline",
+      "sources": [
+        "src/sigma/cli.ts:902-998",
+        "src/sigma/gate/refresh.ts:173-195"
+      ]
+    },
+    {
+      "from": "canvas-committed",
+      "to": "old-pictures",
+      "by": "user",
+      "label": "you merge, then refresh main's baseline",
+      "when": "gh is missing or cannot answer, and the merged branch is still here",
+      "sources": [
+        "src/sigma/capture/pictures.ts:248",
+        "src/sigma/capture/pictures.ts:293-297"
+      ]
+    },
+    {
+      "from": "gate-green",
+      "to": "canvas-busy",
+      "by": "app",
+      "label": "the canvas waits a minute for the other run, then leaves that app",
+      "when": "another session is still writing the app's design files",
+      "sources": [
+        "src/sigma/canvas/rewrite.ts:177-202",
+        "src/sigma/canvas/pr.ts:111-118"
+      ]
+    },
+    {
+      "from": "canvas-busy",
+      "to": "gate-green",
+      "by": "user",
+      "label": "you write the canvas again once that run is done",
+      "sources": [
+        "src/sigma/canvas/rewrite.ts:180"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "no-picture-past-feature",
+      "says": "No picture is kept past its feature: once its pull request is merged or closed, the refresh deletes its pictures (canvas spec D1)",
+      "never": [
+        "old-pictures"
+      ]
+    },
+    {
+      "id": "one-writer-per-design-folder",
+      "says": "Two runs never write one app's design files at once (the changelog's two writers never swap at once)",
+      "never": [
+        "two-writers"
+      ]
+    },
+    {
+      "id": "canvas-after-capture",
+      "says": "Init writes the canvas only after it captured the app: a capture that fails writes nothing",
+      "after": {
+        "state": "canvas-todraw",
+        "requires": [
+          "captured"
+        ]
+      }
+    },
+    {
+      "id": "pr-canvas-after-gate",
+      "says": "The pull request's canvas is written only from the gate's capture of its head",
+      "after": {
+        "state": "canvas-committed",
+        "requires": [
+          "gate-green"
+        ]
+      }
+    },
+    {
+      "id": "no-stamp-on-failure",
+      "says": "A state the gate captured that ends failed or missing fails the gate, and no stamp is written: nobody could review that screen",
+      "never": [
+        "stamp-on-failure"
+      ]
+    }
+  ],
+  "hidden": [
+    "the model pass on the screens a recapture or the pull request's canvas left to draw again",
+    "running the gate again once the lock's holder is done, or with a longer lock wait",
+    "the owner saying not now to committing the canvas: the refresh after the merge draws it instead",
+    "init skipping an app that is not on main or has uncommitted changes, and init's --only refusing what it cannot carry through",
+    "another init already writing the design folder: the second waits, then stops and says so",
+    "installing Chromium for a web app, asked before the download",
+    "recording data from the owner's backend, with consent and the personal data check",
+    "finding an element again with a search when its reference no longer resolves",
+    "the preview recapture: the few states that show a change first",
+    "the gate refusing a dirty tree, and the hook that blocks opening a pull request without a stamp",
+    "the other open pull requests badged on the board",
+    "comparing two captures, and explaining each difference"
+  ]
+}

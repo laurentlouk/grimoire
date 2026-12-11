@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.120.0 — Grimoire's own user flows
+
+Grimoire maps what a person goes through when they use it. There are four user flows maps: the graph page draws them in its User flows tab, and `graph.mjs flows check` checks them against the code.
+
+- **`docs/architecture/build.flows.json`**: from an idea to a merged pull request. It covers setup, roast, plan, issues, implement, review, land and crystallize, and the unattended loop. 7 rules, all holding.
+- **`docs/architecture/factory.flows.json`**: the dark factory. It covers A and B, video in, the pick, the build, video out and the review page. 4 rules, all holding.
+- **`docs/architecture/graph.flows.json`**: the graph page (a note edited, a delta acknowledged) and the manager briefing. 7 rules, all holding.
+- **`docs/architecture/sigma.flows.json`**: Sigma, from setup to the canvas committed before a merge. 5 rules: 4 hold, and 1 breaks on the map. It is kept as written for the owner to settle:
+  - No picture past its feature: when `gh` cannot say whether a branch merged, its pictures are kept with a note.
+  - One writer per design folder holds since 0.119.0: the map draws the run that finds the folder busy, which leaves that app and names the other run.
+- **Docs drift fixed**: the graph skill said `serve` writes only `.md` notes. It also writes a delta's acknowledgements beside its spec.
+
 ## 0.119.0 — Sigma: one writer at a time in an app's design folder
 
 Sigma's own runs never write one app's design files at once. Before, only `sigma init`'s swap took the folder's lock. A recapture's canvas rewrite, `sigma canvas --pr --write` and the canvas rewrite of `sigma baseline --refresh` took none. So two of them could write one app's files at the same time, or write while init swapped the folder. Grimoire's own Sigma user flows map found it: its rule "two runs never write one design folder at once" broke.
