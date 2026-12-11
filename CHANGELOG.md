@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.117.0 — The changes canvas at the end of the factory: video out shows each changed screen as main's drawing and the branch's, what changed outlined, and keeps no picture
+## 0.118.0 — The changes canvas at the end of the factory: video out shows each changed screen as main's drawing and the branch's, what changed outlined, and keeps no picture
 
 Video out showed each changed state as two pictures copied beside the reel. Now it writes a changes canvas at video out, into the feature's design folder, and the video's frames are drawn from it. Since 0.114.0 a model draws every frame, so both sides are the model's drawings (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D5 as amended; issue #254, slice 5 of #249).
 
