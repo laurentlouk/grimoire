@@ -129,6 +129,18 @@
         "at": "2026-12-09T23:32:15.386Z",
         "hash": "81e9bb6a77585386"
       }
+    },
+    {
+      "id": "A8",
+      "op": "add",
+      "target": "connection:sigma->design",
+      "after": {
+        "label": "the design runtime as support.js (compare-artboard)",
+        "via": "import runtime.ts, bundled"
+      },
+      "why": "S6 (D5): sigma compare-artboard serves grimoire's own runtime as the ./support.js the viewer serves, so a frame may use holes, sc-if, sc-for and dc-import (artboard-compare.ts imports src/design/runtime.ts, bundled into tools/sigma/sigma.mjs).",
+      "slice": 6,
+      "origin": "unplanned"
     }
   ],
   "reach": [
@@ -526,6 +538,70 @@
       "disposition": "change",
       "why": "The built bundle of src/reel/facts-in.ts (R31), rebuilt by npm run build, never edited.",
       "slice": 2,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R34",
+      "target": "file:src/reel/chrome.ts",
+      "disposition": "change",
+      "why": "S6 (D5): the offline render opens each artboard from its staging folder: Browser.launch takes fileAccess (a dc-import reads its sibling), and Page.png draws the frame at one pixel per CSS pixel.",
+      "slice": 6,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R35",
+      "target": "file:src/design/hub.ts",
+      "disposition": "change",
+      "why": "S6 (D9): captureDirsOf, where each app of the hub's sigma block lands its captures, for design.mjs pair to read the built side.",
+      "slice": 6,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R36",
+      "target": "file:src/reel/designed.ts",
+      "disposition": "change",
+      "why": "S6 (D8, D9): video out's designed screens beside what was built, and video in's variant designs drawn offline.",
+      "slice": 6,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R37",
+      "target": "file:src/sigma/canvas/artboard-compare.ts",
+      "disposition": "change",
+      "why": "S6 (D5): compare-artboard serves grimoire's runtime as ./support.js and reads its verdict: a custom tag the format does not name is refused, and named (ARTBOARD_SCRIPT, playwrightRender).",
+      "slice": 6,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R38",
+      "target": "file:src/design/canvas.ts",
+      "disposition": "change",
+      "why": "S6 (D5): readIndex's 8000 px side is MAX_SIDE, which the render's page cap shares.",
+      "slice": 6,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R39",
+      "target": "file:src/design/cli.ts",
+      "disposition": "change",
+      "why": "S6 (D5, D9): the render and pair commands; a crash is one line on stderr, exit 2, and render exits 1 only when an artboard is not drawn.",
+      "slice": 6,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R40",
+      "target": "file:src/graph/review-view.ts",
+      "disposition": "change",
+      "why": "S6 (D7, D9): the source of tools/graph/lib/review-view.mjs (R10): the screens place, each designed screen beside today's or the build's.",
+      "slice": 6,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R41",
+      "target": "file:scripts/design.mjs",
+      "disposition": "change",
+      "why": "The built bundle of src/design/ (R38, R39), rebuilt by npm run build, never edited.",
+      "slice": 6,
       "origin": "unplanned"
     }
   ]
