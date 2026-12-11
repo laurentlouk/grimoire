@@ -4,7 +4,7 @@
 
 import { AssetImageError } from '../asset-cdn.ts'
 import { readPngSize } from '../png.ts'
-import type { CollectedTree, FailureClass, TreeNode } from '../types.ts'
+import { byCodePoint, type CollectedTree, type FailureClass, type TreeNode } from '../types.ts'
 import { hasVisibleContent } from '../visible-content.ts'
 import { type MotionSpec, parseMotion } from './motion.ts'
 import { SettleTimeoutError, imageHash, settle } from './settle.ts'
@@ -287,7 +287,7 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
     if (!ids.has(held.id)) throw new Error(`${quarantineLabel} lists '${held.id}', which is not in the story index`)
   }
   const quarantined = new Map(deps.quarantine.map((held) => [held.id, held]))
-  const stories = [...deps.stories].sort((a, b) => a.id.localeCompare(b.id))
+  const stories = [...deps.stories].sort((a, b) => byCodePoint(a.id, b.id))
 
   const results: StoryResult[] = []
   let silent = 0

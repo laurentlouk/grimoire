@@ -223,10 +223,10 @@ export const buildWebCatalog = (options: WebCatalogOptions): Catalog => {
   }
 
   const levelOrder = [...layout.components.levels, 'other', ROUTE_LEVEL]
-  entries.sort((a, b) => levelOrder.indexOf(a.level) - levelOrder.indexOf(b.level) || a.file.localeCompare(b.file) || a.name.localeCompare(b.name))
+  entries.sort((a, b) => levelOrder.indexOf(a.level) - levelOrder.indexOf(b.level) || byCodePoint(a.file, b.file) || byCodePoint(a.name, b.name))
   for (const entry of entries) {
     entry.composes.sort()
-    entry.usedBy.sort((a, b) => a.file.localeCompare(b.file))
+    entry.usedBy.sort((a, b) => byCodePoint(a.file, b.file))
   }
   const byLevel: Catalog['summary']['byLevel'] = {}
   for (const entry of entries) {

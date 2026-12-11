@@ -16,7 +16,7 @@ export const buildManifest = (input: { git: GitInfo; devices: Partial<Record<Pla
   const stories: ManifestStory[] = []
 
   for (const platform of PLATFORMS) {
-    const mine = current.filter((result) => result.platform === platform).sort((a, b) => a.id.localeCompare(b.id))
+    const mine = current.filter((result) => result.platform === platform).sort((a, b) => byCodePoint(a.id, b.id))
     const device = input.devices[platform]
     if (mine.length === 0 || device === undefined) continue
     platforms[platform] = {
@@ -95,7 +95,7 @@ const median = (values: number[]): number => {
 export const clipReport = (stories: ManifestStory[]): string[] => {
   const lines: string[] = []
   for (const platform of PLATFORMS) {
-    const animated = stories.filter((s) => s.platform === platform && s.clipMs !== undefined).sort((a, b) => a.id.localeCompare(b.id))
+    const animated = stories.filter((s) => s.platform === platform && s.clipMs !== undefined).sort((a, b) => byCodePoint(a.id, b.id))
     if (animated.length === 0) continue
     for (const entry of animated) {
       const added = secondsOf(entry.clipMs ?? 0)

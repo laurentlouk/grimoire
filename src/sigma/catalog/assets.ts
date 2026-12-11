@@ -1,4 +1,5 @@
 import { assetKeyOf } from '../asset-cdn.ts'
+import { byCodePoint } from '../types.ts'
 import type { AssetBuilder, AssetCatalog, AssetEntry, AssetSnapshot } from './types.ts'
 
 /** What the code says about one builder of asset addresses: the addresses it can build, and where it is. */
@@ -15,8 +16,9 @@ const folderOf = (key: string): string => (key.includes('/') ? key.slice(0, key.
 
 const assetStem = (key: string): string => withoutExtension(key).replace(SMALL, '')
 
+/** Folders in code-point order; names with a fixed `en` locale and numeric on purpose (`step2` before `step10`), the one sort here that is not code-point. */
 const byFolderThenName = (a: AssetEntry, b: AssetEntry): number =>
-  a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name, 'en', { numeric: true }) || (a.variant === b.variant ? 0 : a.variant === 'full' ? -1 : 1)
+  byCodePoint(a.folder, b.folder) || a.name.localeCompare(b.name, 'en', { numeric: true }) || (a.variant === b.variant ? 0 : a.variant === 'full' ? -1 : 1)
 
 /**
  * Joins the bucket's snapshot with the code that builds asset addresses: for
