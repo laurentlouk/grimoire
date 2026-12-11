@@ -43,9 +43,8 @@ export async function canvasInputOf(app: HubApp, input: { platform: Platform; co
     const tree = treeOf(story)
     if (tree !== null) trees.set(story.id, tree)
   }
-  // A web app's fonts are those its pages loaded (hash.ts `webFontsOf`), and its pages are its
-  // screens: its components are not drawn yet.
-  const catalog = input.platform === 'web' ? { ...code, components: [], tokens: { ...code.tokens, fonts: webFontsOf(trees.values()) } } : code
+  // A web app's fonts are those its pages loaded (hash.ts `webFontsOf`).
+  const catalog = input.platform === 'web' ? { ...code, tokens: { ...code.tokens, fonts: webFontsOf(trees.values()) } } : code
   // The bundled images the trees name, the fonts the code declares, the asset CDN images: their bytes.
   const { assets, fonts, cdnImages } = await treeHashInputs(app, { assetsDir: config.tokens.assetsDir, fonts: catalog.tokens.fonts, trees: trees.values(), fetch: input.fetch })
 

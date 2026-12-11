@@ -41,18 +41,21 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 **W3. A component variant has its own state, never its page's.**
 - Its id is `<page state id>--<component>`, with `-<n>` for the n-th look of that component on that page: `en-support--390x844--glass-card`. The component part is the design name, in kebab case.
 - `sigma.json`, the briefs (`draw/<id>/`), the frames (`data-sigma-state`) and every reader keyed by id then see one state per id.
+- The id is the canvas's, made by the writer from the system's design names, which are unique. The catalog's variant keeps its page's state id: `reach.ts`, the recapture, the gate and `design/check.ts` read it as a state to capture, and a page is what the capture takes (found while building S2).
+- An id another state already holds (a page of a data scenario named like the component) takes the next number.
 - Rejected: **keeping the page's id and telling them apart by kind** at each reader. Seven readers key by id alone (`rewrite.ts:79`, `brief.ts:415`, `artboard-compare.ts:771`, `mcp/tools.ts:162`, `cli.ts:1144`, `reel/changes-canvas.ts:679`, `design/today.ts:85`). Each would need the kind, and the next one would forget.
 
 **W4. A variant is its instance: its frame, its tree, its brief and its hash.**
-- The variant records the element path of its first instance in document order (the instance's top node, as `refs.ts` writes paths).
-- Its frame is that instance's box. Its brief's tree is that instance's subtree. Its tree hash is that subtree's, with the assets it names.
+- The variant records the element paths of its first instance's top nodes in document order, as `refs.ts` writes paths. That is one node, unless the component renders several (a fragment): on the owner's site, 3 components do. Their frame is then their tops' box, and their tree the tops' parent holding them alone.
+- Its brief names each element by its reference in the page, which resolves to the code; its screenshot is the page's.
+- Its frame is that instance's box. Its brief's tree is that instance's subtree. Its tree hash is that subtree's, in its own frame's points, with the assets it names: a change that only moves it on the page leaves it unchanged.
 - So a change elsewhere on the page leaves the component unchanged, and the model draws one button, not the page around it.
 - Rejected: **the union of every instance on the page** (`writer.ts:220`, as for a story that mounts one component). On a web page that box is most of the page.
 
 **W5. A variant is told apart by its look alone, never by its pixels.**
 - The look key is the instance tree's look (`lookOf`, `web-catalog.ts:58`), without the crop's pixel hash.
 - Today the key holds the pixels when the capture still has its picture, and `'no picture'` when it does not (`web-catalog.ts:194`). Init has pictures; the refresh and `canvas --pr` work from trees. The same page would get other variants, other names and other ids on each, and the canvas would churn.
-- Text stays aside, as it does in `lookOf`: one variant per look across locales.
+- Words stay aside, whether an element holds text stays in: one variant per look across locales. `lookOf` held the words; S2 leaves them out (found while building S2).
 - The board's web catalog uses the same key, so its variants are the canvas's.
 - Rejected: **keeping pixels while a picture exists.** A key that changes with what the folder still holds is no identity.
 
@@ -129,6 +132,7 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 ## Docs drift fixed
 
 - `skills/sigma/SKILL.md:49` says "A web app is skipped for now". S1 rewrites it, with `cli.ts:66-68` ("per React Native app").
+- This spec said `lookOf` leaves text aside (W5). It held each element's words, so a button in two locales was two variants. S2 leaves them out.
 
 ## Reach checked
 
@@ -138,4 +142,5 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
   - `canvas/rewrite.ts`, `mcp/tools.ts`, `cli.ts` `to-draw`, `reel/changes-canvas.ts`, `design/today.ts`: they key by id, and each id is one state.
   - `recapture.ts`, `gate/refresh.ts`, `canvas/pr.ts`: kind-agnostic; they read `sigma.json` and the trees.
   - `refs.ts`: already accepts `web`.
+  - `reach.ts`, `design/check.ts`, `gate/others.ts`: read the catalog's variant ids as states to capture; those stay the pages' (W3).
 - **Board:** `build.ts` and the site read the web catalog. With W5 its variants are keyed by look alone; the board shows one variant where it showed one per pixel difference. That is S2's change, named in its PR.

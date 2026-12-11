@@ -4676,280 +4676,137 @@ const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets, asset
   }
 }
 
-// ── src/sigma/png.ts
+// ── src/sigma/refs.ts
 // ════════════════════════════════════════════════════════════════════════════
-//  sigma · PNG: read, crop and write a screenshot
+//  sigma · element references: what each element of the app's canvas carries
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Enough PNG for a board: decode the 8-bit RGB or RGBA screenshots a device produces, cut a
-//  rectangle out, encode it again. No dependency: zlib is Node's own.
+//  A reference names one element of one captured state. `sigma init` gives it to the model that draws
+//  each frame, in the screens canvas and the Design System's previews (canvas/brief.ts), which writes
+//  it on the element it draws (`data-sigma-ref`); the inspect view of the board shows it, and
+//  `sigma_resolve` turns it into file:line (mcp/tools.ts):
+//
+//      sigma://<app>/<platform>/<state id>#<element path>
+//
+//  - app: the app's name in the hub's `sigma` block; platform: ios, android or web; state id: the
+//    story or page id of the manifest. App and state are percent-encoded (encodeURIComponent).
+//  - The element path walks the element tree from an anchor down, one segment per element:
+//    - It starts at the element's nearest ancestor (or itself) whose testID is unique in the tree,
+//      written `@<testID>`; with none, at the root's first child level.
+//    - A segment is the element's host type, `RCTView`, `div`. Where the element's innermost owner
+//      component differs from its parent's (a component boundary), the owner comes first:
+//      `Card:RCTView`.
+//    - Among siblings with the same segment, the n-th (from 0) is written `[n]`; the first has none.
+//    - Every name is percent-encoded, so `/`, `[`, `#`, `@`, `:` and spaces never clash.
+//  The path is computed from the tree alone, so a recapture of unchanged code gives every element
+//  the same path, and a change elsewhere in the screen moves no testID-anchored path.
 
-import { deflateSync, inflateSync } from 'node:zlib'
-
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-
-/** Width and height from a PNG's IHDR chunk. */
-const readPngSize = (png) => {
-  if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    throw new Error('Not a PNG: the signature is missing')
-  }
-  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) }
-}
-
-const paeth = (a, b, c) => {
-  const p = a + b - c
-  const pa = Math.abs(p - a)
-  const pb = Math.abs(p - b)
-  const pc = Math.abs(p - c)
-  if (pa <= pb && pa <= pc) return a
-  return pb <= pc ? b : c
-}
-
-/** Decodes an 8-bit, non-interlaced RGB or RGBA PNG (what simulators and emulators produce) into RGBA pixels. */
-const decodePng = (png) => {
-  const { width, height } = readPngSize(png)
-  const bitDepth = png[24]
-  const colorType = png[25]
-  const interlace = png[28]
-  if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6) || interlace !== 0) {
-    throw new Error(`Unsupported PNG (bit depth ${bitDepth}, colour type ${colorType}, interlace ${interlace}): need 8-bit RGB or RGBA, not interlaced`)
-  }
-  const channels = colorType === 6 ? 4 : 3
-
-  const idat = []
-  for (let offset = 8; offset < png.length; ) {
-    const length = png.readUInt32BE(offset)
-    const type = png.toString('ascii', offset + 4, offset + 8)
-    if (type === 'IDAT') idat.push(png.subarray(offset + 8, offset + 8 + length))
-    offset += 12 + length
-  }
-  const inflated = inflateSync(Buffer.concat(idat))
-
-  const stride = width * channels
-  const rgba = new Uint8Array(width * height * 4)
-  const previous = new Uint8Array(stride)
-  const current = new Uint8Array(stride)
-  for (let y = 0; y < height; y++) {
-    const rowStart = y * (stride + 1)
-    const filter = inflated[rowStart]
-    for (let i = 0; i < stride; i++) {
-      const raw = inflated[rowStart + 1 + i]
-      const left = i >= channels ? (current[i - channels]) : 0
-      const up = previous[i]
-      const upLeft = i >= channels ? (previous[i - channels]) : 0
-      let predictor
-      switch (filter) {
-        case 0:
-          predictor = 0
-          break
-        case 1:
-          predictor = left
-          break
-        case 2:
-          predictor = up
-          break
-        case 3:
-          predictor = (left + up) >> 1
-          break
-        case 4:
-          predictor = paeth(left, up, upLeft)
-          break
-        default:
-          throw new Error(`PNG row ${y} has unknown filter type ${filter}`)
-      }
-      current[i] = (raw + predictor) & 0xff
-    }
-    for (let x = 0; x < width; x++) {
-      const out = (y * width + x) * 4
-      rgba[out] = current[x * channels]
-      rgba[out + 1] = current[x * channels + 1]
-      rgba[out + 2] = current[x * channels + 2]
-      rgba[out + 3] = channels === 4 ? (current[x * channels + 3]) : 255
-    }
-    previous.set(current)
-  }
-  return { width, height, rgba }
-}
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256)
-  for (let n = 0; n < 256; n++) {
-    let c = n
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-    table[n] = c >>> 0
-  }
-  return table
-})()
-
-const crc32 = (bytes) => {
-  let c = 0xffffffff
-  for (const byte of bytes) c = (CRC_TABLE[(c ^ byte) & 0xff]) ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
-}
-
-const pngChunk = (type, data) => {
-  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
-  const out = Buffer.alloc(body.length + 8)
-  out.writeUInt32BE(data.length, 0)
-  body.copy(out, 4)
-  out.writeUInt32BE(crc32(body), body.length + 4)
-  return out
-}
-
-/** Encodes RGBA pixels as an 8-bit RGBA, non-interlaced PNG. */
-const encodePng = (raster) => {
-  const { width, height, rgba } = raster
-  const stride = width * 4
-  const filtered = Buffer.alloc((stride + 1) * height)
-  for (let y = 0; y < height; y++) {
-    // Filter type 2 (up): UI screenshots repeat their rows, so this deflates well.
-    const out = y * (stride + 1)
-    filtered[out] = 2
-    for (let i = 0; i < stride; i++) {
-      const above = y === 0 ? 0 : (rgba[(y - 1) * stride + i])
-      filtered[out + 1 + i] = ((rgba[y * stride + i]) - above) & 0xff
-    }
-  }
-  const header = Buffer.alloc(13)
-  header.writeUInt32BE(width, 0)
-  header.writeUInt32BE(height, 4)
-  header[8] = 8
-  header[9] = 6
-  return Buffer.concat([PNG_SIGNATURE, pngChunk('IHDR', header), pngChunk('IDAT', deflateSync(filtered)), pngChunk('IEND', Buffer.alloc(0))])
-}
-
-/** The pixels of `raster` inside the rectangle; it must lie within the image. */
-const cropRaster = (raster, rect) => {
-  const { x, y, width, height } = rect
-  if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > raster.width || y + height > raster.height) {
-    throw new Error(`Crop ${width}x${height} at ${x},${y} lies outside the ${raster.width}x${raster.height} image`)
-  }
-  const rgba = new Uint8Array(width * height * 4)
-  for (let row = 0; row < height; row++) {
-    const from = ((y + row) * raster.width + x) * 4
-    rgba.set(raster.rgba.subarray(from, from + width * 4), row * width * 4)
-  }
-  return { width, height, rgba }
-}
-
-// ── src/sigma/visible-content.ts
-/**
- * Host elements that only lay out, scroll or wrap their children: they draw
- * nothing of their own, so their size says nothing about what the story shows.
- */
-const STRUCTURAL = new Set([
-  'KeyboardControllerView',
-  'RCTScrollView',
-  'RCTScrollContentView',
-  'RCTVirtualText',
-  'RNCSafeAreaView',
-  'RNCSafeAreaProvider',
-  'RNCMaskedView',
-  'ModalHostView',
-  'AndroidHorizontalScrollView',
-  'AndroidHorizontalScrollContentView',
-  'AndroidSwipeRefreshLayout',
-  'PullToRefreshView',
-  'RNGestureHandlerRootView',
-  'RNGestureHandlerButton',
-  'DebuggingOverlay',
-  // An svg draws through its shapes, below.
-  'RNSVGSvgView',
-  'RNSVGSvgViewAndroid',
-  'RNSVGDefs',
-  'RNSVGGroup',
-  'RNSVGClipPath',
-  'RNSVGLinearGradient',
-  'RNSVGRadialGradient',
-  'RNSVGFilter',
-  'RNSVGFeGaussianBlur',
-])
-
-const SVG_SHAPES = new Set(['RNSVGPath', 'RNSVGRect', 'RNSVGCircle', 'RNSVGEllipse'])
-
-const isVisibleOn = (box, frame) =>
-  box !== null &&
-  box.width > 0 &&
-  box.height > 0 &&
-  box.x < frame.x + frame.width &&
-  box.y < frame.y + frame.height &&
-  box.x + box.width > frame.x &&
-  box.y + box.height > frame.y
-
-const paints = (style) => {
-  const background = style.backgroundColor
-  return (
-    (background !== undefined && background !== 'transparent') ||
-    (typeof style.borderWidth === 'number' && style.borderWidth > 0) ||
-    Object.entries(style).some(([key, value]) => (key.startsWith('shadow') || key === 'elevation') && Boolean(value))
-  )
-}
-
-/** Not drawn at all: `display: none`, or clipped by an ancestor with no area. */
-const isHidden = (node) =>
-  node.style.display === 'none' || (node.style.overflow === 'hidden' && node.box !== null && (node.box.width <= 0 || node.box.height <= 0))
-
-const drawsSomething = (node, frame) => {
-  if (node.type === 'RCTText') {
-    return isVisibleOn(node.box, frame) && (node.text ?? '').trim() !== ''
-  }
-  if (SVG_SHAPES.has(node.type)) return true
-  if (node.type === 'RCTView') {
-    // A painted view as big as the whole story area is the story's backdrop
-    // (the capture's own wrapper, a black container), not something it shows.
-    return isVisibleOn(node.box, frame) && paints(node.style) && !(node.box.width >= frame.width && node.box.height >= frame.height)
-  }
-  if (STRUCTURAL.has(node.type)) return false
-  return isVisibleOn(node.box, frame)
-}
-
-/** Every node under `node` that draws something, in tree order; hidden subtrees are skipped. */
-const paintedBelow = (node, frame) =>
-  node.children.flatMap((child) => (isHidden(child) ? [] : [...(drawsSomething(child, frame) ? [child] : []), ...paintedBelow(child, frame)]))
-
-/**
- * The nodes that draw something the user could see: text, an image, a shape,
- * an input, a view that paints (a fill, a border, a shadow) and is smaller
- * than the story area. The wrappers the capture puts around every story,
- * views clipped to nothing, and elements laid out off the screen are not
- * among them.
- */
-const paintedNodes = (tree) => (tree.root.box === null ? [] : paintedBelow(tree.root, storyArea(tree)))
-
-/**
- * Where the story is shown, in points: the root's box less its padding (a
- * component story is padded into the safe area), the whole window when the
- * root was not measured.
- */
-const storyArea = (tree) =>
-  tree.root.box === null ? { x: 0, y: 0, width: tree.window.width, height: tree.window.height } : contentBox(tree.root.box, tree.root.style)
-
-const points = (value) => (typeof value === 'number' ? value : 0)
-
-/**
- * The story area: the root's box less its padding. A component story is kept
- * inside the safe area by padding the root, and the wrappers then fill only
- * what is left of it.
- */
-const contentBox = (box, style) => {
-  const side = (own, axis) => points(style[own] ?? style[axis] ?? style.padding)
-  const top = side('paddingTop', 'paddingVertical')
-  const bottom = side('paddingBottom', 'paddingVertical')
-  const left = side('paddingLeft', 'paddingHorizontal')
-  const right = side('paddingRight', 'paddingHorizontal')
-  return {
-    x: box.x + left,
-    y: box.y + top,
-    width: Math.max(0, box.width - left - right),
-    height: Math.max(0, box.height - top - bottom),
+const enc = (text) => encodeURIComponent(text)
+/** Decoded, or null for a malformed escape (`%zz`). */
+const dec = (text) => {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    return null
   }
 }
 
-/**
- * Whether the story draws anything the user could see: see `paintedNodes`. A
- * hidden sheet, an empty list or a closed modal leaves only wrappers.
- */
-const hasVisibleContent = (tree) => paintedNodes(tree).length > 0
+const innermost = (node) => node.owners[node.owners.length - 1] ?? null
+
+/** An element's own segment name, before its index: `Owner:type` at a component boundary, else `type`. */
+const segmentName = (node, parent) => {
+  const owner = innermost(node)
+  const parentOwner = parent === null ? null : innermost(parent)
+  return owner !== null && owner !== parentOwner ? `${enc(owner)}:${enc(node.type)}` : enc(node.type)
+}
+
+/** The testIDs that name exactly one element of the tree. */
+const uniqueTestIds = (root) => {
+  const counts = new Map()
+  const visit = (node) => {
+    if (node.testID !== null) counts.set(node.testID, (counts.get(node.testID) ?? 0) + 1)
+    node.children.forEach(visit)
+  }
+  visit(root)
+  return new Set([...counts].filter(([, count]) => count === 1).map(([id]) => id))
+}
+
+/** Each child's segment, with its index among the siblings of the same name. */
+const childSegments = (parent) => {
+  const seen = new Map()
+  return parent.children.map((child) => {
+    const name = segmentName(child, parent)
+    const index = seen.get(name) ?? 0
+    seen.set(name, index + 1)
+    return index === 0 ? name : `${name}[${index}]`
+  })
+}
+
+/** The element path of every element of the tree, in tree order. */
+function elementPaths(tree) {
+  const unique = uniqueTestIds(tree.root)
+  const paths = new Map()
+  const visit = (node, inherited, segment) => {
+    const own = node.testID !== null && unique.has(node.testID) ? `@${enc(node.testID)}` : inherited === null ? segment : `${inherited}/${segment}`
+    paths.set(node, own)
+    const segments = childSegments(node)
+    node.children.forEach((child, index) => visit(child, own, segments[index] ?? ''))
+  }
+  visit(tree.root, null, segmentName(tree.root, null))
+  return paths
+}
+
+/** The reference of every element of the tree of `state`, in tree order. */
+function elementRefs(app, platform, state, tree) {
+  return new Map([...elementPaths(tree)].map(([node, path]) => [node, formatRef({ app, platform, state, path })]))
+}
+
+/** The element an element path names in the tree, or null when it names none. */
+function resolveElementPath(tree, elementPath) {
+  if (elementPath === '') return null
+  const [first = '', ...rest] = elementPath.split('/')
+  let current = null
+  if (first.startsWith('@')) {
+    const id = dec(first.slice(1))
+    if (id === null || !uniqueTestIds(tree.root).has(id)) return null
+    const find = (node) => (node.testID === id ? node : node.children.reduce((found, child) => found ?? find(child), null))
+    current = find(tree.root)
+  } else {
+    current = segmentName(tree.root, null) === first ? tree.root : null
+  }
+  for (const segment of rest) {
+    if (current === null) return null
+    const segments = childSegments(current)
+    const at = segments.indexOf(segment)
+    current = at < 0 ? null : (current.children[at] ?? null)
+  }
+  return current
+}
+
+const SHAPE = 'a Sigma reference is sigma://<app>/<platform>/<state>#<element path>'
+
+/** The reference as text. */
+const formatRef = (ref) => `sigma://${enc(ref.app)}/${ref.platform}/${enc(ref.state)}#${ref.path}`
+
+/** A reference read back from text: the first word of it, so a pasted summary after it is ignored. */
+function parseRef(text) {
+  const trimmed = text.trim()
+  const word = trimmed.split(/\s+/)[0] ?? ''
+  const fail = (reason) => {
+    throw new Error(`${reason}: ${trimmed}`)
+  }
+  if (!word.startsWith('sigma://')) fail('a Sigma reference starts with sigma://')
+  const hash = word.indexOf('#')
+  if (hash < 0 || hash === word.length - 1) fail('a Sigma reference names an element after #')
+  const parts = word.slice('sigma://'.length, hash).split('/')
+  const [app, platform, state] = parts
+  if (parts.length !== 3 || !app || !platform || !state) return fail(SHAPE)
+  if (platform !== 'ios' && platform !== 'android' && platform !== 'web') return fail('a Sigma reference names its platform: ios, android or web')
+  const appName = dec(app)
+  const stateId = dec(state)
+  if (appName === null || stateId === null) return fail(SHAPE)
+  return { app: appName, platform, state: stateId, path: word.slice(hash + 1) }
+}
 
 // ── src/sigma/css-color.ts
 // ════════════════════════════════════════════════════════════════════════════
@@ -5365,12 +5222,14 @@ async function loadWebToolchain(appRoot, themeCss) {
 //  says what the components are (the TypeScript project, as for React Native: the library folder,
 //  and the components a route folder keeps beside its page), and each captured page says how they
 //  looked there:
-//    • every element carries its owners with an instance key; the elements one instance of a
-//      component draws are read together from the page's screenshot, while the capture keeps it;
+//    • every element carries its owners with an instance key: the elements one instance of a
+//      component draws are read together;
 //    • an owner is tied to a component by name, and to the one the page reaches through its imports
 //      when several components share the name, so components are keyed by file, never by name alone;
-//    • the looks are deduplicated by the instance's pixels and its tree (positions left out):
-//      each distinct look is a variant, with every state it is seen in, and how many times;
+//    • the looks are deduplicated by the instance's tree alone, positions and text left out, never
+//      by its pixels (spec 2026-12-11-sigma-web-canvas W5): init, the refresh and the board, with a
+//      picture or none, find the same variants. Each distinct look is a variant, with every state it
+//      is seen in, how many times, and the element paths of its first instance (W4);
 //    • the routes are the screens, their states the variants (each locale and viewport); a page that
 //      is not captured is there with its quarantined state, which says why.
 //  A folder the board leaves out (creative development) gives no component.
@@ -5384,55 +5243,21 @@ const ROUTER_FILE = /^(page|layout|template|not-found|error|global-error|loading
 /** The level of the components a route folder keeps beside its page. */
 const ROUTE_LEVEL = 'routes'
 
-/** What a look is made of, positions left out: two instances alike in it, and in pixels, are one variant. */
+/**
+ * What a look is made of, positions and words left out: two instances alike in it are one variant,
+ * in every locale (spec 2026-12-11-sigma-web-canvas W5). Whether an element holds text stays in it.
+ */
 const lookOf = (node) => ({
   type: node.type,
   className: node.className,
   style: node.style,
-  text: node.text,
+  text: node.text !== null,
   images: node.images ?? [],
   size: node.box === null ? null : [node.box.width, node.box.height],
   children: node.children.map(lookOf),
 })
 
 const sha = (value) => createHash('sha256').update(value).digest('hex').slice(0, 16)
-
-/** Space kept around an instance, so shadows and glows count in its pixels. */
-const MARGIN = 8
-/** An instance this large (of the story area) is a screen: its pixels are the whole story area's. */
-const FULL_SCREEN_RATIO = 0.5
-
-/** The box holding every box of `boxes`. */
-const unionOf = (boxes) => {
-  const left = Math.min(...boxes.map((b) => b.x))
-  const top = Math.min(...boxes.map((b) => b.y))
-  return { x: left, y: top, width: Math.max(...boxes.map((b) => b.x + b.width)) - left, height: Math.max(...boxes.map((b) => b.y + b.height)) - top }
-}
-
-/**
- * The screenshot pixels an instance covers (`area`, in points, inside `frame`, the story area): with a
- * margin, on the pixel grid, clamped to the frame and the screenshot; the whole frame when the area
- * covers half of it or more. What its look's pixels are read from.
- */
-const pixelsAround = (area, frame, scale, image) => {
-  const frameRight = frame.x + frame.width
-  const frameBottom = frame.y + frame.height
-  const left = Math.max(frame.x, area.x)
-  const top = Math.max(frame.y, area.y)
-  const right = Math.min(frameRight, area.x + area.width)
-  const bottom = Math.min(frameBottom, area.y + area.height)
-  const whole = (right - left) * (bottom - top) >= FULL_SCREEN_RATIO * frame.width * frame.height
-  const snapDown = (v) => Math.floor(v * scale + 1e-6) / scale
-  const snapUp = (v) => Math.ceil(v * scale - 1e-6) / scale
-  const x0 = whole ? frame.x : snapDown(Math.max(frame.x, left - MARGIN))
-  const y0 = whole ? frame.y : snapDown(Math.max(frame.y, top - MARGIN))
-  const x1 = whole ? frameRight : snapUp(Math.min(frameRight, right + MARGIN))
-  const y1 = whole ? frameBottom : snapUp(Math.min(frameBottom, bottom + MARGIN))
-  // CSS pixels times a fractional scale can round one row or column past the screenshot's edge.
-  const x = Math.min(Math.max(Math.round(x0 * scale), 0), image.width)
-  const y = Math.min(Math.max(Math.round(y0 * scale), 0), image.height)
-  return { x, y, width: Math.min(Math.round((x1 - x0) * scale), image.width - x), height: Math.min(Math.round((y1 - y0) * scale), image.height - y) }
-}
 
 /** The section of a route: its first route group, else its first static segment past the locale; one alone in its section is `standalone`. */
 const sectionCandidate = (route, groups) => groups[0] ?? route.split('/').find((segment) => segment !== '' && !/^\[.*\]$/.test(segment)) ?? 'standalone'
@@ -5479,16 +5304,6 @@ const buildWebCatalog = (options) => {
   }
 
   const captured = manifest.stories.filter((story) => story.platform === 'web' && story.status === 'captured' && story.image !== null).sort((a, b) => byCodePoint(a.id, b.id))
-  const rasters = new Map()
-  const rasterOf = (hash) => {
-    let raster = rasters.get(hash)
-    if (raster === undefined) {
-      const bytes = options.imageOf(hash)
-      raster = bytes === null ? null : decodePng(bytes)
-      rasters.set(hash, raster)
-    }
-    return raster
-  }
 
   const looks = new Map()
   const trees = []
@@ -5512,17 +5327,12 @@ const buildWebCatalog = (options) => {
       node.children.forEach(visit)
     }
     visit(tree.root)
-    const frame = storyArea(tree)
+    const paths = elementPaths(tree)
     const perState = new Map()
     for (const { entry, nodes } of instances.values()) {
-      const inside = new Set(nodes)
       const tops = nodes.filter((node) => !nodes.some((other) => other !== node && other.children.includes(node)))
-      const boxes = nodes.flatMap((node) => (node.box !== null && node.box.width > 0 && node.box.height > 0 ? [node.box] : []))
-      if (boxes.length === 0 || inside.size === 0) continue
-      // No picture kept: the look alone tells variants apart.
-      const raster = rasterOf(story.image.hash)
-      const pixels = raster === null ? 'no picture' : sha(Buffer.from(cropRaster(raster, pixelsAround(unionOf(boxes), frame, tree.window.scale, raster)).rgba))
-      const key = `${pixels}:${sha(JSON.stringify(tops.map(lookOf)))}`
+      if (!nodes.some((node) => node.box !== null && node.box.width > 0 && node.box.height > 0)) continue
+      const key = sha(JSON.stringify(tops.map(lookOf)))
       const known = looks.get(entry) ?? []
       let look = known.find((candidate) => candidate.key === key)
       if (look === undefined) {
@@ -5537,6 +5347,7 @@ const buildWebCatalog = (options) => {
             storyFile: page?.file ?? '',
             args: {},
             captures: { web: { status: 'captured', imageHash: story.image.hash } },
+            paths: tops.map((node) => paths.get(node) ?? ''),
           },
         }
         known.push(look)
@@ -6105,138 +5916,6 @@ function writeBoard(out, title, apps) {
   writeFileSync(path.join(out, 'index.html'), boardHtml({ title, index }))
   copyFileSync(BOARD_SCRIPT, path.join(out, 'board.js'))
   return path.join(out, 'index.html')
-}
-
-// ── src/sigma/refs.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · element references: what each element of the app's canvas carries
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A reference names one element of one captured state. `sigma init` gives it to the model that draws
-//  each frame, in the screens canvas and the Design System's previews (canvas/brief.ts), which writes
-//  it on the element it draws (`data-sigma-ref`); the inspect view of the board shows it, and
-//  `sigma_resolve` turns it into file:line (mcp/tools.ts):
-//
-//      sigma://<app>/<platform>/<state id>#<element path>
-//
-//  - app: the app's name in the hub's `sigma` block; platform: ios, android or web; state id: the
-//    story or page id of the manifest. App and state are percent-encoded (encodeURIComponent).
-//  - The element path walks the element tree from an anchor down, one segment per element:
-//    - It starts at the element's nearest ancestor (or itself) whose testID is unique in the tree,
-//      written `@<testID>`; with none, at the root's first child level.
-//    - A segment is the element's host type, `RCTView`, `div`. Where the element's innermost owner
-//      component differs from its parent's (a component boundary), the owner comes first:
-//      `Card:RCTView`.
-//    - Among siblings with the same segment, the n-th (from 0) is written `[n]`; the first has none.
-//    - Every name is percent-encoded, so `/`, `[`, `#`, `@`, `:` and spaces never clash.
-//  The path is computed from the tree alone, so a recapture of unchanged code gives every element
-//  the same path, and a change elsewhere in the screen moves no testID-anchored path.
-
-const enc = (text) => encodeURIComponent(text)
-/** Decoded, or null for a malformed escape (`%zz`). */
-const dec = (text) => {
-  try {
-    return decodeURIComponent(text)
-  } catch {
-    return null
-  }
-}
-
-const innermost = (node) => node.owners[node.owners.length - 1] ?? null
-
-/** An element's own segment name, before its index: `Owner:type` at a component boundary, else `type`. */
-const segmentName = (node, parent) => {
-  const owner = innermost(node)
-  const parentOwner = parent === null ? null : innermost(parent)
-  return owner !== null && owner !== parentOwner ? `${enc(owner)}:${enc(node.type)}` : enc(node.type)
-}
-
-/** The testIDs that name exactly one element of the tree. */
-const uniqueTestIds = (root) => {
-  const counts = new Map()
-  const visit = (node) => {
-    if (node.testID !== null) counts.set(node.testID, (counts.get(node.testID) ?? 0) + 1)
-    node.children.forEach(visit)
-  }
-  visit(root)
-  return new Set([...counts].filter(([, count]) => count === 1).map(([id]) => id))
-}
-
-/** Each child's segment, with its index among the siblings of the same name. */
-const childSegments = (parent) => {
-  const seen = new Map()
-  return parent.children.map((child) => {
-    const name = segmentName(child, parent)
-    const index = seen.get(name) ?? 0
-    seen.set(name, index + 1)
-    return index === 0 ? name : `${name}[${index}]`
-  })
-}
-
-/** The element path of every element of the tree, in tree order. */
-function elementPaths(tree) {
-  const unique = uniqueTestIds(tree.root)
-  const paths = new Map()
-  const visit = (node, inherited, segment) => {
-    const own = node.testID !== null && unique.has(node.testID) ? `@${enc(node.testID)}` : inherited === null ? segment : `${inherited}/${segment}`
-    paths.set(node, own)
-    const segments = childSegments(node)
-    node.children.forEach((child, index) => visit(child, own, segments[index] ?? ''))
-  }
-  visit(tree.root, null, segmentName(tree.root, null))
-  return paths
-}
-
-/** The reference of every element of the tree of `state`, in tree order. */
-function elementRefs(app, platform, state, tree) {
-  return new Map([...elementPaths(tree)].map(([node, path]) => [node, formatRef({ app, platform, state, path })]))
-}
-
-/** The element an element path names in the tree, or null when it names none. */
-function resolveElementPath(tree, elementPath) {
-  if (elementPath === '') return null
-  const [first = '', ...rest] = elementPath.split('/')
-  let current = null
-  if (first.startsWith('@')) {
-    const id = dec(first.slice(1))
-    if (id === null || !uniqueTestIds(tree.root).has(id)) return null
-    const find = (node) => (node.testID === id ? node : node.children.reduce((found, child) => found ?? find(child), null))
-    current = find(tree.root)
-  } else {
-    current = segmentName(tree.root, null) === first ? tree.root : null
-  }
-  for (const segment of rest) {
-    if (current === null) return null
-    const segments = childSegments(current)
-    const at = segments.indexOf(segment)
-    current = at < 0 ? null : (current.children[at] ?? null)
-  }
-  return current
-}
-
-const SHAPE = 'a Sigma reference is sigma://<app>/<platform>/<state>#<element path>'
-
-/** The reference as text. */
-const formatRef = (ref) => `sigma://${enc(ref.app)}/${ref.platform}/${enc(ref.state)}#${ref.path}`
-
-/** A reference read back from text: the first word of it, so a pasted summary after it is ignored. */
-function parseRef(text) {
-  const trimmed = text.trim()
-  const word = trimmed.split(/\s+/)[0] ?? ''
-  const fail = (reason) => {
-    throw new Error(`${reason}: ${trimmed}`)
-  }
-  if (!word.startsWith('sigma://')) fail('a Sigma reference starts with sigma://')
-  const hash = word.indexOf('#')
-  if (hash < 0 || hash === word.length - 1) fail('a Sigma reference names an element after #')
-  const parts = word.slice('sigma://'.length, hash).split('/')
-  const [app, platform, state] = parts
-  if (parts.length !== 3 || !app || !platform || !state) return fail(SHAPE)
-  if (platform !== 'ios' && platform !== 'android' && platform !== 'web') return fail('a Sigma reference names its platform: ios, android or web')
-  const appName = dec(app)
-  const stateId = dec(state)
-  if (appName === null || stateId === null) return fail(SHAPE)
-  return { app: appName, platform, state: stateId, path: word.slice(hash + 1) }
 }
 
 // ── src/sigma/inspect.ts
@@ -7314,12 +6993,6 @@ function hubApp(hub, name) {
 //  (generator/board.ts) is written in the block's `out` folder.
 
 
-/** The bytes of a picture the capture folder keeps, null when it keeps none (main keeps none, spec D1). */
-const keptPictureOf = (dir) => (hash) => {
-  const file = path.join(dir, 'images', `${hash}.png`)
-  return existsSync(file) ? readFileSync(file) : null
-}
-
 /**
  * Builds the board of the capture at `captureDir`, from the app at `appRoot`, as `config` lays it
  * out. `othersOf`, when given, says which other open PRs reach the catalog: written to
@@ -7350,7 +7023,6 @@ async function runBuild({
       toolchain: await loadWebToolchain(root, config.tokens.themeCss ?? []),
       manifest,
       treeOf: readTreeOf(dir),
-      imageOf: keptPictureOf(dir),
     })
     if (othersOf !== undefined) writeOthers(dir, await othersOf(catalog))
     writeSite(dir, catalog, { settings, app: { root, assetsDir: config.tokens.assetsDir, skipAtRoot: config.skipAtRoot } })
@@ -7382,7 +7054,7 @@ async function catalogFromCode(app, config) {
   const dir = app.captureDir
   const manifest = readCaptureManifest(dir)
   if (manifest.platforms.web !== undefined) {
-    return buildWebCatalog({ root: app.root, layout: config, toolchain: await loadWebToolchain(app.root, config.tokens.themeCss ?? []), manifest, treeOf: readTreeOf(dir), imageOf: keptPictureOf(dir) })
+    return buildWebCatalog({ root: app.root, layout: config, toolchain: await loadWebToolchain(app.root, config.tokens.themeCss ?? []), manifest, treeOf: readTreeOf(dir) })
   }
   return buildCatalog({ root: app.root, layout: config, toolchain: loadToolchain(app.root), manifest, treeOf: readTreeOf(dir) })
 }
@@ -7450,6 +7122,162 @@ async function runHubBuild({ hub: hubDir, only, log = () => {}, others }) {
     throw new Error(`no app of the sigma block is captured yet: ${apps.map((app) => ('missing' in app ? `${app.name} has no ${app.missing}` : '')).filter(Boolean).join('; ')}`)
   }
   return { apps, board: writeBoard(hub.out, hub.title, shown) }
+}
+
+// ── src/sigma/png.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · PNG: read, crop and write a screenshot
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Enough PNG for a board: decode the 8-bit RGB or RGBA screenshots a device produces, cut a
+//  rectangle out, encode it again. No dependency: zlib is Node's own.
+
+import { deflateSync, inflateSync } from 'node:zlib'
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+/** Width and height from a PNG's IHDR chunk. */
+const readPngSize = (png) => {
+  if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error('Not a PNG: the signature is missing')
+  }
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) }
+}
+
+const paeth = (a, b, c) => {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  if (pa <= pb && pa <= pc) return a
+  return pb <= pc ? b : c
+}
+
+/** Decodes an 8-bit, non-interlaced RGB or RGBA PNG (what simulators and emulators produce) into RGBA pixels. */
+const decodePng = (png) => {
+  const { width, height } = readPngSize(png)
+  const bitDepth = png[24]
+  const colorType = png[25]
+  const interlace = png[28]
+  if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6) || interlace !== 0) {
+    throw new Error(`Unsupported PNG (bit depth ${bitDepth}, colour type ${colorType}, interlace ${interlace}): need 8-bit RGB or RGBA, not interlaced`)
+  }
+  const channels = colorType === 6 ? 4 : 3
+
+  const idat = []
+  for (let offset = 8; offset < png.length; ) {
+    const length = png.readUInt32BE(offset)
+    const type = png.toString('ascii', offset + 4, offset + 8)
+    if (type === 'IDAT') idat.push(png.subarray(offset + 8, offset + 8 + length))
+    offset += 12 + length
+  }
+  const inflated = inflateSync(Buffer.concat(idat))
+
+  const stride = width * channels
+  const rgba = new Uint8Array(width * height * 4)
+  const previous = new Uint8Array(stride)
+  const current = new Uint8Array(stride)
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (stride + 1)
+    const filter = inflated[rowStart]
+    for (let i = 0; i < stride; i++) {
+      const raw = inflated[rowStart + 1 + i]
+      const left = i >= channels ? (current[i - channels]) : 0
+      const up = previous[i]
+      const upLeft = i >= channels ? (previous[i - channels]) : 0
+      let predictor
+      switch (filter) {
+        case 0:
+          predictor = 0
+          break
+        case 1:
+          predictor = left
+          break
+        case 2:
+          predictor = up
+          break
+        case 3:
+          predictor = (left + up) >> 1
+          break
+        case 4:
+          predictor = paeth(left, up, upLeft)
+          break
+        default:
+          throw new Error(`PNG row ${y} has unknown filter type ${filter}`)
+      }
+      current[i] = (raw + predictor) & 0xff
+    }
+    for (let x = 0; x < width; x++) {
+      const out = (y * width + x) * 4
+      rgba[out] = current[x * channels]
+      rgba[out + 1] = current[x * channels + 1]
+      rgba[out + 2] = current[x * channels + 2]
+      rgba[out + 3] = channels === 4 ? (current[x * channels + 3]) : 255
+    }
+    previous.set(current)
+  }
+  return { width, height, rgba }
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[n] = c >>> 0
+  }
+  return table
+})()
+
+const crc32 = (bytes) => {
+  let c = 0xffffffff
+  for (const byte of bytes) c = (CRC_TABLE[(c ^ byte) & 0xff]) ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+const pngChunk = (type, data) => {
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const out = Buffer.alloc(body.length + 8)
+  out.writeUInt32BE(data.length, 0)
+  body.copy(out, 4)
+  out.writeUInt32BE(crc32(body), body.length + 4)
+  return out
+}
+
+/** Encodes RGBA pixels as an 8-bit RGBA, non-interlaced PNG. */
+const encodePng = (raster) => {
+  const { width, height, rgba } = raster
+  const stride = width * 4
+  const filtered = Buffer.alloc((stride + 1) * height)
+  for (let y = 0; y < height; y++) {
+    // Filter type 2 (up): UI screenshots repeat their rows, so this deflates well.
+    const out = y * (stride + 1)
+    filtered[out] = 2
+    for (let i = 0; i < stride; i++) {
+      const above = y === 0 ? 0 : (rgba[(y - 1) * stride + i])
+      filtered[out + 1 + i] = ((rgba[y * stride + i]) - above) & 0xff
+    }
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8
+  header[9] = 6
+  return Buffer.concat([PNG_SIGNATURE, pngChunk('IHDR', header), pngChunk('IDAT', deflateSync(filtered)), pngChunk('IEND', Buffer.alloc(0))])
+}
+
+/** The pixels of `raster` inside the rectangle; it must lie within the image. */
+const cropRaster = (raster, rect) => {
+  const { x, y, width, height } = rect
+  if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > raster.width || y + height > raster.height) {
+    throw new Error(`Crop ${width}x${height} at ${x},${y} lies outside the ${raster.width}x${raster.height} image`)
+  }
+  const rgba = new Uint8Array(width * height * 4)
+  for (let row = 0; row < height; row++) {
+    const from = ((y + row) * raster.width + x) * 4
+    rgba.set(raster.rgba.subarray(from, from + width * 4), row * width * 4)
+  }
+  return { width, height, rgba }
 }
 
 // ── src/sigma/capture/align.ts
@@ -7818,6 +7646,125 @@ const readGitInfo = async (run, excluded) => {
           .join('\n')}`
   return { commit, treeHash, dirty, versionKey: `${base}+${sha16(`${status}\n${diff}${contents}`)}` }
 }
+
+// ── src/sigma/visible-content.ts
+/**
+ * Host elements that only lay out, scroll or wrap their children: they draw
+ * nothing of their own, so their size says nothing about what the story shows.
+ */
+const STRUCTURAL = new Set([
+  'KeyboardControllerView',
+  'RCTScrollView',
+  'RCTScrollContentView',
+  'RCTVirtualText',
+  'RNCSafeAreaView',
+  'RNCSafeAreaProvider',
+  'RNCMaskedView',
+  'ModalHostView',
+  'AndroidHorizontalScrollView',
+  'AndroidHorizontalScrollContentView',
+  'AndroidSwipeRefreshLayout',
+  'PullToRefreshView',
+  'RNGestureHandlerRootView',
+  'RNGestureHandlerButton',
+  'DebuggingOverlay',
+  // An svg draws through its shapes, below.
+  'RNSVGSvgView',
+  'RNSVGSvgViewAndroid',
+  'RNSVGDefs',
+  'RNSVGGroup',
+  'RNSVGClipPath',
+  'RNSVGLinearGradient',
+  'RNSVGRadialGradient',
+  'RNSVGFilter',
+  'RNSVGFeGaussianBlur',
+])
+
+const SVG_SHAPES = new Set(['RNSVGPath', 'RNSVGRect', 'RNSVGCircle', 'RNSVGEllipse'])
+
+const isVisibleOn = (box, frame) =>
+  box !== null &&
+  box.width > 0 &&
+  box.height > 0 &&
+  box.x < frame.x + frame.width &&
+  box.y < frame.y + frame.height &&
+  box.x + box.width > frame.x &&
+  box.y + box.height > frame.y
+
+const paints = (style) => {
+  const background = style.backgroundColor
+  return (
+    (background !== undefined && background !== 'transparent') ||
+    (typeof style.borderWidth === 'number' && style.borderWidth > 0) ||
+    Object.entries(style).some(([key, value]) => (key.startsWith('shadow') || key === 'elevation') && Boolean(value))
+  )
+}
+
+/** Not drawn at all: `display: none`, or clipped by an ancestor with no area. */
+const isHidden = (node) =>
+  node.style.display === 'none' || (node.style.overflow === 'hidden' && node.box !== null && (node.box.width <= 0 || node.box.height <= 0))
+
+const drawsSomething = (node, frame) => {
+  if (node.type === 'RCTText') {
+    return isVisibleOn(node.box, frame) && (node.text ?? '').trim() !== ''
+  }
+  if (SVG_SHAPES.has(node.type)) return true
+  if (node.type === 'RCTView') {
+    // A painted view as big as the whole story area is the story's backdrop
+    // (the capture's own wrapper, a black container), not something it shows.
+    return isVisibleOn(node.box, frame) && paints(node.style) && !(node.box.width >= frame.width && node.box.height >= frame.height)
+  }
+  if (STRUCTURAL.has(node.type)) return false
+  return isVisibleOn(node.box, frame)
+}
+
+/** Every node under `node` that draws something, in tree order; hidden subtrees are skipped. */
+const paintedBelow = (node, frame) =>
+  node.children.flatMap((child) => (isHidden(child) ? [] : [...(drawsSomething(child, frame) ? [child] : []), ...paintedBelow(child, frame)]))
+
+/**
+ * The nodes that draw something the user could see: text, an image, a shape,
+ * an input, a view that paints (a fill, a border, a shadow) and is smaller
+ * than the story area. The wrappers the capture puts around every story,
+ * views clipped to nothing, and elements laid out off the screen are not
+ * among them.
+ */
+const paintedNodes = (tree) => (tree.root.box === null ? [] : paintedBelow(tree.root, storyArea(tree)))
+
+/**
+ * Where the story is shown, in points: the root's box less its padding (a
+ * component story is padded into the safe area), the whole window when the
+ * root was not measured.
+ */
+const storyArea = (tree) =>
+  tree.root.box === null ? { x: 0, y: 0, width: tree.window.width, height: tree.window.height } : contentBox(tree.root.box, tree.root.style)
+
+const points = (value) => (typeof value === 'number' ? value : 0)
+
+/**
+ * The story area: the root's box less its padding. A component story is kept
+ * inside the safe area by padding the root, and the wrappers then fill only
+ * what is left of it.
+ */
+const contentBox = (box, style) => {
+  const side = (own, axis) => points(style[own] ?? style[axis] ?? style.padding)
+  const top = side('paddingTop', 'paddingVertical')
+  const bottom = side('paddingBottom', 'paddingVertical')
+  const left = side('paddingLeft', 'paddingHorizontal')
+  const right = side('paddingRight', 'paddingHorizontal')
+  return {
+    x: box.x + left,
+    y: box.y + top,
+    width: Math.max(0, box.width - left - right),
+    height: Math.max(0, box.height - top - bottom),
+  }
+}
+
+/**
+ * Whether the story draws anything the user could see: see `paintedNodes`. A
+ * hidden sheet, an empty list or a closed modal leaves only wrappers.
+ */
+const hasVisibleContent = (tree) => paintedNodes(tree).length > 0
 
 // ── src/sigma/capture/motion.ts
 // ════════════════════════════════════════════════════════════════════════════
@@ -13326,7 +13273,7 @@ const briefSourceOf = (owners, declared) => {
  */
 function briefOf(input
 ) {
-  const refs = elementRefs(input.app, input.platform, input.state, input.tree)
+  const refs = input.refs ?? elementRefs(input.app, input.platform, input.state, input.tree)
   const sources = {}
   const walk = (node) => {
     const source = briefSourceOf(node.owners, input.declared)
@@ -13358,6 +13305,7 @@ function briefOf(input
     artboard: input.artboard,
     frame: { ...input.frame, scale: input.tree.window.scale },
     leftOut: input.kind === 'screen' && input.platform !== 'web' ? safeAreaInsetsOf(input.tree) : null,
+    ...(input.capturedIn === undefined ? {} : { capturedIn: input.capturedIn }),
     ...(input.platform === 'web' && input.tree.window.viewport !== undefined ? { viewport: input.tree.window.viewport } : {}),
     system: { base: input.base, tokens: `${input.base}tokens.css`, fonts: input.fonts, images: input.images },
     tree,
@@ -13649,7 +13597,7 @@ function writeBriefs(app, designDir, briefs, screenshots) {
       kind: brief.kind,
       title: brief.title,
       artboard: path.join(designDir, brief.artboard),
-      screenshot: screenshots.get(brief.state) ?? null,
+      screenshot: screenshots.get(brief.capturedIn ?? brief.state) ?? null,
       appRoot: app.root,
       frame: brief.frame,
       leftOut: brief.leftOut,
@@ -13888,15 +13836,18 @@ function startedAt(node, parentKeys, context) {
   return { keys, started }
 }
 
-/** A text element: its paragraph is one block of text. */
-const isTextHost = (node) => node.text !== null && (/Text$/.test(node.type) || node.children.length === 0)
+/** A text element: natively, its paragraph is one block of text; on the web, any element with words of its own. */
+const isTextHost = (node, context) => node.text !== null && (context.web === true || /Text$/.test(node.type) || node.children.length === 0)
+
+/** Whether a text's children are its own words, walked no further: natively, never on the web. */
+const endsAtText = (node, context) => context.web !== true && isTextHost(node, context)
 
 /** The topmost nodes of a tree where an instance of `componentId` starts, in document order. */
 function instancesIn(root, componentId, context, parentKeys = new Set()) {
   const { keys, started } = startedAt(root, parentKeys, context)
   const at = started.indexOf(componentId)
   if (at >= 0) return [{ node: root, at, parentKeys }]
-  return isTextHost(root) ? [] : root.children.flatMap((child) => instancesIn(child, componentId, context, keys))
+  return endsAtText(root, context) ? [] : root.children.flatMap((child) => instancesIn(child, componentId, context, keys))
 }
 
 /**
@@ -13908,7 +13859,7 @@ const shapeOf = (node, parentKeys, startsAfter, context, root = false) => {
   const { keys, started } = startedAt(node, parentKeys, context)
   const native = isNativeOnly(node.type)
   const style = Object.fromEntries(Object.entries(node.style).filter(([key]) => !root || !OUTER_KEYS.has(key) || (native && (key === 'width' || key === 'height'))))
-  const text = isTextHost(node)
+  const text = isTextHost(node, context)
   return {
     style,
     instances: started.slice(startsAfter).map(context.designName),
@@ -13916,7 +13867,7 @@ const shapeOf = (node, parentKeys, startsAfter, context, root = false) => {
     native: native ? node.type : null,
     asset: node.asset?.file ?? null,
     images: node.images ?? [],
-    children: text ? [] : node.children.map((child) => shapeOf(child, keys, 0, context)),
+    children: endsAtText(node, context) ? [] : node.children.map((child) => shapeOf(child, keys, 0, context)),
   }
 }
 
@@ -13937,9 +13888,12 @@ function styledBoxOf(instance, context) {
   const visit = (node, parentKeys, startsAfter, root) => {
     const { keys, started } = startedAt(node, parentKeys, context)
     // A component started inside it here draws this box and what it holds.
-    if (started.length > startsAfter || isTextHost(node)) return false
-    if (isNativeOnly(node.type) || node.asset !== undefined) return true
-    if (Object.keys(node.style).some((key) => !root || !OUTER_KEYS.has(key))) return true
+    if (started.length > startsAfter || endsAtText(node, context)) return false
+    // A text's style sets its words; on the web, the elements in it may still draw a box.
+    if (!isTextHost(node, context)) {
+      if (isNativeOnly(node.type) || node.asset !== undefined) return true
+      if (Object.keys(node.style).some((key) => !root || !OUTER_KEYS.has(key))) return true
+    }
     return node.children.some((child) => visit(child, keys, 0, false))
   }
   return visit(instance.node, instance.parentKeys ?? new Set(), instance.at + 1, true)
@@ -14629,6 +14583,49 @@ const dcSha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 /** Every node of a tree. */
 const dcNodesOf = (node) => [node, ...node.children.flatMap(dcNodesOf)]
 
+/** A design name in kebab case, the part of a web variant's state id after its page's: `GlassCard` → `glass-card`. */
+const dcKebab = (name) =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1-$2')
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase()
+
+/** A node and every node in it with its box moved by `-at`: an instance in its own frame's points. */
+const dcShifted = (node, at) => ({
+  ...node,
+  box: node.box === null ? null : { ...node.box, x: node.box.x - at.x, y: node.box.y - at.y },
+  children: node.children.map((child) => dcShifted(child, at)),
+})
+
+/** The node whose children hold `node`, in the tree under `root`; null at the root. */
+const dcParentOf = (root, node) => {
+  for (const child of root.children) {
+    if (child === node) return root
+    const found = dcParentOf(child, node)
+    if (found !== null) return found
+  }
+  return null
+}
+
+/**
+ * A web variant's instance in its page (spec 2026-12-11-sigma-web-canvas W4): the top nodes its
+ * paths name, and the root its frame draws. That is its one top node, or, for a component that
+ * renders several, its tops' parent holding them alone (`stands`: the node whose reference the root
+ * carries). Null when a path names no node of the page.
+ */
+function dcWebInstanceOf(page, paths) {
+  const tops = paths.map((at) => resolveElementPath(page, at))
+  if (tops.length === 0 || tops.some((top) => top === null)) return null
+  const found = tops
+  const [first] = found
+  if (found.length === 1) return { root: first, tops: found, stands: first }
+  const parent = dcParentOf(page.root, first)
+  if (parent === null || !found.every((top) => parent.children.includes(top))) return null
+  return { root: { ...parent, children: found }, tops: found, stands: parent }
+}
+
 /**
  * A state's tree hash: its tree, canonical, then each bundled image, asset CDN image and font file
  * it names, sorted, with the sha256 of its bytes (`missing` when none was read).
@@ -14682,7 +14679,7 @@ function writeCanvas(input) {
     if (!byName.has(entry.name)) byName.set(entry.name, entry)
     if (entry.exportName !== 'default' && !byName.has(entry.exportName)) byName.set(entry.exportName, entry)
   }
-  const lookContext = { componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null, designName }
+  const lookContext = { componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null, designName, web: platform === 'web' }
 
   // Fonts and bundled images, copied once each.
   const fonts = catalog.tokens.fonts.map((font) => ({ file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs }))
@@ -14716,11 +14713,16 @@ function writeCanvas(input) {
   const cdn = [...cdnFiles].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => byCodePoint(a.name, b.name))
   const storyOf = (id) => input.stories.find((story) => story.id === id)
   const states = []
+  // A web variant's state: the tree its hash reads (its instance, in its own frame's points), and the
+  // one its brief draws (its instance, in the page's points). A state of the capture has one tree.
+  const variantHashed = new Map()
+  const variantTrees = new Map()
+  const treeOfState = (id) => variantTrees.get(id) ?? (input.trees.get(id))
   const hashes = new Map()
   const hashOf = (id) => {
     const known = hashes.get(id)
     if (known !== undefined) return known
-    const hash = treeHashOf(input.trees.get(id), input, fonts)
+    const hash = treeHashOf(variantHashed.get(id) ?? (input.trees.get(id)), input, fonts)
     hashes.set(id, hash)
     return hash
   }
@@ -14767,6 +14769,9 @@ function writeCanvas(input) {
   }
 
   const componentFrames = []
+  // A web variant's id is its own (spec W3): never a state of the capture's, nor another variant's.
+  const usedIds = new Set([...input.trees.keys(), ...input.stories.map((story) => story.id)])
+  const pageRefs = new Map()
   const components = ordered.map((entry) => {
     const name = designName(entry.id)
     const artboard = `system/project/components/${name}/preview.html`
@@ -14775,15 +14780,43 @@ function writeCanvas(input) {
     let styled = false
     let look = null
     let fromDefault = false
+    const onPage = new Map()
     for (const variant of entry.variants) {
-      const tree = input.trees.get(variant.storyId)
-      if (tree === undefined) {
+      const page = input.trees.get(variant.storyId)
+      if (page === undefined) {
         missing.push({ name: variant.name, why: dcWhyMissing(storyOf(variant.storyId), platform) })
         continue
       }
+      // On the web, a variant is its first instance, in the page it was first seen on (spec W3, W4).
+      const instance = platform === 'web' ? dcWebInstanceOf(page, variant.paths ?? []) : null
+      if (platform === 'web' && instance === null) {
+        missing.push({ name: variant.name, why: `its instance is not in ${variant.storyId}'s tree: capture the page again` })
+        continue
+      }
+      let id = variant.storyId
+      let tree = page
+      let refs
+      if (instance !== null) {
+        const nth = (onPage.get(variant.storyId) ?? 0) + 1
+        onPage.set(variant.storyId, nth)
+        const base = `${variant.storyId}--${dcKebab(name)}`
+        id = nth > 1 ? `${base}-${nth}` : base
+        for (let more = nth + 1; usedIds.has(id); more++) id = `${base}-${more}`
+        usedIds.add(id)
+        tree = { ...page, root: instance.root }
+        const inPage = pageRefs.get(variant.storyId) ?? elementRefs(input.app, platform, variant.storyId, page)
+        pageRefs.set(variant.storyId, inPage)
+        const own = new Map(inPage)
+        own.set(instance.root, inPage.get(instance.stands) ?? '')
+        refs = own
+      }
       // The story mounts the component as an artboard would; a story that never shows it is drawn whole.
       const found = instancesIn(tree.root, entry.id, lookContext)
-      const box = dcFrameBox(found.flatMap((instance) => (instance.node.box === null ? [] : [instance.node.box])), tree)
+      const box = dcFrameBox((instance?.tops ?? found.map((at) => at.node)).flatMap((node) => (node.box === null ? [] : [node.box])), tree)
+      if (instance !== null) {
+        variantTrees.set(id, tree)
+        variantHashed.set(id, { storyId: id, platform, window: { width: box.width, height: box.height, scale: page.window.scale, fontScale: page.window.fontScale }, root: dcShifted(instance.root, box) })
+      }
       // Its reference story gives what the report compares: the story named Default, else the first that shows it.
       const isDefault = variant.exportName === 'Default' || variant.name.toLowerCase() === 'default'
       const [first] = found
@@ -14792,10 +14825,10 @@ function writeCanvas(input) {
         look = renderedLookOf(first, lookContext)
         fromDefault = isDefault
       }
-      const frame = keptFrame(variant.storyId) ?? toDrawFrame(variant.storyId, `${name} · ${variant.name}`, box.width, box.height)
-      variants.push({ name: variant.name, storyId: variant.storyId, frame, width: box.width, height: box.height })
-      states.push({ id: variant.storyId, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(variant.storyId) })
-      componentFrames.push({ id: variant.storyId, title: `${name} · ${variant.name}`, artboard, tree, box, base: '../../' })
+      const frame = keptFrame(id) ?? toDrawFrame(id, `${name} · ${variant.name}`, box.width, box.height)
+      variants.push({ name: variant.name, storyId: id, frame, width: box.width, height: box.height })
+      states.push({ id, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(id) })
+      componentFrames.push({ id, title: `${name} · ${variant.name}`, artboard, tree, box, base: '../../', ...(refs === undefined ? {} : { refs, capturedIn: variant.storyId }) })
     }
     return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, styled, look, missing, source: input.sources.get(entry.id) ?? null }
   })
@@ -14881,6 +14914,8 @@ function writeCanvas(input) {
           return held === null || held === undefined ? null : `assets/Images/${name}`
         },
         seed: seedOf(framed.id),
+        ...(framed.refs === undefined ? {} : { refs: framed.refs }),
+        ...(framed.capturedIn === undefined ? {} : { capturedIn: framed.capturedIn }),
       }),
     )
 
@@ -14900,7 +14935,7 @@ function writeCanvas(input) {
   // Each image not copied: why, and the drawn states that show it.
   const missingImages = []
   const shown = new Map()
-  for (const state of states) for (const node of dcNodesOf((input.trees.get(state.id)).root)) for (const address of node.images ?? []) shown.set(address, (shown.get(address) ?? new Set()).add(state.id))
+  for (const state of states) for (const node of dcNodesOf(treeOfState(state.id).root)) for (const address of node.images ?? []) shown.set(address, (shown.get(address) ?? new Set()).add(state.id))
   for (const [address, ids] of [...shown].sort(([a], [b]) => byCodePoint(a, b))) {
     if (cdnPaths.has(address)) continue
     missingImages.push({ address, why: cdnWhy.get(address) ?? 'not read', states: [...ids].sort(byCodePoint) })
@@ -15367,9 +15402,8 @@ async function canvasInputOf(app, input) {
     const tree = treeOf(story)
     if (tree !== null) trees.set(story.id, tree)
   }
-  // A web app's fonts are those its pages loaded (hash.ts `webFontsOf`), and its pages are its
-  // screens: its components are not drawn yet.
-  const catalog = input.platform === 'web' ? { ...code, components: [], tokens: { ...code.tokens, fonts: webFontsOf(trees.values()) } } : code
+  // A web app's fonts are those its pages loaded (hash.ts `webFontsOf`).
+  const catalog = input.platform === 'web' ? { ...code, tokens: { ...code.tokens, fonts: webFontsOf(trees.values()) } } : code
   // The bundled images the trees name, the fonts the code declares, the asset CDN images: their bytes.
   const { assets, fonts, cdnImages } = await treeHashInputs(app, { assetsDir: config.tokens.assetsDir, fonts: catalog.tokens.fonts, trees: trees.values(), fetch: input.fetch })
 
@@ -18922,7 +18956,6 @@ async function runCanvasPr(options) {
 import { relative, sep } from 'node:path'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
-export { pixelsAround }
 export {
   alignmentLines,
   alignmentReport,
@@ -19954,4 +19987,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 4b9653780a82138f6de1f8ba4907d954ba873a502110a9559deb3a0e8e79852f · body 89033d955601709ba082a948487a163d49e8ae1d888ca97971ffd3bca37bf648 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 294a04f0ed95a8b7974e1d3639c68efae233b2508f0ad41c178925deb8ff4c42 · body ca045fd5f60787650db8f58829103bd86121d51e30e0592949a6f3b9769b45bc · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

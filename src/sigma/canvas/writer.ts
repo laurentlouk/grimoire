@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
+import { elementRefs, resolveElementPath } from '../refs.ts'
 import { PLATFORMS, byCodePoint, type Box, type CollectedTree, type ManifestStory, type Platform, type TreeNode } from '../types.ts'
 import { briefOf, type DrawBrief } from './brief.ts'
 import { frameOf, frameToDraw, toDrawFrame } from './frames.ts'
@@ -61,6 +62,49 @@ const dcSha256 = (bytes: string | Buffer): string => createHash('sha256').update
 
 /** Every node of a tree. */
 const dcNodesOf = (node: TreeNode): TreeNode[] => [node, ...node.children.flatMap(dcNodesOf)]
+
+/** A design name in kebab case, the part of a web variant's state id after its page's: `GlassCard` → `glass-card`. */
+const dcKebab = (name: string): string =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1-$2')
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase()
+
+/** A node and every node in it with its box moved by `-at`: an instance in its own frame's points. */
+const dcShifted = (node: TreeNode, at: Box): TreeNode => ({
+  ...node,
+  box: node.box === null ? null : { ...node.box, x: node.box.x - at.x, y: node.box.y - at.y },
+  children: node.children.map((child) => dcShifted(child, at)),
+})
+
+/** The node whose children hold `node`, in the tree under `root`; null at the root. */
+const dcParentOf = (root: TreeNode, node: TreeNode): TreeNode | null => {
+  for (const child of root.children) {
+    if (child === node) return root
+    const found = dcParentOf(child, node)
+    if (found !== null) return found
+  }
+  return null
+}
+
+/**
+ * A web variant's instance in its page (spec 2026-12-11-sigma-web-canvas W4): the top nodes its
+ * paths name, and the root its frame draws. That is its one top node, or, for a component that
+ * renders several, its tops' parent holding them alone (`stands`: the node whose reference the root
+ * carries). Null when a path names no node of the page.
+ */
+function dcWebInstanceOf(page: CollectedTree, paths: readonly string[]): { root: TreeNode; tops: TreeNode[]; stands: TreeNode } | null {
+  const tops = paths.map((at) => resolveElementPath(page, at))
+  if (tops.length === 0 || tops.some((top) => top === null)) return null
+  const found = tops as TreeNode[]
+  const [first] = found as [TreeNode]
+  if (found.length === 1) return { root: first, tops: found, stands: first }
+  const parent = dcParentOf(page.root, first)
+  if (parent === null || !found.every((top) => parent.children.includes(top))) return null
+  return { root: { ...parent, children: found }, tops: found, stands: parent }
+}
 
 /**
  * A state's tree hash: its tree, canonical, then each bundled image, asset CDN image and font file
@@ -115,7 +159,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     if (!byName.has(entry.name)) byName.set(entry.name, entry)
     if (entry.exportName !== 'default' && !byName.has(entry.exportName)) byName.set(entry.exportName, entry)
   }
-  const lookContext: LookContext = { componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null, designName }
+  const lookContext: LookContext = { componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null, designName, web: platform === 'web' }
 
   // Fonts and bundled images, copied once each.
   const fonts: CanvasFontFace[] = catalog.tokens.fonts.map((font) => ({ file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs }))
@@ -149,11 +193,16 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   const cdn = [...cdnFiles].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => byCodePoint(a.name, b.name))
   const storyOf = (id: string): ManifestStory | undefined => input.stories.find((story) => story.id === id)
   const states: CanvasState[] = []
+  // A web variant's state: the tree its hash reads (its instance, in its own frame's points), and the
+  // one its brief draws (its instance, in the page's points). A state of the capture has one tree.
+  const variantHashed = new Map<string, CollectedTree>()
+  const variantTrees = new Map<string, CollectedTree>()
+  const treeOfState = (id: string): CollectedTree => variantTrees.get(id) ?? (input.trees.get(id) as CollectedTree)
   const hashes = new Map<string, string>()
   const hashOf = (id: string): string => {
     const known = hashes.get(id)
     if (known !== undefined) return known
-    const hash = treeHashOf(input.trees.get(id) as CollectedTree, input, fonts)
+    const hash = treeHashOf(variantHashed.get(id) ?? (input.trees.get(id) as CollectedTree), input, fonts)
     hashes.set(id, hash)
     return hash
   }
@@ -200,8 +249,11 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   }
 
   // The system's components: each captured story a frame of its preview, the size the story shows it at.
-  type Framed = { id: string; title: string; artboard: string; tree: CollectedTree; box: Box; base: string }
+  type Framed = { id: string; title: string; artboard: string; tree: CollectedTree; box: Box; base: string; refs?: ReadonlyMap<TreeNode, string>; capturedIn?: string }
   const componentFrames: Framed[] = []
+  // A web variant's id is its own (spec W3): never a state of the capture's, nor another variant's.
+  const usedIds = new Set([...input.trees.keys(), ...input.stories.map((story) => story.id)])
+  const pageRefs = new Map<string, Map<TreeNode, string>>()
   const components: SystemComponent[] = ordered.map((entry) => {
     const name = designName(entry.id)
     const artboard = `system/project/components/${name}/preview.html`
@@ -210,15 +262,43 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     let styled = false
     let look: string | null = null
     let fromDefault = false
+    const onPage = new Map<string, number>()
     for (const variant of entry.variants) {
-      const tree = input.trees.get(variant.storyId)
-      if (tree === undefined) {
+      const page = input.trees.get(variant.storyId)
+      if (page === undefined) {
         missing.push({ name: variant.name, why: dcWhyMissing(storyOf(variant.storyId), platform) })
         continue
       }
+      // On the web, a variant is its first instance, in the page it was first seen on (spec W3, W4).
+      const instance = platform === 'web' ? dcWebInstanceOf(page, variant.paths ?? []) : null
+      if (platform === 'web' && instance === null) {
+        missing.push({ name: variant.name, why: `its instance is not in ${variant.storyId}'s tree: capture the page again` })
+        continue
+      }
+      let id = variant.storyId
+      let tree = page
+      let refs: ReadonlyMap<TreeNode, string> | undefined
+      if (instance !== null) {
+        const nth = (onPage.get(variant.storyId) ?? 0) + 1
+        onPage.set(variant.storyId, nth)
+        const base = `${variant.storyId}--${dcKebab(name)}`
+        id = nth > 1 ? `${base}-${nth}` : base
+        for (let more = nth + 1; usedIds.has(id); more++) id = `${base}-${more}`
+        usedIds.add(id)
+        tree = { ...page, root: instance.root }
+        const inPage = pageRefs.get(variant.storyId) ?? elementRefs(input.app, platform, variant.storyId, page)
+        pageRefs.set(variant.storyId, inPage)
+        const own = new Map(inPage)
+        own.set(instance.root, inPage.get(instance.stands) ?? '')
+        refs = own
+      }
       // The story mounts the component as an artboard would; a story that never shows it is drawn whole.
       const found = instancesIn(tree.root, entry.id, lookContext)
-      const box = dcFrameBox(found.flatMap((instance) => (instance.node.box === null ? [] : [instance.node.box])), tree)
+      const box = dcFrameBox((instance?.tops ?? found.map((at) => at.node)).flatMap((node) => (node.box === null ? [] : [node.box])), tree)
+      if (instance !== null) {
+        variantTrees.set(id, tree)
+        variantHashed.set(id, { storyId: id, platform, window: { width: box.width, height: box.height, scale: page.window.scale, fontScale: page.window.fontScale }, root: dcShifted(instance.root, box) })
+      }
       // Its reference story gives what the report compares: the story named Default, else the first that shows it.
       const isDefault = variant.exportName === 'Default' || variant.name.toLowerCase() === 'default'
       const [first] = found
@@ -227,10 +307,10 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
         look = renderedLookOf(first, lookContext)
         fromDefault = isDefault
       }
-      const frame = keptFrame(variant.storyId) ?? toDrawFrame(variant.storyId, `${name} · ${variant.name}`, box.width, box.height)
-      variants.push({ name: variant.name, storyId: variant.storyId, frame, width: box.width, height: box.height })
-      states.push({ id: variant.storyId, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(variant.storyId) })
-      componentFrames.push({ id: variant.storyId, title: `${name} · ${variant.name}`, artboard, tree, box, base: '../../' })
+      const frame = keptFrame(id) ?? toDrawFrame(id, `${name} · ${variant.name}`, box.width, box.height)
+      variants.push({ name: variant.name, storyId: id, frame, width: box.width, height: box.height })
+      states.push({ id, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(id) })
+      componentFrames.push({ id, title: `${name} · ${variant.name}`, artboard, tree, box, base: '../../', ...(refs === undefined ? {} : { refs, capturedIn: variant.storyId }) })
     }
     return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, styled, look, missing, source: input.sources.get(entry.id) ?? null }
   })
@@ -316,6 +396,8 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
           return held === null || held === undefined ? null : `assets/Images/${name}`
         },
         seed: seedOf(framed.id),
+        ...(framed.refs === undefined ? {} : { refs: framed.refs }),
+        ...(framed.capturedIn === undefined ? {} : { capturedIn: framed.capturedIn }),
       }),
     )
 
@@ -335,7 +417,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   // Each image not copied: why, and the drawn states that show it.
   const missingImages: CdnMissing[] = []
   const shown = new Map<string, Set<string>>()
-  for (const state of states) for (const node of dcNodesOf((input.trees.get(state.id) as CollectedTree).root)) for (const address of node.images ?? []) shown.set(address, (shown.get(address) ?? new Set<string>()).add(state.id))
+  for (const state of states) for (const node of dcNodesOf(treeOfState(state.id).root)) for (const address of node.images ?? []) shown.set(address, (shown.get(address) ?? new Set<string>()).add(state.id))
   for (const [address, ids] of [...shown].sort(([a], [b]) => byCodePoint(a, b))) {
     if (cdnPaths.has(address)) continue
     missingImages.push({ address, why: cdnWhy.get(address) ?? 'not read', states: [...ids].sort(byCodePoint) })

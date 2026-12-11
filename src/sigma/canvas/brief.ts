@@ -63,6 +63,8 @@ export type DrawBrief = {
   frame: { x: number; y: number; width: number; height: number; scale: number }
   /** What the screenshot shows that the app does not draw (the status bar, the home indicator); null on the web, which has none. */
   leftOut: LeftOut | null
+  /** The state whose screenshot shows the frame, when it is not its own: a web variant's page (spec 2026-12-11-sigma-web-canvas W4). */
+  capturedIn?: string
   /** On the web: the browser window the page was laid out in; the frame is the whole page, as tall as it is. */
   viewport?: { width: number; height: number }
   /** The system as the artboard links it: its folder, its stylesheet, its fonts and images. */
@@ -200,8 +202,12 @@ export function briefOf(input: {
   /** A bundled image's copy in the system (`assets/Images/<name>`), null when the app holds none. */
   asset: (name: string) => string | null
   seed: string | null
+  /** Each element's reference, when not its place in `tree` under `state`: a web variant's elements are named in their page. */
+  refs?: ReadonlyMap<TreeNode, string>
+  /** The state whose screenshot shows the frame, when it is not `state`. */
+  capturedIn?: string
 }): DrawBrief {
-  const refs = elementRefs(input.app, input.platform, input.state, input.tree)
+  const refs = input.refs ?? elementRefs(input.app, input.platform, input.state, input.tree)
   const sources: Record<string, string> = {}
   const walk = (node: TreeNode): BriefNode => {
     const source = briefSourceOf(node.owners, input.declared)
@@ -233,6 +239,7 @@ export function briefOf(input: {
     artboard: input.artboard,
     frame: { ...input.frame, scale: input.tree.window.scale },
     leftOut: input.kind === 'screen' && input.platform !== 'web' ? safeAreaInsetsOf(input.tree) : null,
+    ...(input.capturedIn === undefined ? {} : { capturedIn: input.capturedIn }),
     ...(input.platform === 'web' && input.tree.window.viewport !== undefined ? { viewport: input.tree.window.viewport } : {}),
     system: { base: input.base, tokens: `${input.base}tokens.css`, fonts: input.fonts, images: input.images },
     tree,
@@ -524,7 +531,7 @@ export function writeBriefs(app: { root: string; captureDir: string }, designDir
       kind: brief.kind,
       title: brief.title,
       artboard: path.join(designDir, brief.artboard),
-      screenshot: screenshots.get(brief.state) ?? null,
+      screenshot: screenshots.get(brief.capturedIn ?? brief.state) ?? null,
       appRoot: app.root,
       frame: brief.frame,
       leftOut: brief.leftOut,

@@ -203,6 +203,20 @@
       "why": "W5: the board's web variants are keyed by look alone, named in S2's PR.",
       "origin": "planned",
       "slice": 2
+    },
+    {
+      "id": "reach-variants",
+      "target": "file:src/sigma/reach.ts",
+      "disposition": "unaffected",
+      "why": "Reads each catalog variant's storyId as a state to capture: on the web it stays the page's state id, and the canvas's variant id is the writer's alone (W3).",
+      "origin": "planned"
+    },
+    {
+      "id": "design-check",
+      "target": "file:src/design/check.ts",
+      "disposition": "unaffected",
+      "why": "Collects the catalog's variant ids as the states a design may name: the pages', as before (W3).",
+      "origin": "planned"
     }
   ]
 }

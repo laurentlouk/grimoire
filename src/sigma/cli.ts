@@ -114,7 +114,7 @@ import { storyId, storyNameFromExport } from './catalog/story-id.ts'
 import { bundledImagesIn, resetCodeLoadedImages, texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
 import { buildTokenInventory, colorId, ownerResolver } from './catalog/token-inventory.ts'
 import { tokensOf } from './catalog/tokens.ts'
-import { buildWebCatalog, pixelsAround } from './catalog/web-catalog.ts'
+import { buildWebCatalog } from './catalog/web-catalog.ts'
 import { evaluateCssLength, fluidTokens, loadWebToolchain, parseThemeTokens } from './catalog/web-theme.ts'
 import { alignmentLines, alignmentReport } from './capture/align.ts'
 import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
@@ -199,7 +199,6 @@ import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, shared
 import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
-export { pixelsAround }
 export {
   alignmentLines,
   alignmentReport,

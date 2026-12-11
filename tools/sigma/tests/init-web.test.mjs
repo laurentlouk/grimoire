@@ -52,11 +52,11 @@ const PAGES = {
   },
 }
 
-/** A web capture of `PAGES`, its fonts and images kept by content, as the Chromium capture writes them; the calls recorded. */
-const webInitCapture = (dir, app, calls) => async (args) => {
+/** A web capture of `pages`, its fonts and images kept by content, as the Chromium capture writes them; the calls recorded. */
+const webInitCapture = (dir, app, calls, pages = PAGES) => async (args) => {
   calls.push(args)
-  const stories = Object.entries(PAGES).map(([id, page]) => {
-    const png = testPng(80, page.tree.window.height * 2, () => [250, 250, 250, 255])
+  const stories = Object.entries(pages).map(([id, page]) => {
+    const png = testPng(80, page.tree.window.height * 2, () => page.paper ?? [250, 250, 250, 255])
     const hash = sigma.imageHash(png)
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${hash}.png`), png)
@@ -121,7 +121,10 @@ test('sigma init writes a web app: each captured page a frame to draw, the viewp
   assert.deepEqual(readFileSync(path.join(system, logoCopy)), LOGO)
   assert.deepEqual(readFileSync(path.join(system, 'fonts', `${sha256(MONTSERRAT).slice(0, 16)}.woff2`)), MONTSERRAT)
   assert.match(readFileSync(path.join(system, 'tokens.css'), 'utf8'), new RegExp(`@font-face \\{ font-family: 'Montserrat'; src: url\\('fonts/${sha256(MONTSERRAT).slice(0, 16)}\\.woff2'\\); font-weight: 400; font-style: normal; \\}`))
-  assert.deepEqual(filesUnder(design).filter((file) => file.startsWith('system/project/components/')), ['system/project/components/Cover/preview.html', 'system/project/components/bundle.js'], 'the components come in S2')
+  // The code's components are listed; these pages show none of them, so none has a frame to draw.
+  const components = filesUnder(design).filter((file) => file.startsWith('system/project/components/'))
+  assert.deepEqual(components, ['Button', 'Container', 'Heading'].flatMap((name) => [`system/project/components/${name}/README.md`, `system/project/components/${name}/preview.html`]).concat(['system/project/components/Cover/preview.html', 'system/project/components/bundle.js']).sort())
+  assert.equal(components.some((file) => readFileSync(path.join(design, file), 'utf8').includes('data-sigma-draw="to draw"')), false)
 
   // The brief: platform web, the page's frame, no inset, the system's font and image.
   const { index, system: drawn, tree } = briefIn(dir, 'en-about--40x30')
@@ -132,7 +135,7 @@ test('sigma init writes a web app: each captured page a frame to draw, the viewp
 
   assert.equal(
     text.split('\n')[0],
-    `site: wrote ${design} from ${commit.slice(0, 7)} on web: 0 components, 2 artboards on 2 pages`,
+    `site: wrote ${design} from ${commit.slice(0, 7)} on web: 3 components, 2 artboards on 2 pages`,
   )
   assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
 })
@@ -169,4 +172,106 @@ test('a web page is compared whole, with nothing left out and no --insets hint; 
   const lines = result.stdout.split('\n')
   assert.equal(lines.find((line) => line.startsWith('  texts:')), '  texts: 2 of 2 in place', result.stdout)
   assert.equal(lines.find((line) => line.startsWith('  compared at')), '  compared at 2 px per point, a channel apart by more than 16 of 255; nothing left out: a web page has no status bar or home indicator')
+})
+
+/** A button the pages draw: primary (ink on paper) or quiet; 20 × 8 at `y`. */
+const button = (owners, keys, y, text, quiet) =>
+  node('button', [...owners, 'Button'], keys, { x: 2, y, width: 20, height: 8 }, {
+    text,
+    className: quiet ? 'rounded-lg px-4 py-2 text-ink' : 'rounded-lg bg-ink px-4 py-2 text-paper',
+    style: quiet ? ink : { ...ink, color: 'rgb(250, 250, 250)', backgroundColor: 'rgb(17, 24, 39)' },
+  })
+const heading = (owners, keys, text) => node('h1', [...owners, 'Heading'], keys, { x: 2, y: 2, width: 36, height: 8 }, { text, style: ink })
+
+/**
+ * The fixture's pages as its code draws them: about holds a Container, a Heading and two Buttons, one
+ * primary and one quiet; terms a Heading and a primary Button, each in about's look. Their pictures
+ * differ, so a look told apart by its pixels would split each one.
+ */
+const COMPONENT_PAGES = {
+  'en-about--40x30': {
+    title: 'Pages/[lng]/about',
+    name: 'en · 40×30',
+    paper: [250, 250, 250, 255],
+    tree: pageTree('en-about--40x30', 60, [
+      node('div', ['About', 'Container'], [1, 2], { x: 0, y: 0, width: 40, height: 60 }, {
+        className: 'mx-auto max-w-2xl p-6',
+        children: [
+          heading(['About', 'Container'], [1, 2, 3], 'About us'),
+          button(['About', 'Container'], [1, 2, 4], 12, 'Join', false),
+          button(['About', 'Container'], [1, 2, 5], 22, 'Later', true),
+        ],
+      }),
+    ], { images: {}, fonts: WEB.fonts }),
+  },
+  'terms--40x30': {
+    title: 'Pages/terms',
+    name: '40×30',
+    paper: [200, 200, 200, 255],
+    tree: pageTree('terms--40x30', 30, [
+      node('main', ['Terms'], [1], { x: 0, y: 0, width: 40, height: 30 }, { children: [heading(['Terms'], [1, 2], 'Terms'), button(['Terms'], [1, 3], 12, 'Accept', false)] }),
+    ], { images: {}, fonts: WEB.fonts }),
+  },
+}
+
+/** A node and its children with every box moved by `-at`: an instance in its own frame's points. */
+const shifted = (n, at) => ({ ...n, box: { ...n.box, x: n.box.x - at.x, y: n.box.y - at.y }, children: n.children.map((child) => shifted(child, at)) })
+
+test("sigma init on a web app draws each component's looks as variants, each its own state at its instance: its frame, its tree, its hash and its brief", { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = webInitHub()
+  const { report, text } = await initWeb(hub, webInitCapture(dir, app, [], COMPONENT_PAGES))
+  assert.equal(report.status, 'done', text)
+  const design = path.join(hub, 'sigma', 'design', 'site')
+  const about = COMPONENT_PAGES['en-about--40x30'].tree
+  const [container] = about.root.children[0].children
+  const [aboutHeading, join, later] = container.children
+  const font = `\nfont ${FONT_FILE} ${sha256(MONTSERRAT)}`
+  const variantHash = (id, root) => sha256(`${sortedJson({ storyId: id, platform: 'web', window: { width: root.box.width, height: root.box.height, scale: 2, fontScale: 1 }, root: shifted(root, root.box) })}${font}`)
+
+  // A state per page and per look of a component, the variant's id its first page's then the
+  // component's: the second look on that page numbered. A look is its tree, never its pixels:
+  // terms' heading and button are about's looks, though its picture differs.
+  const record = JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8'))
+  assert.deepEqual(
+    record.states.map((state) => [state.id, state.kind, state.component ?? null, state.variant ?? null, state.treeHash]),
+    [
+      ['en-about--40x30', 'screen', null, null, record.states[0].treeHash],
+      ['en-about--40x30--button', 'component', 'Button', '/[lng]/about · en · 40×30', variantHash('en-about--40x30--button', join)],
+      ['en-about--40x30--button-2', 'component', 'Button', '/[lng]/about · en · 40×30 (2)', variantHash('en-about--40x30--button-2', later)],
+      ['en-about--40x30--container', 'component', 'Container', '/[lng]/about · en · 40×30', variantHash('en-about--40x30--container', container)],
+      ['en-about--40x30--heading', 'component', 'Heading', '/[lng]/about · en · 40×30', variantHash('en-about--40x30--heading', aboutHeading)],
+      ['terms--40x30', 'screen', null, null, record.states[5].treeHash],
+    ],
+  )
+
+  // Each variant is a frame to draw in its component's preview, the size of its instance.
+  const preview = (name) => readFileSync(path.join(design, 'system/project/components', name, 'preview.html'), 'utf8')
+  const toDraw = (id, width, height) => `<div data-sigma-state="${id}" data-sigma-draw="to draw" style="width: ${width}px; height: ${height}px;`
+  assert.equal(preview('Button').includes(toDraw('en-about--40x30--button', 20, 8)), true, preview('Button'))
+  assert.equal(preview('Button').includes(toDraw('en-about--40x30--button-2', 20, 8)), true)
+  assert.equal(preview('Container').includes(toDraw('en-about--40x30--container', 40, 60)), true)
+  assert.equal(preview('Heading').includes(toDraw('en-about--40x30--heading', 36, 8)), true)
+
+  // Its brief: the instance's box in the page, the page's screenshot, and the instance's subtree,
+  // each element named by its reference in the page, which resolves to the code.
+  const page = briefIn(dir, 'en-about--40x30')
+  // The deepest element at a box: html, body and the container share the page's.
+  const refAt = (box) => page.tree.findLast((line) => line.box.join(',') === [box.x, box.y, box.width, box.height].join(',')).ref
+  const brief = briefIn(dir, 'en-about--40x30--button-2')
+  assert.deepEqual([brief.index.kind, brief.index.frame, brief.index.screenshot, brief.index.leftOut], ['component', { x: 2, y: 22, width: 20, height: 8, scale: 2 }, page.index.screenshot, null])
+  assert.deepEqual(brief.tree.map((line) => [line.depth, line.ref, line.text]), [[0, refAt(later.box), 'Later']])
+  const whole = briefIn(dir, 'en-about--40x30--container')
+  assert.deepEqual(whole.tree.map((line) => [line.depth, line.ref]), [[0, refAt(container.box)], [1, refAt(aboutHeading.box)], [1, refAt(join.box)], [1, refAt(later.box)]])
+
+  // to-draw: the pages, then the variants, no id twice.
+  const listed = JSON.parse(spawnSync(process.execPath, [SIGMA, 'to-draw', '--hub', hub, '--json'], { encoding: 'utf8' }).stdout)
+  assert.deepEqual(listed.map((frame) => [frame.state, frame.kind]), [
+    ['en-about--40x30', 'screen'],
+    ['terms--40x30', 'screen'],
+    ['en-about--40x30--button', 'component'],
+    ['en-about--40x30--button-2', 'component'],
+    ['en-about--40x30--container', 'component'],
+    ['en-about--40x30--heading', 'component'],
+  ])
+  assert.equal(text.split('\n')[0].endsWith('on web: 3 components, 2 artboards on 2 pages'), true, text)
 })
