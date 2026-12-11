@@ -45,7 +45,7 @@ import { createFsStore } from '../capture/store.ts'
 import { readCaptureManifest } from '../generator/site.ts'
 import { clearFolderLock, takeFolderLock, type RunCheck } from '../gate/run-lock.ts'
 import type { HubApp } from '../hub.ts'
-import { byCodePoint, type NativePlatform } from '../types.ts'
+import { byCodePoint, type Platform } from '../types.ts'
 import type { CdnFetch } from './cdn.ts'
 import { writeBriefs } from './brief.ts'
 import { artboardOfState, isFramePath } from './frames.ts'
@@ -54,7 +54,7 @@ import { CANVAS_LIMITS, type CanvasDrawing, type CanvasInput, type CanvasLimits,
 import { writeCanvas } from './writer.ts'
 
 /** What `sigma.json` says of the files it sits beside: which code and when, on which platform, and each state. */
-export type CanvasRecord = { version: number; app: string; platform: NativePlatform; commit: string; at: string; states: CanvasState[] }
+export type CanvasRecord = { version: number; app: string; platform: Platform; commit: string; at: string; states: CanvasState[] }
 
 /**
  * What a rewrite did: the states whose tree changed, the files it wrote and removed (relative to the
@@ -82,7 +82,7 @@ const drawnStatesOf = (record: CanvasRecord): CanvasDrawing['states'] => new Map
  * What the app's design folder holds, for a writer that draws it again on `platform`: each state's
  * tree hash and the file its frame is in, and that file's bytes. Null when it holds no canvas of that platform.
  */
-export function previousCanvasOf(design: string, app: string, platform: NativePlatform): NonNullable<CanvasInput['previous']> | null {
+export function previousCanvasOf(design: string, app: string, platform: Platform): NonNullable<CanvasInput['previous']> | null {
   const record = readCanvasRecord(design, app)
   if (record === null || record.version !== 1 || record.platform !== platform) return null
   const dir = designDirOf(design, app)
@@ -111,7 +111,7 @@ function historyGit(dir: string, args: string[]): Buffer | null {
  * commit's `sigma.json` once, and a file of a commit only when the writer asks for it. None when the
  * hub is in no git repository.
  */
-export function earlierCanvasesOf(design: string, app: string, platform: NativePlatform): () => Iterable<CanvasDrawing> {
+export function earlierCanvasesOf(design: string, app: string, platform: Platform): () => Iterable<CanvasDrawing> {
   const dir = designDirOf(design, app)
   let read: CanvasDrawing[] | null = null
   return () => {

@@ -11,7 +11,7 @@
 
 import type { Catalog } from '../catalog/types.ts'
 import type { DrawBrief } from './brief.ts'
-import type { CollectedTree, ManifestStory, NativePlatform } from '../types.ts'
+import type { CollectedTree, ManifestStory, Platform } from '../types.ts'
 
 /** The caps of the two types (spec D8): a canvas holds 40 pages and 512 files, a Design System 4,080 files. */
 export type CanvasLimits = { pages: number; canvasFiles: number; systemFiles: number }
@@ -31,7 +31,7 @@ export type CanvasInput = {
   /** The app's name in the sigma block. */
   app: string
   /** The platform whose captures are drawn: one screen size per canvas. */
-  platform: NativePlatform
+  platform: Platform
   /** The commit the capture was taken from. */
   commit: string
   /** When the files are written (ISO 8601): the index's `lastChange` and the canvas's `createdOnFiles`. */

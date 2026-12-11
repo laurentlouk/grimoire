@@ -84,11 +84,34 @@ export type WindowMetrics = {
   viewport?: { width: number; height: number }
 }
 
+/** A font face a web page loaded from the app's own server, kept by content in the capture folder. */
+export type WebFont = {
+  /** The family the page's stylesheets name it by (its `@font-face`). */
+  family: string
+  weight: number
+  italic: boolean
+  /** The file in the capture folder: `fonts/<sha256-16>.<ext>`. */
+  file: string
+}
+
+/**
+ * On the web: the bytes a page drew from the app's own server, kept by content in the capture
+ * folder while the dev server ran (spec docs/specs/2026-12-11-sigma-web-canvas-design.md, W7 and W8).
+ */
+export type WebFiles = {
+  /** Each same-origin image the page drew, by its address: its file (`assets/<sha256-16>.<ext>`), or why it was not kept. */
+  images: Record<string, { file: string } | { why: string }>
+  /** Each font face the page loaded from the app's own server. */
+  fonts: WebFont[]
+}
+
 export type CollectedTree = {
   storyId: string
   platform: Platform
   window: WindowMetrics
   root: TreeNode
+  /** On the web: the fonts and images the page drew, kept by content. Absent on React Native. */
+  web?: WebFiles
 }
 
 export type FailureClass =

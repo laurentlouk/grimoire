@@ -2,8 +2,9 @@
 //  sigma · canvas · `sigma init`: each app captured whole once, written as Claude Design files
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Run after `sigma setup` (spec S1). Per React Native app of the hub, or the one `app` names:
-//  1. Its repo must be on main with a clean tree: the files are main's.
+//  Run after `sigma setup` (spec S1). Per app of the hub, or the one `app` names:
+//  1. Its repo must be on main with a clean tree: the files are main's. A web app needs Chromium:
+//     it is the owner's download (`sigma install-browser`), never made unasked.
 //  2. `--dry-run` stops here: it prints what would run and writes nothing.
 //  3. The machine's gate lock (gate/lock.ts): init captures on the gate's devices.
 //  4. One whole capture through the capture path the gate uses (resume.ts, recapture.ts), trees
@@ -29,13 +30,15 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import path from 'node:path'
 import { createFsStore } from '../capture/store.ts'
 import type { StoryResult } from '../capture/types.ts'
+import { isWebCaptureConfig } from '../config.ts'
+import { installedChromium, loadPlaywright } from '../deps.ts'
 import { readCaptureManifest } from '../generator/site.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { clearFolderLock, leftoverName, processAlive, processStartOf, runName, runsNow, takeFolderLock, type RunCheck } from '../gate/run-lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
-import type { NativePlatform } from '../types.ts'
+import type { Platform } from '../types.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { onlyPattern } from '../reach.ts'
 import type { CdnFetch } from './cdn.ts'
@@ -102,15 +105,39 @@ export type InitOptions = {
   sleep?: (ms: number) => Promise<void>
   /** Fetches an asset CDN image; Node's own by default. */
   fetch?: CdnFetch
+  /** Whether Playwright's Chromium is installed, which a web app is captured in; Sigma's own check by default. */
+  browser?: () => boolean | Promise<boolean>
 }
 
-/** Why an app is not written: not a native app, nothing captures it, or its repo is not main's clean code. */
-function initSkip(app: HubApp): string | null {
-  if (app.kind !== 'react-native') return `a ${app.kind} app: sigma init draws React Native apps for now`
+/** True when the app's capture config is a web one (`"platform": "web"`). */
+function initIsWeb(app: HubApp): boolean {
+  if (app.captureConfig === null) return false
+  try {
+    return isWebCaptureConfig(JSON.parse(readFileSync(app.captureConfig, 'utf8')))
+  } catch {
+    return false
+  }
+}
+
+/** Whether Playwright's Chromium is installed, without installing anything. */
+async function initHasChromium(): Promise<boolean> {
+  try {
+    return installedChromium(await loadPlaywright({ install: false })) !== null
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Why an app is not written: nothing captures it, its repo is not main's clean code, or it is a web
+ * app and Chromium is not installed (`chromium`, asked only then).
+ */
+async function initSkip(app: HubApp, chromium: () => Promise<boolean>): Promise<string | null> {
   if (app.captureConfig === null) return 'it has no capture config in the sigma block: nothing captures it'
   const repo = repoState(app.root)
   if (repo.branch !== 'main') return `its repo is on ${repo.branch ?? `a detached HEAD (${repo.commit.slice(0, 7)})`}, not main: check out main, then run sigma init`
   if (repo.dirty.length > 0) return "its repo has uncommitted changes: the design files are main's committed code, so commit them or set them aside first"
+  if (initIsWeb(app) && !(await chromium())) return 'Chromium is not installed, and a web app is captured in it: run sigma install-browser, then sigma init'
   return null
 }
 
@@ -220,7 +247,7 @@ const captureWhat = (only: readonly string[] | null): string => (only === null ?
  * with its tree, as `sigma canvas` carries them through; and the states it cannot carry (no captured
  * result, or its tree gone), which `--only` would drop.
  */
-function carriedThrough(app: HubApp, design: string, only: readonly string[]): { platform: NativePlatform | null; carried: StoryResult[]; dropped: string[] } {
+function carriedThrough(app: HubApp, design: string, only: readonly string[]): { platform: Platform | null; carried: StoryResult[]; dropped: string[] } {
   const record = readCanvasRecord(design, app.name)
   if (record === null) return { platform: null, carried: [], dropped: [] }
   const journal = new Map(createFsStore(app.captureDir).list(record.platform).map((result) => [result.id, result]))
@@ -320,8 +347,11 @@ export async function runInit(options: InitOptions): Promise<InitReport> {
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   const entries: InitApp[] = []
   const work: { at: number; app: HubApp }[] = []
+  // Asked once, and only when a web app needs it.
+  let chromium: Promise<boolean> | null = null
+  const hasChromium = (): Promise<boolean> => (chromium ??= Promise.resolve((options.browser ?? initHasChromium)()))
   for (const app of apps) {
-    const skipped = initSkip(app)
+    const skipped = await initSkip(app, hasChromium)
     if (skipped !== null) entries.push({ name: app.name, skipped })
     else {
       work.push({ at: entries.length, app })
@@ -346,7 +376,7 @@ export async function runInit(options: InitOptions): Promise<InitReport> {
   try {
     for (const { at, app } of work) {
       // Read again under the lock: the repo may have moved while this run waited.
-      const skipped = initSkip(app)
+      const skipped = await initSkip(app, hasChromium)
       if (skipped !== null) {
         entries[at] = { name: app.name, skipped }
         continue
@@ -425,7 +455,6 @@ export function runInitCleanup(options: { hub: string; app: string | null; force
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   return apps.map((app): CleanupApp => {
-    if (app.kind !== 'react-native') return { name: app.name, skipped: `a ${app.kind} app: sigma init draws React Native apps for now` }
     const toDraw = framesToDraw(hub.design, app.name)
     if (toDraw.length > 0 && options.force !== true) return { name: app.name, pictures: 0, files: 0, toDraw, refused: true }
     const dir = drawDirOf(app.captureDir)

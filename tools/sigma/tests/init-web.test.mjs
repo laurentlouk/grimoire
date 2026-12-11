@@ -1,0 +1,147 @@
+// grimoire · tests for `sigma init` on a web app (spec docs/specs/2026-12-11-sigma-web-canvas-design.md):
+// its captured pages written as the screens canvas, each a frame to draw the viewport wide and the
+// page tall, its Design System with the fonts and images the pages drew, and a brief per frame.
+//   Run:  node tools/sigma/tests/init-web.test.mjs
+// The capture is faked (no browser): it writes the trees, fonts and images a web capture writes.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { NEEDS_DEPS, sigma, testPng } from './support.mjs'
+import { git, webHubOver } from './gate-support.mjs'
+import { AT, briefIn, filesUnder, json, sha256, sortedJson } from './canvas-support.mjs'
+
+const LOGO = testPng(3, 2, () => [17, 24, 39, 255])
+const MONTSERRAT = Buffer.from('wOF2 montserrat 400')
+const LOGO_FILE = `assets/${sha256(LOGO).slice(0, 16)}.png`
+const FONT_FILE = `fonts/${sha256(MONTSERRAT).slice(0, 16)}.woff2`
+
+const node = (type, owners, keys, box, extra = {}) => ({ type, testID: null, className: null, style: {}, text: null, owners, ownerKeys: keys, box, children: [], ...extra })
+const ink = { color: 'rgb(17, 24, 39)', fontFamily: 'Montserrat', fontSize: 16, fontWeight: '400' }
+
+/** A page's tree: html, body, then `body`; 40 wide, `height` tall, its viewport 40×30. */
+const pageTree = (storyId, height, body, web) => ({
+  storyId,
+  platform: 'web',
+  window: { width: 40, height, scale: 2, fontScale: 1, viewport: { width: 40, height: 30 } },
+  root: node('html', [], [], { x: 0, y: 0, width: 40, height }, { children: [node('body', [], [], { x: 0, y: 0, width: 40, height }, { children: body })] }),
+  web,
+})
+
+const WEB = { images: { '/images/logo.png': { file: LOGO_FILE } }, fonts: [{ family: 'Montserrat', weight: 400, italic: false, file: FONT_FILE }] }
+
+/** The two pages the fake capture takes: about, 60 tall (the page past the fold), and terms. */
+const PAGES = {
+  'en-about--40x30': {
+    title: 'Pages/[lng]/about',
+    name: 'en · 40×30',
+    tree: pageTree('en-about--40x30', 60, [
+      node('main', ['About'], [1], { x: 0, y: 0, width: 40, height: 60 }, {
+        children: [
+          node('img', ['About'], [1], { x: 2, y: 2, width: 3, height: 2 }, { images: ['/images/logo.png'] }),
+          node('p', ['About'], [1], { x: 2, y: 8, width: 36, height: 10 }, { text: 'Read the', style: ink, children: [node('a', ['About'], [1], { x: 20, y: 8, width: 18, height: 10 }, { text: 'terms', style: ink })] }),
+        ],
+      }),
+    ], WEB),
+  },
+  'terms--40x30': {
+    title: 'Pages/terms',
+    name: '40×30',
+    tree: pageTree('terms--40x30', 30, [node('main', ['Terms'], [7], { x: 0, y: 0, width: 40, height: 30 }, { text: 'Terms', style: ink })], { images: {}, fonts: WEB.fonts }),
+  },
+}
+
+/** A web capture of `PAGES`, its fonts and images kept by content, as the Chromium capture writes them; the calls recorded. */
+const webInitCapture = (dir, app, calls) => async (args) => {
+  calls.push(args)
+  const stories = Object.entries(PAGES).map(([id, page]) => {
+    const png = testPng(80, page.tree.window.height * 2, () => [250, 250, 250, 255])
+    const hash = sigma.imageHash(png)
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', `${hash}.png`), png)
+    json(path.join(dir, 'trees', 'web', `${id}.json`), page.tree)
+    return { id, title: page.title, name: page.name, level: 'pages', platform: 'web', status: 'captured', durationMs: 1000, image: { hash, width: 80, height: page.tree.window.height * 2 }, tree: `trees/web/${id}.json`, clip: null, failure: null, quarantine: null }
+  })
+  mkdirSync(path.join(dir, 'assets'), { recursive: true })
+  mkdirSync(path.join(dir, 'fonts'), { recursive: true })
+  writeFileSync(path.join(dir, LOGO_FILE), LOGO)
+  writeFileSync(path.join(dir, FONT_FILE), MONTSERRAT)
+  const counts = { captured: stories.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { web: { device: 'Chromium 159.0', seconds: 2, clipSeconds: 0, counts } }, stories })
+  return 0
+}
+
+/** The fixture web app on main, clean, and a hub over it (app `site`). */
+function webInitHub() {
+  const made = webHubOver()
+  git(made.app, 'checkout', '-q', 'main')
+  return made
+}
+
+const initWeb = (hub, capture, options = {}) => {
+  const logs = []
+  return sigma
+    .runInit({ hub, app: null, resume: false, dryRun: false, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), fetch: async () => new Response(null, { status: 404 }), browser: () => true, ...options })
+    .then((report) => ({ report, logs, text: sigma.formatInitReport(report) }))
+}
+
+test('sigma init writes a web app: each captured page a frame to draw, the viewport wide and the page tall, on a canvas page per route folder, with the fonts and images the pages drew', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = webInitHub()
+  const calls = []
+  const { report, logs, text } = await initWeb(hub, webInitCapture(dir, app, calls))
+  assert.equal(report.status, 'done', text)
+  assert.deepEqual(calls, [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'site', 'capture.json')]])
+  assert.deepEqual(logs, ['site: capturing it whole'])
+  const design = path.join(hub, 'sigma', 'design', 'site')
+  const commit = git(app, 'rev-parse', 'HEAD')
+
+  // sigma.json: platform web, a screen per page state, its tree hash covering the image and the font it names.
+  const record = JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8'))
+  assert.equal(record.platform, 'web')
+  const named = (id) => [...(id === 'en-about--40x30' ? [`image /images/logo.png ${sha256(LOGO)}`] : []), `font ${FONT_FILE} ${sha256(MONTSERRAT)}`].sort()
+  const hashOf = (id) => sha256(`${sortedJson(PAGES[id].tree)}${named(id).map((line) => `\n${line}`).join('')}`)
+  assert.deepEqual(
+    record.states.map((state) => [state.id, state.kind, state.artboard, state.treeHash]),
+    [
+      ['en-about--40x30', 'screen', 'screens/project/en-about--40x30.dc.html', hashOf('en-about--40x30')],
+      ['terms--40x30', 'screen', 'screens/project/terms--40x30.dc.html', hashOf('terms--40x30')],
+    ],
+  )
+
+  // Each page is a frame to draw, the viewport wide and the whole page tall.
+  const about = readFileSync(path.join(design, 'screens/project/en-about--40x30.dc.html'), 'utf8')
+  assert.equal(about.includes('<div data-sigma-state="en-about--40x30" data-sigma-draw="to draw" style="width: 40px; height: 60px;'), true, about)
+  const canvas = JSON.parse(readFileSync(path.join(design, 'screens/project/canvas.json'), 'utf8'))
+  assert.deepEqual(canvas.pages.map((page) => page.name), ['src/app/(legal)/terms', 'src/app/[lng]/about'])
+
+  // The system: the font the pages loaded, as an @font-face of its family, and the image they drew, copied by content.
+  const system = path.join(design, 'system/project')
+  const logoCopy = `assets/cdn/${sha256(LOGO).slice(0, 16)}.png`
+  assert.deepEqual(readFileSync(path.join(system, logoCopy)), LOGO)
+  assert.deepEqual(readFileSync(path.join(system, 'fonts', `${sha256(MONTSERRAT).slice(0, 16)}.woff2`)), MONTSERRAT)
+  assert.match(readFileSync(path.join(system, 'tokens.css'), 'utf8'), new RegExp(`@font-face \\{ font-family: 'Montserrat'; src: url\\('fonts/${sha256(MONTSERRAT).slice(0, 16)}\\.woff2'\\); font-weight: 400; font-style: normal; \\}`))
+  assert.deepEqual(filesUnder(design).filter((file) => file.startsWith('system/project/components/')), ['system/project/components/Cover/preview.html', 'system/project/components/bundle.js'], 'the components come in S2')
+
+  // The brief: platform web, the page's frame, no inset, the system's font and image.
+  const { index, system: drawn, tree } = briefIn(dir, 'en-about--40x30')
+  assert.deepEqual([index.platform, index.kind, index.frame, index.leftOut, index.viewport], ['web', 'screen', { x: 0, y: 0, width: 40, height: 60, scale: 2 }, null, { width: 40, height: 30 }])
+  assert.deepEqual(drawn.fonts, [{ family: 'Montserrat', weight: 400, italic: false, file: `ds/site/fonts/${sha256(MONTSERRAT).slice(0, 16)}.woff2` }])
+  assert.deepEqual(drawn.images, [`ds/site/${logoCopy}`])
+  assert.deepEqual(tree.find((entry) => entry.ref.endsWith('/img')).images, [{ address: '/images/logo.png', file: `ds/site/${logoCopy}` }])
+
+  assert.equal(
+    text.split('\n')[0],
+    `site: wrote ${design} from ${commit.slice(0, 7)} on web: 0 components, 2 artboards on 2 pages`,
+  )
+  assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
+})
+
+test('a web app with no Chromium is refused before its capture, naming sigma install-browser: nothing is captured or written', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = webInitHub()
+  const calls = []
+  const { report, text } = await initWeb(hub, webInitCapture(dir, app, calls), { browser: () => false })
+  assert.deepEqual(calls, [])
+  assert.equal(report.status, 'done')
+  assert.equal(text, 'site: skipped: Chromium is not installed, and a web app is captured in it: run sigma install-browser, then sigma init\n')
+  assert.equal(existsSync(path.join(hub, 'sigma', 'design')), false)
+})

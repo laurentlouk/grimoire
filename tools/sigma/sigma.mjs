@@ -5841,6 +5841,7 @@ const WEB_CAPTURE_SHAPE = {
   settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
   outDir: 'string',
   data: optional({ scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }] }] }),
+  assets: optional({ host: 'string' }),
 }
 
 const recordOf = (value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : {})
@@ -13001,12 +13002,16 @@ const MAX_CDN_IMAGE_BYTES = 8 * 1024 * 1024
 
 const CDN_TIMEOUT_MS = 30000
 
-/** `png`, `jpg`, `gif` or `webp`, by the file's first bytes; null for anything else. */
+/** An SVG document's start: an XML declaration, comments and a doctype may come before its `<svg>`. */
+const SVG_START = /^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i
+
+/** `png`, `jpg`, `gif`, `webp` or `svg`, by the file's first bytes; null for anything else. */
 const cdnExtensionOf = (bytes) => {
   if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png'
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg'
   if (bytes.length >= 6 && /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'gif'
   if (bytes.length >= 12 && bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp'
+  if (SVG_START.test(bytes.subarray(0, 1024).toString('utf8').replace(/^\uFEFF/, '').trimStart())) return 'svg'
   return null
 }
 
@@ -13055,7 +13060,7 @@ async function cdnRead(address, hosts, fetch) {
   }
   if (bytes === null) return `larger than the ${MAX_CDN_IMAGE_BYTES} bytes an image may be`
   const ext = cdnExtensionOf(bytes)
-  return ext === null ? 'not a PNG, JPEG, GIF or WebP' : { bytes, ext }
+  return ext === null ? 'not a PNG, JPEG, GIF, WebP or SVG' : { bytes, ext }
 }
 
 /** Each address, read once, one after the other in sorted order: its bytes, or why it is not copied. */
@@ -13189,7 +13194,8 @@ function briefOf(input
     title: input.title,
     artboard: input.artboard,
     frame: { ...input.frame, scale: input.tree.window.scale },
-    leftOut: input.kind === 'screen' ? safeAreaInsetsOf(input.tree) : null,
+    leftOut: input.kind === 'screen' && input.platform !== 'web' ? safeAreaInsetsOf(input.tree) : null,
+    ...(input.platform === 'web' && input.tree.window.viewport !== undefined ? { viewport: input.tree.window.viewport } : {}),
     system: { base: input.base, tokens: `${input.base}tokens.css`, fonts: input.fonts, images: input.images },
     tree,
     sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
@@ -13484,6 +13490,7 @@ function writeBriefs(app, designDir, briefs, screenshots) {
       appRoot: app.root,
       frame: brief.frame,
       leftOut: brief.leftOut,
+      ...(brief.viewport === undefined ? {} : { viewport: brief.viewport }),
       overlay: overlayFileOf(app.captureDir, brief.state),
       seed: brief.seed === null ? null : path.join(folder, 'seed.html'),
       read: files.map((file) => ({ file: path.join(folder, file.name), what: file.what, lines: lineCount(file.text) })),
@@ -14787,9 +14794,12 @@ function dcFrameBox(boxes, tree) {
   return { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) }
 }
 
-/** The platform a canvas draws: the first native one the capture took a state on. */
+/**
+ * The platform a canvas draws: `web` for a web capture (it has no other), else the first native one
+ * the capture took a state on.
+ */
 const canvasPlatformOf = (stories) =>
-  (PLATFORMS.filter((platform) => platform !== 'web').find((platform) => stories.some((story) => story.platform === platform && story.status === 'captured')) ?? null)
+  [...PLATFORMS].sort((a, b) => Number(b === 'web') - Number(a === 'web')).find((platform) => stories.some((story) => story.platform === platform && story.status === 'captured')) ?? null
 
 // ── src/sigma/canvas/hash.ts
 // ════════════════════════════════════════════════════════════════════════════
@@ -14804,6 +14814,9 @@ const canvasPlatformOf = (stories) =>
 //    • a font the catalog declares, from the app root, up to `MAX_FONT_BYTES`;
 //    • an asset CDN image the trees load, fetched once each, only from the hosts the capture config
 //      names (cdn.ts). A config that does not read names no host: no image is fetched.
+//  A web page's trees name what the page drew from the app's own server, kept by content in the
+//  capture folder (types.ts `WebFiles`): its fonts are those, not the catalog's, and each of its
+//  same-origin images is read from there, never fetched.
 
 
 /** Every node of a tree. */
@@ -14826,11 +14839,62 @@ function cdnHostsOf(file) {
 }
 
 /**
+ * The font faces web pages loaded, one per file, in the catalog's shape: the canvas copies and
+ * matches them as it does an app's declared fonts. `use` counts the text elements set in each.
+ */
+function webFontsOf(trees) {
+  const fonts = new Map()
+  for (const tree of trees) {
+    for (const font of tree.web?.fonts ?? []) {
+      const token = fonts.get(font.file) ?? { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: [], use: { count: {}, components: [], stories: [] } }
+      fonts.set(font.file, token)
+      const set = hashNodes(tree.root).filter((node) => node.text !== null && node.style['fontFamily'] === font.family && Number.parseInt(String(node.style['fontWeight'] ?? '400'), 10) === font.weight && (node.style['fontStyle'] === 'italic') === font.italic).length
+      if (set === 0) continue
+      token.use.count['web'] = (token.use.count['web'] ?? 0) + set
+      if (!token.use.stories.includes(tree.storyId)) token.use.stories = [...token.use.stories, tree.storyId].sort()
+    }
+  }
+  return [...fonts.values()].sort((a, b) => (a.family < b.family ? -1 : a.family > b.family ? 1 : a.italic !== b.italic ? Number(a.italic) - Number(b.italic) : a.weight - b.weight || (a.file < b.file ? -1 : 1)))
+}
+
+/**
+ * The same-origin images web pages drew, as the capture folder keeps them: each address's bytes and
+ * extension, or why there are none. Read once each, never fetched; past `MAX_CDN_IMAGE_BYTES`, or not
+ * an image the canvas draws, it is not copied.
+ */
+function webImagesOf(captureDir, trees) {
+  const images = new Map()
+  const folder = path.join(path.resolve(captureDir), 'assets') + path.sep
+  for (const tree of trees) {
+    for (const [address, held] of Object.entries(tree.web?.images ?? {})) {
+      if (images.has(address)) continue
+      if ('why' in held) {
+        images.set(address, held.why)
+        continue
+      }
+      const file = path.resolve(captureDir, held.file)
+      if (!file.startsWith(folder) || !existsSync(file)) images.set(address, `not in the capture folder (${held.file}): capture the app again`)
+      else if (statSync(file).size > MAX_CDN_IMAGE_BYTES) images.set(address, `larger than the ${MAX_CDN_IMAGE_BYTES} bytes an image may be`)
+      else {
+        const bytes = readFileSync(file)
+        const ext = cdnExtensionOf(bytes)
+        images.set(address, ext === null ? 'not a PNG, JPEG, GIF, WebP or SVG' : { bytes, ext })
+      }
+    }
+  }
+  return images
+}
+
+/**
  * The bytes the tree hashes of `trees` read: the bundled images they name (from `assetsDir` in the
- * app, else where its code loads them from), the fonts the catalog declares (`fonts`), and the asset CDN images they load, fetched once each.
+ * app, else where its code loads them from), the fonts the catalog declares (`fonts`), and the asset
+ * CDN images they load, fetched once each. Web trees name their own fonts and same-origin images,
+ * read from the capture folder.
  */
 async function treeHashInputs(app, input) {
   const trees = [...input.trees]
+  const web = trees.some((tree) => tree.web !== undefined)
+  const declared = web ? webFontsOf(trees) : input.fonts
   const sizeOf = textureSizeIn(app.root, input.assetsDir)
   const imageOf = bundledImagesIn(app.root, input.assetsDir)
   const assets = new Map()
@@ -14841,17 +14905,19 @@ async function treeHashInputs(app, input) {
       assets.set(node.asset.file, found === null ? null : { bytes: readFileSync(found.file), ...sizeOf(node.asset.file), ...(found.among === undefined ? {} : { among: found.among }) })
     }
   }
-  const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? []))
-  const cdnImages = await readCdnImages(addresses, cdnHostsOf(app.captureConfig), input.fetch)
-  // A font's path is the app config's, from the app root, as the board copies it (generator/site.ts).
+  const own = webImagesOf(app.captureDir, trees)
+  const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? [])).filter((address) => !own.has(address))
+  const cdnImages = new Map([...own, ...(await readCdnImages(addresses, cdnHostsOf(app.captureConfig), input.fetch))])
+  // A font's path is the app config's, from the app root, as the board copies it (generator/site.ts);
+  // a web page's is the capture folder's.
   const fonts = new Map()
-  for (const font of input.fonts) {
-    const file = path.join(app.root, font.file)
-    if (!existsSync(file)) fonts.set(font.file, 'not found in the app')
+  for (const font of declared) {
+    const file = path.join(web ? app.captureDir : app.root, font.file)
+    if (!existsSync(file)) fonts.set(font.file, web ? 'not in the capture folder: capture the app again' : 'not found in the app')
     else if (statSync(file).size > MAX_FONT_BYTES) fonts.set(font.file, `${statSync(file).size} bytes, past the ${MAX_FONT_BYTES} a font may be`)
     else fonts.set(font.file, readFileSync(file))
   }
-  return { assets, fonts, cdnImages, faces: canvasFacesOf(input.fonts) }
+  return { assets, fonts, cdnImages, faces: canvasFacesOf(declared) }
 }
 
 /** A state's tree hash, as `sigma init` records it in `sigma.json`. */
@@ -15125,7 +15191,7 @@ const initDefaultLine = (text) => {
 async function canvasInputOf(app, input) {
   const config = readBuildConfig(app.buildConfig)
   const manifest = readCaptureManifest(app.captureDir)
-  const catalog = await catalogFromCode(app, config)
+  const code = await catalogFromCode(app, config)
   const stories = [...manifest.stories.filter((story) => story.platform === input.platform), ...(input.also ?? [])]
   const treeOf = readTreeOf(app.captureDir)
   const trees = new Map()
@@ -15134,6 +15200,9 @@ async function canvasInputOf(app, input) {
     const tree = treeOf(story)
     if (tree !== null) trees.set(story.id, tree)
   }
+  // A web app's fonts are those its pages loaded (hash.ts `webFontsOf`), and its pages are its
+  // screens: its components are not drawn yet.
+  const catalog = input.platform === 'web' ? { ...code, components: [], tokens: { ...code.tokens, fonts: webFontsOf(trees.values()) } } : code
   // The bundled images the trees name, the fonts the code declares, the asset CDN images: their bytes.
   const { assets, fonts, cdnImages } = await treeHashInputs(app, { assetsDir: config.tokens.assetsDir, fonts: catalog.tokens.fonts, trees: trees.values(), fetch: input.fetch })
 
@@ -15856,8 +15925,9 @@ async function runRecapture(options
 //  sigma · canvas · `sigma init`: each app captured whole once, written as Claude Design files
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Run after `sigma setup` (spec S1). Per React Native app of the hub, or the one `app` names:
-//  1. Its repo must be on main with a clean tree: the files are main's.
+//  Run after `sigma setup` (spec S1). Per app of the hub, or the one `app` names:
+//  1. Its repo must be on main with a clean tree: the files are main's. A web app needs Chromium:
+//     it is the owner's download (`sigma install-browser`), never made unasked.
 //  2. `--dry-run` stops here: it prints what would run and writes nothing.
 //  3. The machine's gate lock (gate/lock.ts): init captures on the gate's devices.
 //  4. One whole capture through the capture path the gate uses (resume.ts, recapture.ts), trees
@@ -15880,13 +15950,35 @@ async function runRecapture(options
 //     once every frame is drawn. A failed capture keeps every picture, for `--resume`.
 
 
-/** Why an app is not written: not a native app, nothing captures it, or its repo is not main's clean code. */
-function initSkip(app) {
-  if (app.kind !== 'react-native') return `a ${app.kind} app: sigma init draws React Native apps for now`
+/** True when the app's capture config is a web one (`"platform": "web"`). */
+function initIsWeb(app) {
+  if (app.captureConfig === null) return false
+  try {
+    return isWebCaptureConfig(JSON.parse(readFileSync(app.captureConfig, 'utf8')))
+  } catch {
+    return false
+  }
+}
+
+/** Whether Playwright's Chromium is installed, without installing anything. */
+async function initHasChromium() {
+  try {
+    return installedChromium(await loadPlaywright({ install: false })) !== null
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Why an app is not written: nothing captures it, its repo is not main's clean code, or it is a web
+ * app and Chromium is not installed (`chromium`, asked only then).
+ */
+async function initSkip(app, chromium) {
   if (app.captureConfig === null) return 'it has no capture config in the sigma block: nothing captures it'
   const repo = repoState(app.root)
   if (repo.branch !== 'main') return `its repo is on ${repo.branch ?? `a detached HEAD (${repo.commit.slice(0, 7)})`}, not main: check out main, then run sigma init`
   if (repo.dirty.length > 0) return "its repo has uncommitted changes: the design files are main's committed code, so commit them or set them aside first"
+  if (initIsWeb(app) && !(await chromium())) return 'Chromium is not installed, and a web app is captured in it: run sigma install-browser, then sigma init'
   return null
 }
 
@@ -16096,8 +16188,11 @@ async function runInit(options) {
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   const entries = []
   const work = []
+  // Asked once, and only when a web app needs it.
+  let chromium = null
+  const hasChromium = () => (chromium ??= Promise.resolve((options.browser ?? initHasChromium)()))
   for (const app of apps) {
-    const skipped = initSkip(app)
+    const skipped = await initSkip(app, hasChromium)
     if (skipped !== null) entries.push({ name: app.name, skipped })
     else {
       work.push({ at: entries.length, app })
@@ -16122,7 +16217,7 @@ async function runInit(options) {
   try {
     for (const { at, app } of work) {
       // Read again under the lock: the repo may have moved while this run waited.
-      const skipped = initSkip(app)
+      const skipped = await initSkip(app, hasChromium)
       if (skipped !== null) {
         entries[at] = { name: app.name, skipped }
         continue
@@ -16195,7 +16290,6 @@ function runInitCleanup(options) {
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   return apps.map((app) => {
-    if (app.kind !== 'react-native') return { name: app.name, skipped: `a ${app.kind} app: sigma init draws React Native apps for now` }
     const toDraw = framesToDraw(hub.design, app.name)
     if (toDraw.length > 0 && options.force !== true) return { name: app.name, pictures: 0, files: 0, toDraw, refused: true }
     const dir = drawDirOf(app.captureDir)
@@ -19687,4 +19781,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 026537f050caf0c526b5ceb46bd6f645714e747caa2775ea28c08af820bbecaa · body 399b9e4289555a5ab38a8cc4577e22dadc87ce04986d59b92f94d21c6e9edab5 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 eeb153fccc25b41a7c5c93fc8a7efb6f70c882aca9729abee7c354006b477184 · body dd4e7db99460695b51a2181eadebdf10265ba1ec417289dbb674aff3afa05d05 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

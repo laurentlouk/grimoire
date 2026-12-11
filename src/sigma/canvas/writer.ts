@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
-import { PLATFORMS, byCodePoint, type Box, type CollectedTree, type ManifestStory, type TreeNode } from '../types.ts'
+import { PLATFORMS, byCodePoint, type Box, type CollectedTree, type ManifestStory, type Platform, type TreeNode } from '../types.ts'
 import { briefOf, type DrawBrief } from './brief.ts'
 import { frameOf, frameToDraw, toDrawFrame } from './frames.ts'
 import { codeImprovements, instancesIn, renderedLookOf, styledBoxOf, type LookContext } from './improve.ts'
@@ -392,6 +392,9 @@ function dcFrameBox(boxes: readonly Box[], tree: CollectedTree): Box {
   return { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) }
 }
 
-/** The platform a canvas draws: the first native one the capture took a state on. */
-export const canvasPlatformOf = (stories: readonly ManifestStory[]): 'ios' | 'android' | null =>
-  (PLATFORMS.filter((platform): platform is 'ios' | 'android' => platform !== 'web').find((platform) => stories.some((story) => story.platform === platform && story.status === 'captured')) ?? null)
+/**
+ * The platform a canvas draws: `web` for a web capture (it has no other), else the first native one
+ * the capture took a state on.
+ */
+export const canvasPlatformOf = (stories: readonly ManifestStory[]): Platform | null =>
+  [...PLATFORMS].sort((a, b) => Number(b === 'web') - Number(a === 'web')).find((platform) => stories.some((story) => story.platform === platform && story.status === 'captured')) ?? null
