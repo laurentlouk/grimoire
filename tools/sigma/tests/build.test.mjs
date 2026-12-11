@@ -94,6 +94,7 @@ test('sigma with no command names every command', () => {
           "  setup            the hub's sigma files drafted from a discovery, after its questions",
           '  states           the captured states a change reaches, per app',
           '  to-draw          the frames a model still has to draw, each with its brief',
+          "  twins            each screen story's drawing copied from its component's preview into its screen",
           '',
         ].join('\n'),
     },

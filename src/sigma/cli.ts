@@ -81,7 +81,13 @@
 //
 //  node tools/sigma/sigma.mjs to-draw --hub <dir> [--app <name>] [--json]
 //      → each state whose frame is still to draw, screens and components, with its artboard and
-//        its brief. Exit 0, 2 on a bad call.
+//        its brief. A screen story that is also a component's story is listed once, in the
+//        component's preview; once a model drew it there, its screen is listed as a copy
+//        (`copyOf`), for `sigma twins`. Exit 0, 2 on a bad call.
+//
+//  node tools/sigma/sigma.mjs twins --hub <dir> [--app <name>] [--json]
+//      → each screen story's drawing copied from its component's preview into its screen's frame
+//        still to draw, its links rewritten. Exit 0, 1 when an app was skipped, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs compare-artboard --hub <dir> --app <name> --state <id> [--insets <top>,<bottom>] [--json]
 //      → the state's frame drawn offline in Chromium at the device's scale, against its screenshot
@@ -169,9 +175,10 @@ import { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, checkTexts, co
 import { EXCERPT_LINES, REDACTED_LINE, briefFileOf, excerptOf, readBrief, safeAreaInsetsOf } from './canvas/brief.ts'
 import { TO_DRAW_MARK, artboardOfState, frameOf, frameToDraw, toDrawFrame } from './canvas/frames.ts'
 import { readCanvasRecord } from './canvas/rewrite.ts'
+import { formatTwins, runTwins, twinsOf } from './canvas/twins.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
 import { codeImprovements, renderedLookOf, styledBoxOf } from './canvas/improve.ts'
-import { CANVAS_LIMITS } from './canvas/types.ts'
+import { CANVAS_LIMITS, type CanvasState } from './canvas/types.ts'
 import { capturesWeb, changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
@@ -413,6 +420,7 @@ export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit,
 export { codeImprovements, renderedLookOf, styledBoxOf }
 // A model draws every frame (issue #283): its brief, the frames still to draw, the compare.
 export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
+export { formatTwins, runTwins, twinsOf }
 export { clearOtherPictures, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
 export { clearFolderLock, folderLockOf, procStatStart, procStatState, takeFolderLock }
@@ -1132,21 +1140,44 @@ function commandFlags(args: readonly string[], valued: readonly string[], bare: 
 }
 
 /** A frame still to draw: its app, state and kind, its artboard (or preview) and its brief's index (null when none is written). */
-export type ToDraw = { app: string; state: string; kind: 'screen' | 'component'; artboard: string; brief: string | null }
+/**
+ * A frame still to draw, with its artboard and its brief. `copyOf`: a screen story whose component's
+ * preview holds its drawing, for `sigma twins` to copy, no model's to draw.
+ */
+export type ToDraw = { app: string; state: string; kind: 'screen' | 'component'; artboard: string; brief: string | null; copyOf?: string }
 
-/** Each state of the hub's canvases (or one app's) whose frame is still to draw, screens first. */
+/**
+ * Each state of the hub's canvases (or one app's) whose frame is still to draw, screens first. A
+ * twin (twins.ts) is listed once: its component while a model has to draw it, then its screen as a
+ * copy of that drawing.
+ */
 function toDrawOf(hubDir: string, only: string | null): ToDraw[] {
   const hub = readHub(hubDir)
   const apps = only === null ? hub.apps : [hubApp(hub, only)]
   return apps.flatMap((app) => {
-    const waiting = new Set(framesToDraw(hub.design, app.name))
-    const states = (readCanvasRecord(hub.design, app.name)?.states ?? []).filter((state) => waiting.has(state.id))
-    return [...states.filter((state) => state.kind === 'screen'), ...states.filter((state) => state.kind === 'component')].map((state) => ({
+    const states = readCanvasRecord(hub.design, app.name)?.states ?? []
+    const design = join(hub.design, app.name)
+    const toDraw = (state: CanvasState): boolean => {
+      try {
+        return frameToDraw(readFileSync(join(design, artboardOfState(state)), 'utf8'), state.id)
+      } catch {
+        return false
+      }
+    }
+    const twins = twinsOf(states)
+    const listed = states.flatMap((state): { state: CanvasState; copyOf?: string }[] => {
+      if (!toDraw(state)) return []
+      const twin = twins.get(state.id)
+      if (twin === undefined || state.kind === 'component') return [{ state }]
+      return toDraw(twin.component) ? [] : [{ state, copyOf: join(design, artboardOfState(twin.component)) }]
+    })
+    return [...listed.filter(({ state }) => state.kind === 'screen'), ...listed.filter(({ state }) => state.kind === 'component')].map(({ state, copyOf }) => ({
       app: app.name,
       state: state.id,
       kind: state.kind,
-      artboard: join(hub.design, app.name, artboardOfState(state)),
+      artboard: join(design, artboardOfState(state)),
       brief: readBrief(app.captureDir, state.id) === null ? null : briefFileOf(app.captureDir, state.id),
+      ...(copyOf === undefined ? {} : { copyOf }),
     }))
   })
 }
@@ -1165,10 +1196,30 @@ function toDrawMain(args: string[]): number {
     const list = toDrawOf(hub, flags.given.get('--app') ?? null)
     if (flags.switches.has('--json')) process.stdout.write(`${JSON.stringify(list, null, 2)}\n`)
     else if (list.length === 0) process.stdout.write('every frame is drawn: none to draw\n')
-    else for (const entry of list) process.stdout.write(`${entry.app}/${entry.state} (${entry.kind}): ${entry.artboard}, ${entry.brief === null ? 'no brief: run sigma init again, or capture the state' : `brief ${entry.brief}`}\n`)
+    else for (const entry of list) process.stdout.write(`${entry.app}/${entry.state} (${entry.kind}): ${entry.artboard}, ${entry.copyOf !== undefined ? `a copy of its component's drawing in ${entry.copyOf}: run sigma twins` : entry.brief === null ? 'no brief: run sigma init again, or capture the state' : `brief ${entry.brief}`}\n`)
     return 0
   } catch (error) {
     process.stderr.write(`sigma to-draw: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+const TWINS_USAGE = 'usage: sigma twins --hub <dir> [--app <name>] [--json]\n'
+
+/** `sigma twins`: each screen story's drawing copied from its component's preview into its screen. */
+function twinsMain(args: string[]): number {
+  const flags = commandFlags(args, ['--hub', '--app'], ['--json'])
+  const hub = flags?.given.get('--hub')
+  if (flags === null || hub === undefined) {
+    process.stderr.write(TWINS_USAGE)
+    return 2
+  }
+  try {
+    const apps = runTwins({ hub, app: flags.given.get('--app') ?? null })
+    process.stdout.write(flags.switches.has('--json') ? `${JSON.stringify(apps, null, 2)}\n` : formatTwins(apps))
+    return apps.some((app) => 'skipped' in app) ? 1 : 0
+  } catch (error) {
+    process.stderr.write(`sigma twins: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
   }
 }
@@ -1209,6 +1260,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'setup') return setupMain(rest)
   if (command === 'init') return initMain(rest)
   if (command === 'to-draw') return toDrawMain(rest)
+  if (command === 'twins') return twinsMain(rest)
   if (command === 'compare-artboard') return compareArtboardMain(rest)
   if (command === 'recapture') return recaptureMain(rest, false)
   if (command === 'states') return recaptureMain(rest, true)
@@ -1217,7 +1269,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n  twins            each screen story's drawing copied from its component's preview into its screen\n`,
   )
   return 2
 }

@@ -442,15 +442,19 @@ export function formatInitReport(report: InitReport): string {
  */
 export type CleanupApp = { name: string; pictures: number; files: number; toDraw: string[]; refused: boolean } | { name: string; skipped: string }
 
-/** The frames of an app's canvas still to draw: each state whose frame's opening tag carries the mark. */
+/**
+ * The frames of an app's canvas still to draw: each state whose frame's opening tag carries the
+ * mark, named once when it has two frames (a screen story that is also a component's story).
+ */
 export function framesToDraw(design: string, app: string): string[] {
-  return (readCanvasRecord(design, app)?.states ?? []).flatMap((state) => {
+  const ids = (readCanvasRecord(design, app)?.states ?? []).flatMap((state) => {
     try {
       return frameToDraw(readFileSync(path.join(designDirOf(design, app), artboardOfState(state)), 'utf8'), state.id) ? [state.id] : []
     } catch {
       return []
     }
   })
+  return [...new Set(ids)]
 }
 
 /**
