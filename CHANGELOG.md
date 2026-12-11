@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.121.1 — Sigma waits for a relaunched app to load, as it waits for the first launch
+
+Since 0.114.0, a React Native capture of more than `restartEvery` stories (100 by default) stopped at the first restart: "The app rendered no story after 3 relaunches: each probe story timed out". On an app of 952 stories, `sigma init` stopped twice at story 100, and a capture with `restartEvery: 3` stopped at story 3.
+
+- **The cause.** Once the app had shown a story, the launcher took a time-out (408) on the probe story as a hung app and relaunched it at once. A relaunched app is cold: it loads its bundle again, and the control server answers a cold app with the same 408. So each relaunch was killed before it could connect, three times, and the run ended. The capture loop's relaunch of a hung app went the same way.
+- **Now every launch waits for a cold app,** the first one as each relaunch: 12 time-outs, 5 s apart, then the app is launched again and asked the next probe story, up to 3 times (`createLauncher`, `src/sigma/drivers/rn/run.ts`). A probe that really hangs the app now costs 60 s per relaunch, where it cost nothing.
+- **The two waits are counted apart.** The answers that are not a time-out (no app connected yet, the server down) keep their 30 tries, and the time-outs their 12. Before, the time-outs counted against the 30 tries as well.
+- **The error says how long each launch waited:** "The app rendered no story after 3 relaunches, each waited 60 s".
+- Checked on an iPhone simulator: 8 stories with `restartEvery: 3` are all captured, the relaunched app showing its probe in 5 to 10 s.
+
+**Tests** (`tools/sigma/tests/rn-run.test.mjs`):
+- new: a relaunch of an app that showed stories waits through its bundle's time-outs, then sends the project values, with no extra relaunch;
+- the probe that does not render after the app showed stories is asked 12 times before the next probe;
+- giving up takes 4 launches of 12 probes each, the probes rotating, and its message says each waited 60 s;
+- a relaunched app gets its 30 tries to connect and its 12 time-outs, counted apart.
+
 ## 0.121.0 — Sigma keeps only the checked-out branch's pictures
 
 A capture folder keeps the pictures and clips of the app's checked-out branch, and no other's. The canvas, committed in the hub, keeps the design across branches, so the old per-branch store is gone (the owner's call, canvas spec D1).

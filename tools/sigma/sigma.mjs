@@ -9465,7 +9465,7 @@ const quarantineExclusion = (appRoot, quarantineFile) => {
   return relative.startsWith('..') || path.isAbsolute(relative) ? null : relative.split(path.sep).join('/')
 }
 
-/** How long a launch waits on answers that are not a story nor a time-out (no app connected yet): this many tries, this far apart. */
+/** How long a launch waits on answers that are not a story nor a time-out (no app connected yet, the server down): this many tries, this far apart. */
 const APP_WAIT_TRIES = 30
 const APP_WAIT_MS = 5000
 /**
@@ -9474,17 +9474,14 @@ const APP_WAIT_MS = 5000
  */
 const CONFIGURE_TRIES = 6
 
-/**
- * Launches after a probe story did not render before the launch fails. The app showed a story
- * before, so it is hung on this one: waiting does not help, a relaunch and another story may.
- */
+/** Relaunches a launch makes, each with the next probe story, before it fails. */
 const PROBE_RELAUNCHES = 3
 
 /**
- * Time-outs (408) a launch waits for before the app first showed a story: 12, 5 s apart, so 60 s.
- * The control server answers a cold app (no app connected yet, its bundle still building) and an
- * app hung on its first story alike, and has no other sign of a connection: past them, the app is
- * taken as hung and launched again with the next probe.
+ * Time-outs (408) each launch waits for: 12, 5 s apart, so 60 s. The control server answers a cold
+ * app (its bundle still loading, after the first launch as after every relaunch) and an app hung on
+ * the probe story alike, and has no other sign of a connection: past them, the app is taken as hung
+ * and launched again with the next probe.
  */
 const COLD_WAIT_TRIES = 12
 
@@ -9492,20 +9489,19 @@ const COLD_WAIT_TRIES = 12
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
  * app that was not running, is no error), then a select of a probe story until the app shows it
  * (it connects to the control server a while after it launches), then the project's values sent
- * and applied. Until the app first shows a story, the control server's 408 cannot tell a cold app
- * from one hung on its first story: each launch waits COLD_WAIT_TRIES of them (a bundle still
- * building), then launches the app again and asks the next probe. Once it showed one, a probe that
- * does not render in time left the app hung: it is launched again at once and the next probe story
- * asked. Either way, up to PROBE_RELAUNCHES times. A relaunched
- * app starts with no values, so every launch sends them again, until it takes them. An app that
- * never took them lacks the hook (the channel's reason says so); one that took them on an earlier
- * launch is still loading or stuck, and the error says that instead.
+ * and applied. Every launch starts a cold app, so the control server's 408 cannot tell it from one
+ * hung on the probe: each launch waits COLD_WAIT_TRIES of them, then launches the app again and
+ * asks the next probe, up to PROBE_RELAUNCHES times. An app that showed stories before is no
+ * exception: the capture loop's restarts and its relaunches of a hung app start it cold too. A
+ * relaunched app starts with no values, so every launch sends them again, until it takes them. An
+ * app that never took them lacks the hook (the channel's reason says so); one that took them on an
+ * earlier launch is still loading or stuck, and the error says that instead.
  */
 const createLauncher = (deps
 ) => {
   let configuredBefore = false
-  // Whether the app showed a story since this launcher was made: before, a 408 is no app yet.
-  let connected = false
+  // Whether the app showed a story since this launcher was made: only the error a failed launch ends with reads it.
+  let shownBefore = false
   const launchCommands = async () => {
     for (const [cmd, ...args] of deps.commands) await deps.run(cmd, args).catch(() => undefined)
   }
@@ -9516,44 +9512,39 @@ const createLauncher = (deps
     // launch, and each relaunch the capture loop asks for, has its own PROBE_RELAUNCHES. Using them
     // up throws, and the throw ends the run (its results are saved for --resume).
     let relaunches = 0
-    // Tries of the app since it was last launched: a relaunched app gets all APP_WAIT_TRIES to connect.
-    let attempt = 0
-    // Time-outs since the app was last launched, while it has shown no story yet.
+    // Since the app was last launched: the answers that were neither a story nor a time-out, and
+    // the time-outs. Each has its own count, so neither wait cuts the other short.
+    let waits = 0
     let cold = 0
     for (;;) {
-      attempt += 1
       const probe = deps.probeIds[relaunches % deps.probeIds.length]
       try {
         await deps.control.selectStory(probe)
-        connected = true
+        shownBefore = true
         break
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         if (isRenderTimeout(message)) {
-          if (!connected) cold += 1
-          if (connected || cold >= COLD_WAIT_TRIES) {
+          cold += 1
+          if (cold >= COLD_WAIT_TRIES) {
+            const waited = (COLD_WAIT_TRIES * APP_WAIT_MS) / 1000
             if (relaunches >= PROBE_RELAUNCHES) {
               throw new Error(
-                connected
-                  ? `The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`
-                  : `The app showed no story on ${PROBE_RELAUNCHES + 1} launches, each waited ${(COLD_WAIT_TRIES * APP_WAIT_MS) / 1000} s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: ${message})`,
+                shownBefore
+                  ? `The app rendered no story after ${PROBE_RELAUNCHES} relaunches, each waited ${waited} s: each probe story timed out (last: ${message})`
+                  : `The app showed no story on ${PROBE_RELAUNCHES + 1} launches, each waited ${waited} s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: ${message})`,
               )
             }
             relaunches += 1
-            attempt = 0
+            waits = 0
             cold = 0
             await launchCommands()
             continue
           }
+        } else {
+          waits += 1
+          if (waits >= APP_WAIT_TRIES) throw error
         }
-        // `attempt` counts every try of this launch, time-outs and other answers (no app connected, the
-        // server down) alike; `cold`, the time-outs alone, before the app first showed a story. A
-        // time-out relaunches at once after a story, and at the COLD_WAIT_TRIES-th before one; a
-        // relaunch starts both counts again; past PROBE_RELAUNCHES, one that would relaunch ends the
-        // launch instead. Any try that did not relaunch is followed by a wait, unless it was the
-        // APP_WAIT_TRIES-th: then the launch ends with that try's error as it came. With time-outs and
-        // other answers taking turns, that error can be a time-out: `cold` had not reached its count.
-        if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
     }
@@ -19687,4 +19678,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 026537f050caf0c526b5ceb46bd6f645714e747caa2775ea28c08af820bbecaa · body 399b9e4289555a5ab38a8cc4577e22dadc87ce04986d59b92f94d21c6e9edab5 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 7749de3bf18ae29d51c7ee48baaf01cfe868744881adc6200637f1f4208a5449 · body b431ad73036f51062debc4d51f8b7fac4525c447604762bf19b685c02c62cdb8 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
