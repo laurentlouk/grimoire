@@ -242,7 +242,7 @@ Before writing an artboard, read the type's own rules: `list_types` finds the De
    - `role` is `today`, `new` or `changed`.
    - A `today` artboard names the state it shows, and its `source`. A new screen has no state yet: it names its route.
    - `canvas`, `assets`, `assetHashes` and `source` are filled by `today`, `pack`, `record` and `unpack`, never by hand.
-4. **Check it.** Run `node <plugin root>/scripts/design.mjs check <folder> --hub <hub>`, and fix every fault. A warning names a state the app canvas does not hold, or a `today` copy gone stale. Correct the name, run `today` again, or say why in the spec.
+4. **Check it.** Run `node <plugin root>/scripts/design.mjs check <folder> --hub <hub>`, and fix every fault. A warning names a state the app canvas does not hold, or a `today` copy gone stale. Correct the name, run `today` again, or say why in the spec. Then run `design.mjs render <folder> <scratch>/render`: it draws each artboard offline, as the plan page, the recap and the videos show it. `render.json` names an artboard it cannot draw and why: an unknown tag, a script error, a network font or an unmapped blob. Fix each one.
 5. **List it in the spec,** beside the decisions it draws.
 
 ### Publish it, only when the owner asks

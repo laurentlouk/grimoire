@@ -60,6 +60,18 @@ A panel of lenses, run in parallel. Each lens is applied only to the repositorie
 
 In a session with the built-in browser or the simulator, a UI change also gets a screenshot of each screen it changed, taken by you, not by the implementer.
 
+### Designed beside built
+
+When the change has a design (`<date>-<topic>.design/` beside the spec), the design is the spec of each screen. The recap pairs each artboard with the picture of its state after the build (`change-review.mjs recap --sigma <hub>`, its `design` and its page's Screens).
+
+The spec hawk looks at each pair and lists what differs, each a finding:
+
+- an element the design has and the build lacks, or one the build adds;
+- a wrong order of elements;
+- a copy change: a word, a label or a number that differs.
+
+It is not a pixel diff. Size, font rendering, anti-aliasing and the data a story shows are not findings. A designed state the capture lacks (`design-missing`) is a major until it is captured or the design is corrected. An artboard that cannot be drawn offline is read from its markup, never skipped.
+
 Every finding names its class and the check that would have caught it (`workflows/briefs/review.md`).
 
 The lenses live in `workflows/personas/`; reuse them here.

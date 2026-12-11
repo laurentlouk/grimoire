@@ -46,6 +46,8 @@
     { "from": "skills", "to": "knowledge", "label": "read · crystallize", "via": "Read / Edit" },
     { "from": "skills", "to": "reel", "label": "render · facts · serve", "via": "Bash" },
     { "from": "skills", "to": "design", "label": "check · pack · unpack · record", "via": "Bash" },
+    { "from": "reel", "to": "design", "label": "renders artboards to stills", "via": "fs" },
+    { "from": "page", "to": "design", "label": "designed screens on the plan page", "via": "fs" },
     { "from": "skills", "to": "sigma", "label": "states · recapture --preview", "via": "Bash" },
     { "from": "loop", "to": "tracker", "label": "issues, claims", "via": "MCP tools" },
     { "from": "loop", "to": "github", "label": "push · draft PR", "variant": "emphasis", "via": "git · gh" },
