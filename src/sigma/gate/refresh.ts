@@ -41,7 +41,7 @@ import path from 'node:path'
 import { runHubBuild } from '../build.ts'
 import type { CdnFetch } from '../canvas/cdn.ts'
 import { commitCanvas, type DrawnApp, type HubCommit } from '../canvas/commit.ts'
-import { canvasChanges, designDirOf, readCanvasRecord, type CanvasRewrite } from '../canvas/rewrite.ts'
+import { canvasChanges, designDirOf, readCanvasRecord, takeDesignFolder, type CanvasRewrite } from '../canvas/rewrite.ts'
 import { failedStates } from '../capture/manifest.ts'
 import { deleteDonePictures } from '../capture/pictures.ts'
 import type { GhRunner } from './others.ts'
@@ -89,6 +89,8 @@ export type RefreshOptions = {
   sleep?: (ms: number) => Promise<void>
   /** Reads the asset CDN's images the baseline's tree hashes cover; Node's own by default. */
   fetch?: CdnFetch
+  /** How long the canvas rewrite waits for another run's hold on an app's design folder, in ms (canvas/rewrite.ts). */
+  folderWait?: number
   /** Asks GitHub whether a feature's PR merged or closed (`deleteDonePictures`); none: only a branch gone everywhere is done. */
   gh?: GhRunner | null
 }
@@ -173,24 +175,31 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
 /** Draws each app's canvas again from its baseline at the ref, deletes the done features' pictures, and commits the canvas once. */
 async function settleCanvas(hub: { hub: string; design: string; out: string }, apps: { app: HubApp; baseline: string; commit: string }[], options: RefreshOptions, report: Pick<RefreshReport, 'canvas' | 'pictures' | 'notes' | 'commit'>): Promise<void> {
   const drawn: DrawnApp[] = []
-  for (const { app, baseline, commit } of apps) {
-    if (readCanvasRecord(hub.design, app.name) !== null) {
-      let rewrite: CanvasRewrite
-      try {
-        // main's baseline is a capture folder of main's HEAD: its manifest, journal and trees.
-        rewrite = (await canvasChanges({ ...app, captureDir: baseline }, hub.design, { fetch: options.fetch ?? ((url, init) => fetch(url, init)) })).rewrite
-      } catch (error) {
-        rewrite = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
+  // Each app's design folder is held from its rewrite through the commit (canvas/rewrite.ts step 5).
+  const releases: (() => void)[] = []
+  try {
+    for (const { app, baseline, commit } of apps) {
+      if (readCanvasRecord(hub.design, app.name) !== null) {
+        let rewrite: CanvasRewrite
+        try {
+          releases.push(takeDesignFolder(hub.design, app.name, options.folderWait === undefined ? {} : { wait: options.folderWait }))
+          // main's baseline is a capture folder of main's HEAD: its manifest, journal and trees.
+          rewrite = (await canvasChanges({ ...app, captureDir: baseline }, hub.design, { fetch: options.fetch ?? ((url, init) => fetch(url, init)), held: true })).rewrite
+        } catch (error) {
+          rewrite = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
+        }
+        report.canvas.push({ name: app.name, ...rewrite })
+        if (!('skipped' in rewrite)) drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit })
       }
-      report.canvas.push({ name: app.name, ...rewrite })
-      if (!('skipped' in rewrite)) drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit })
+      const pictures = await deleteDonePictures(app.root, app.captureDir, options.ref, options.gh ?? null)
+      if (pictures.deleted.length > 0) report.pictures.push({ name: app.name, deleted: pictures.deleted })
+      report.notes.push(...pictures.notes.map((note) => `${app.name}: ${note}`))
     }
-    const pictures = await deleteDonePictures(app.root, app.captureDir, options.ref, options.gh ?? null)
-    if (pictures.deleted.length > 0) report.pictures.push({ name: app.name, deleted: pictures.deleted })
-    report.notes.push(...pictures.notes.map((note) => `${app.name}: ${note}`))
+    const changed = report.canvas.some((entry) => !('skipped' in entry) && entry.written.length + entry.removed.length > 0)
+    report.commit = commitCanvas(hub.hub, drawn, options.ref, changed)
+  } finally {
+    for (const release of releases.reverse()) release()
   }
-  const changed = report.canvas.some((entry) => !('skipped' in entry) && entry.written.length + entry.removed.length > 0)
-  report.commit = commitCanvas(hub.hub, drawn, options.ref, changed)
 }
 
 /** Brings each app's baseline (or the one `app` names) up to the ref's HEAD, capturing again only what the ref changed since it; then the canvas and the pictures. */

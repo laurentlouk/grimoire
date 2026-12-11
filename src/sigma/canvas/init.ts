@@ -163,7 +163,7 @@ function initRecover(target: string, check: RunCheck): void {
  * leftovers are named `.<name>.writing-<pid>-<start>` and `.<name>.old-<pid>-<start>`.
  */
 function initWriteWhole(target: string, files: readonly { path: string; bytes: Buffer }[], pid: number, wait: number, check: RunCheck): void {
-  const release = takeFolderLock(target, { pid, wait, check, busy: `another sigma init is writing ${target}`, again: 'run it again once that one is done' })
+  const release = takeFolderLock(target, { pid, wait, check, busy: `another Sigma run is writing ${target}`, again: 'run it again once that one is done' })
   try {
     initRecover(target, check)
     const parent = path.dirname(target)

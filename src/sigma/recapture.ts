@@ -454,6 +454,8 @@ export async function runRecapture(options: {
   catalogOf?: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog>
   fetch?: CdnFetch
   baseline?: string | null
+  /** How long the canvas rewrite waits for another run's hold on the app's design folder, in ms (canvas/rewrite.ts). */
+  folderWait?: number
 }): Promise<RecaptureReport> {
   const { since, dryRun, capture, now } = options
   const log = options.log ?? (() => {})
@@ -545,7 +547,7 @@ export async function runRecapture(options: {
     let canvas: CanvasRewrite | null = null
     if (canvasRecord !== null) {
       try {
-        canvas = await rewriteCanvas(app, hub.design, { fetch: fetchOf })
+        canvas = await rewriteCanvas(app, hub.design, { fetch: fetchOf, ...(options.folderWait === undefined ? {} : { wait: options.folderWait }) })
       } catch (error) {
         canvas = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
       }

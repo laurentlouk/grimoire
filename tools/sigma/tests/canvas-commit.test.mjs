@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
@@ -194,6 +194,106 @@ test('sigma canvas --pr says how many states the gate capture changes, writes no
   // A commit after the gate: the gate capture is no longer of the PR's head.
   warmHome(app, 'one more')
   assert.deepEqual(canvasCli(hub, '--pr', 'home-warmer'), [1, `mobile: no gate capture of home-warmer at ${git(app, 'rev-parse', 'HEAD').slice(0, 7)}: run sigma gate on it first\n`, ''])
+})
+
+test('two runs never write one app’s design files at once: the PR’s canvas and main’s refresh are refused while another live run holds the folder, writing and committing nothing; a dry run takes no lock', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, design, main } = await canvasHub()
+  git(app, 'checkout', '-qb', 'home-warmer')
+  warmHome(app)
+  const head = git(app, 'rev-parse', 'HEAD')
+  await gated({ app, hub, dir: path.join(hub, 'sigma', 'captures', 'mobile') })
+  // Another live run holds the app's design folder: its lock is in the hub's git folder.
+  const lock = sigma.folderLockOf(design)
+  assert.equal(lock.startsWith(path.join(realpathSync(hub), '.git', 'grimoire', 'locks') + path.sep), true, lock)
+  mkdirSync(lock, { recursive: true })
+  writeFileSync(path.join(lock, 'owner'), `${process.pid} ${sigma.processStartOf(process.pid)} d1\n`)
+  const refused = `its canvas could not be drawn again: another Sigma run is writing ${design} (pid ${process.pid}): run it again once that one is done. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again`
+  const before = commitCount(hub)
+  const pr = (write) => sigma.runCanvasPr({ hub, app: null, ref: 'home-warmer', write, commit: write, fetch: noFetch, folderWait: 0 })
+  // Saying what it would write reads the folder only: no lock taken, the count as before.
+  assert.deepEqual(await pr(false), {
+    status: 'done',
+    message: '',
+    ref: 'home-warmer',
+    apps: [{ name: 'mobile', head, changed: [{ id: 'screens-home--default', kind: 'screen' }], written: HOME_FILES, removed: [], toDraw: ['screens-home--default'], wrote: false }],
+    commit: null,
+  })
+  assert.deepEqual(await pr(true), { status: 'done', message: '', ref: 'home-warmer', apps: [{ name: 'mobile', skipped: refused }], commit: null })
+  // The refresh after the merge: the canvas is left as it is, and nothing is committed.
+  git(app, 'checkout', '-q', 'main')
+  git(app, 'merge', '-q', '--ff-only', 'home-warmer')
+  const dir = path.join(hub, 'sigma', 'captures', 'mobile')
+  const refresh = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: captureAtHead(dir, app, WARMER), folderWait: 0 }) })
+  assert.equal(refresh.status, 'done', refresh.message)
+  assert.deepEqual(refresh.canvas, [{ name: 'mobile', skipped: refused }])
+  assert.equal(refresh.commit, null)
+  assert.deepEqual(differing(design, main), [])
+  assert.equal(commitCount(hub), before)
+  // The holder is done: the refresh writes the merged screen and commits it, and leaves no lock behind.
+  rmSync(lock, { recursive: true })
+  const again = await sigma.runBaselineRefresh({ hub, ...refreshOptions({}) })
+  assert.deepEqual(again.canvas, [{ name: 'mobile', changed: ['screens-home--default'], written: HOME_FILES, removed: [], toDraw: ['screens-home--default'] }])
+  assert.deepEqual(differing(design, main), HOME_FILES)
+  assert.equal(commitCount(hub), before + 1)
+  assert.equal(existsSync(lock), false)
+})
+
+test('sigma canvas --pr --write over two apps: the one another run holds is left, saying why; the other is written and committed alone', { skip: NEEDS_DEPS }, async () => {
+  // Two apps of one repo, `mobile` and `tablet`, each with its own capture folder and design folder.
+  const app = initApp()
+  const { hub, out } = hubOver(app)
+  const config = readJson(path.join(hub, 'grimoire.config.json'))
+  const [mobile] = config.sigma.apps
+  config.sigma.apps.push({ ...mobile, name: 'tablet', build: 'sigma/tablet/build.json', capture: 'sigma/tablet/capture.json' })
+  writeFileSync(path.join(hub, 'grimoire.config.json'), `${JSON.stringify(config, null, 2)}\n`)
+  mkdirSync(path.join(hub, 'sigma', 'tablet'), { recursive: true })
+  writeFileSync(path.join(hub, 'sigma', 'tablet', 'build.json'), readFileSync(path.join(hub, 'sigma', 'mobile', 'build.json')))
+  writeFileSync(path.join(hub, 'sigma', 'tablet', 'capture.json'), `${JSON.stringify({ ...readJson(path.join(hub, 'sigma', 'mobile', 'capture.json')), outDir: 'sigma/captures/tablet' }, null, 2)}\n`)
+  const dirOf = (name) => path.join(out, name)
+  // Each capture names its app by its capture config, `sigma/<app>/capture.json`.
+  const byApp = (make) => async (args) => make(dirOf(path.basename(path.dirname(args[args.indexOf('--config') + 1]))))(args)
+  const made = await init(hub, byApp((dir) => initCapture(dir, app, [])), { fetch: noFetch })
+  assert.equal(made.report.status, 'done', made.text)
+  sigma.runInitCleanup({ hub, app: null })
+  await sigma.runHubBuild({ hub })
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => new Date(AT), fetch: noFetch })
+  hubRepo(hub)
+  const designOf = (name) => path.join(hub, 'sigma', 'design', name)
+  const was = { mobile: bytesUnder(designOf('mobile')), tablet: bytesUnder(designOf('tablet')) }
+  git(app, 'checkout', '-qb', 'home-warmer')
+  warmHome(app)
+  const head = git(app, 'rev-parse', 'HEAD')
+  const gate = await sigma.runGate({ hub, ...refreshOptions({ allowFailed: [], capture: byApp((dir) => captureAtHead(dir, app, WARMER)), gh: fakeGh([]), exec: async () => ({ code: 0, stdout: '', stderr: '' }), now: () => new Date('2026-12-11T09:00:00.000Z') }) })
+  assert.equal(gate.status, 'stamped', gate.message)
+  // Another live run holds mobile's design folder.
+  const lock = sigma.folderLockOf(designOf('mobile'))
+  mkdirSync(lock, { recursive: true })
+  writeFileSync(path.join(lock, 'owner'), `${process.pid} ${sigma.processStartOf(process.pid)} f1\n`)
+  const before = commitCount(hub)
+  const report = await sigma.runCanvasPr({ hub, app: null, ref: 'home-warmer', write: true, commit: true, fetch: noFetch, folderWait: 0 })
+  const message = `sigma: canvas of tablet at ${head.slice(0, 7)} (home-warmer)`
+  // No model drew tablet's frames: its home artboard is still to draw, so only sigma.json's tree hash changes.
+  const files = ['sigma/design/tablet/sigma.json']
+  assert.deepEqual(report, {
+    status: 'done',
+    message: '',
+    ref: 'home-warmer',
+    apps: [
+      {
+        name: 'mobile',
+        skipped: `its canvas could not be drawn again: another Sigma run is writing ${designOf('mobile')} (pid ${process.pid}): run it again once that one is done. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again`,
+      },
+      { name: 'tablet', head, changed: [{ id: 'screens-home--default', kind: 'screen' }], written: ['sigma.json'], removed: [], toDraw: ['atoms-pill--time', 'screens-home--default'], wrote: true },
+    ],
+    commit: { committed: git(hub, 'rev-parse', 'HEAD'), message, files },
+  })
+  assert.equal(commitCount(hub), before + 1)
+  assert.deepEqual(lastCommit(hub), { subject: message, files })
+  assert.deepEqual(differing(designOf('mobile'), was.mobile), [])
+  assert.deepEqual(differing(designOf('tablet'), was.tablet), ['sigma.json'])
+  // tablet's lock was released after the commit; mobile's holder still holds its own.
+  assert.equal(existsSync(sigma.folderLockOf(designOf('tablet'))), false)
+  assert.equal(readFileSync(path.join(lock, 'owner'), 'utf8'), `${process.pid} ${sigma.processStartOf(process.pid)} f1\n`)
 })
 
 test('a PR committed with yes, then closed unmerged: the refresh writes its artboards back to main’s bytes, what the model drew included, commits that, and deletes the closed branch’s pictures', { skip: NEEDS_DEPS }, async () => {

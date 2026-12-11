@@ -700,7 +700,7 @@ test('two runs never swap the design folder at once: a live run’s lock refuses
   assert.equal(report.status, 'failed')
   assert.equal(
     report.message,
-    `mobile: another sigma init is writing ${path.join(design, 'mobile')} (pid ${process.pid}): run it again once that one is done. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again: nothing written`,
+    `mobile: another Sigma run is writing ${path.join(design, 'mobile')} (pid ${process.pid}): run it again once that one is done. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again: nothing written`,
   )
   assert.deepEqual(readdirSync(design), [])
   rmSync(lock, { recursive: true })
@@ -797,6 +797,52 @@ test('a recapture after init rewrites only what a changed tree reaches: every ot
   // A second recapture that changes no tree writes nothing; the pill's story is still to draw.
   const again = await recapture(hub, [PILL], redraw(dir, [], trees))
   assert.deepEqual(again.apps[0].canvas, { changed: [], written: [], removed: [], toDraw: ['atoms-pill--time'] })
+})
+
+test('a recapture never writes the design folder while another run holds it: refused past its wait, naming the holder, every file as it was; once the holder is done, it writes', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, design, was } = await initialisedOnFeature()
+  const trees = structuredClone(TREES)
+  trees['atoms-pill--time'].children[0].style.backgroundColor = '#ff0000'
+  writeFileSync(path.join(app, PILL), `${readFileSync(path.join(app, PILL), 'utf8')}\n// red\n`)
+  // Another live run (sigma init's swap, the PR's canvas, main's refresh) holds the app's design folder.
+  const lock = sigma.folderLockOf(design)
+  mkdirSync(lock, { recursive: true })
+  writeFileSync(path.join(lock, 'owner'), `${process.pid} ${sigma.processStartOf(process.pid)} c1\n`)
+  const held = await sigma.runRecapture({ hub, app: 'mobile', since: 'HEAD', files: [PILL], dryRun: false, capture: redraw(dir, [], trees), now: () => new Date('2026-12-11T09:00:00.000Z'), fetch: cdnFetch(), folderWait: 0 })
+  assert.deepEqual(held.apps[0].canvas, {
+    skipped: `its canvas could not be drawn again: another Sigma run is writing ${design} (pid ${process.pid}): run it again once that one is done. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again`,
+  })
+  const same = bytesUnder(design)
+  assert.deepEqual([...same.keys()], [...was.keys()])
+  for (const [file, bytes] of was) assert.equal(same.get(file).equals(bytes), true, file)
+  // A holder that stops while this run waits, with no wait given (the CLI's, 60 s): its lock is broken
+  // once it stops, the recapture writes the pill's state, and leaves no lock of its own behind. The
+  // holder runs apart from this process (its shell is gone first), so it is reaped when it stops.
+  const holder = Number(spawnSync('sh', ['-c', `'${process.execPath}' -e 'setTimeout(() => {}, 1500)' >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' }).stdout.trim())
+  writeFileSync(path.join(lock, 'owner'), `${holder} ${sigma.processStartOf(holder)} c2\n`)
+  const waited = Date.now()
+  const after = await sigma.runRecapture({ hub, app: 'mobile', since: 'HEAD', files: [PILL], dryRun: false, capture: redraw(dir, [], trees), now: () => new Date('2026-12-11T09:00:00.000Z'), fetch: cdnFetch() })
+  assert.equal(Date.now() - waited >= 1000, true, 'it waited for the holder')
+  assert.deepEqual(after.apps[0].canvas.changed, ['atoms-pill--time'])
+  assert.equal(after.apps[0].canvas.written.includes('system/project/components/Pill/preview.html'), true)
+  assert.equal(existsSync(lock), false)
+  // The holder's lock was set aside by its token, as any stopped run's is.
+  assert.equal(existsSync(`${lock}.gone-c2`), true)
+})
+
+test('a recapture breaks the design folder lock a stopped run left, and writes', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, design } = await initialisedOnFeature()
+  const trees = structuredClone(TREES)
+  trees['atoms-pill--time'].children[0].style.backgroundColor = '#ff0000'
+  writeFileSync(path.join(app, PILL), `${readFileSync(path.join(app, PILL), 'utf8')}\n// red\n`)
+  const lock = sigma.folderLockOf(design)
+  mkdirSync(lock, { recursive: true })
+  const stopped = `${deadPid()} 00000000 e1`
+  writeFileSync(path.join(lock, 'owner'), `${stopped}\n`)
+  const report = await sigma.runRecapture({ hub, app: 'mobile', since: 'HEAD', files: [PILL], dryRun: false, capture: redraw(dir, [], trees), now: () => new Date('2026-12-11T09:00:00.000Z'), fetch: cdnFetch(), folderWait: 0 })
+  assert.deepEqual(report.apps[0].canvas.changed, ['atoms-pill--time'])
+  assert.equal(existsSync(lock), false)
+  assert.equal(readFileSync(`${lock}.gone-e1/owner`, 'utf8'), `${stopped}\n`)
 })
 
 test('a pixel-only change counts as changed: a texture replaced under the same name, the tree the same, changes the state and its copy, and its artboard is to draw again, with a brief', { skip: NEEDS_DEPS }, async () => {
