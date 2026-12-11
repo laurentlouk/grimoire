@@ -192,7 +192,7 @@ import { hubApp, readHub } from './hub.ts'
 import { formatInitCleanup, formatInitReport, framesToDraw, runInit, runInitCleanup } from './canvas/init.ts'
 import { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, checkTexts, compareArtboard, diffArtboard, formatArtboardCompare, parseInsets, playwrightRender, type ArtboardRender } from './canvas/artboard-compare.ts'
 import { EXCERPT_LINES, REDACTED_LINE, excerptOf, readBrief, safeAreaInsetsOf } from './canvas/brief.ts'
-import { TO_DRAW_MARK, frameOf, frameToDraw, toDrawFrame } from './canvas/frames.ts'
+import { TO_DRAW_MARK, frameOf, frameToDraw, isFramePath, toDrawFrame } from './canvas/frames.ts'
 import { formatTwins, runTwins, twinsOf } from './canvas/twins.ts'
 import { formatToDrawByFile, toDrawByFile, toDrawOf, toDrawOfFile } from './canvas/to-draw.ts'
 import { formatInitStatus, initStatusOf } from './canvas/status.ts'
@@ -1184,7 +1184,7 @@ function toDrawMain(args: string[]): number {
   const hub = flags?.given.get('--hub')
   const app = flags?.given.get('--app') ?? null
   const file = flags?.given.get('--file') ?? null
-  if (flags === null || hub === undefined || (file !== null && (app === null || flags.switches.has('--by-file')))) {
+  if (flags === null || hub === undefined || (file !== null && (app === null || flags.switches.has('--by-file') || !isFramePath(file)))) {
     process.stderr.write(TO_DRAW_USAGE)
     return 2
   }

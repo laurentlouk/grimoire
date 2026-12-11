@@ -105,7 +105,7 @@ test('sigma to-draw lists a twin once, in its component; once the component is d
   assert.equal(cli('to-draw', '--hub', hub)[1].split('\n')[1], `mobile/${PAYWALL} (screen): ${file(`screens/project/${PAYWALL}.dc.html`)}, a copy of its component's drawing in ${paywall}: run sigma twins`)
 })
 
-test('sigma to-draw --by-file counts the frames a model draws in each file, and --file lists one file\'s, as the draw workflow reads them', { skip: NEEDS_DEPS }, () => {
+test('sigma to-draw --by-file counts the frames a model draws in each file, and --file lists one file\'s, as the draw workflow reads them; a path out of the canvas is refused', { skip: NEEDS_DEPS }, () => {
   const { hub, dir, file, brief } = twinsHub()
   const paywall = file('system/project/components/Paywall/preview.html')
   draw(paywall, PAYWALL, DRAWN_PAYWALL)
@@ -141,7 +141,18 @@ test('sigma to-draw --by-file counts the frames a model draws in each file, and 
 
   const usage = 'usage: sigma to-draw --hub <dir> [--app <name> [--file <artboard>]] [--by-file] [--json]\n'
   assert.deepEqual(cli('to-draw', '--hub', hub, '--file', 'x'), [2, '', usage])
-  assert.deepEqual(cli('to-draw', '--hub', hub, '--app', 'mobile', '--file', 'x', '--by-file'), [2, '', usage])
+  assert.deepEqual(cli('to-draw', '--hub', hub, '--app', 'mobile', '--file', 'screens/project/none.dc.html', '--by-file'), [2, '', usage])
+  // A path that is not a canvas file's: refused, never joined to the design folder.
+  for (const bad of ['x', '../../sigma.json', 'screens/project/../../../x.dc.html', 'system/project/components/$(id)/preview.html']) assert.deepEqual(cli('to-draw', '--hub', hub, '--app', 'mobile', '--file', bad), [2, '', usage])
+
+  // A frame whose file sigma.json names out of the canvas is refused by --by-file, by name.
+  const record = path.join(path.dirname(file('sigma.json')), 'sigma.json')
+  const json = JSON.parse(readFileSync(record, 'utf8'))
+  json.states.push({ id: 'screens-evil--x', kind: 'screen', artboard: "screens/project/x'; id; '.dc.html", source: null, treeHash: 'evil' })
+  writeFileSync(record, JSON.stringify(json))
+  write(file("screens/project/x'; id; '.dc.html"), artboard(sigma.toDrawFrame('screens-evil--x', '/x', 40, 50)))
+  write(path.join(dir, 'draw', 'screens-evil--x', 'index.json'), '{}\n')
+  assert.deepEqual(cli('to-draw', '--hub', hub, '--by-file', '--json'), [1, '', "sigma to-draw: mobile/screens-evil--x: its file is not a canvas file: screens/project/x'; id; '.dc.html\n"])
 })
 
 test('sigma twins copies each drawn component frame into its twin screen, its links made the canvas\'s; a sheet below the status bar sits where its brief places it', { skip: NEEDS_DEPS }, () => {

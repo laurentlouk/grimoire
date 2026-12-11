@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { hubApp, readHub } from '../hub.ts'
 import { briefFileOf, readBrief } from './brief.ts'
-import { artboardOfState, frameToDraw } from './frames.ts'
+import { artboardOfState, frameToDraw, isFramePath } from './frames.ts'
 import { readCanvasRecord } from './rewrite.ts'
 import { twinsOf } from './twins.ts'
 import type { CanvasState } from './types.ts'
@@ -68,11 +68,13 @@ export function toDrawByFile(hubDir: string, only: string | null): ToDrawByFile 
   let copies = 0
   const noBrief: { app: string; state: string }[] = []
   for (const frame of toDrawOf(hubDir, only)) {
+    // The draw workflow puts each file's path in a command: a path sigma init never writes is refused.
+    const file = relative(join(hub.design, frame.app), frame.artboard)
+    if (!isFramePath(file)) throw new Error(`${frame.app}/${frame.state}: its file is not a canvas file: ${file}`)
     if (frame.copyOf !== undefined) copies += 1
     else if (frame.brief === null) noBrief.push({ app: frame.app, state: frame.state })
     else {
       const counts = files[frame.app] ?? {}
-      const file = relative(join(hub.design, frame.app), frame.artboard)
       counts[file] = (counts[file] ?? 0) + 1
       files[frame.app] = counts
     }
@@ -82,6 +84,7 @@ export function toDrawByFile(hubDir: string, only: string | null): ToDrawByFile 
 
 /** One file's frames still to draw (`sigma to-draw --app <name> --file <artboard>`), its path in the app's design folder. */
 export function toDrawOfFile(hubDir: string, app: string, file: string): ToDraw[] {
+  if (!isFramePath(file)) throw new Error(`not a canvas file: ${file}`)
   const artboard = join(readHub(hubDir).design, app, file)
   return toDrawOf(hubDir, app).filter((frame) => frame.artboard === artboard)
 }

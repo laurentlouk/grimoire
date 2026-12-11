@@ -30,9 +30,16 @@ export const meta = {
 //  Returns { files, frames: [{ app, file, state, status, share, note }], unanswered: [{ app, file, agent }] }.
 
 const USAGE = 'sigma-draw: args must be { pluginRoot, hub, files: the files object sigma to-draw --by-file --json prints }'
+// Each name goes into a command an agent runs: a canvas file's path (frames.ts's isFramePath), an
+// app's name and a state id are checked here, every value is single-quoted, and a directory with a
+// quote or a line break in it is refused.
+const FRAME_PATH = /^(screens\/project\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.dc\.html|system\/project\/components\/[A-Za-z0-9_$]+\/preview\.html)$/
+const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const isCounts = (value) => isObject(value) && Object.values(value).every((n) => Number.isInteger(n) && n > 0)
-if (!isObject(args) || typeof args.pluginRoot !== 'string' || typeof args.hub !== 'string' || !isObject(args.files) || !Object.values(args.files).every(isCounts)) throw new Error(USAGE)
+const isDir = (value) => typeof value === 'string' && value !== '' && !/['\n\r]/.test(value)
+const isCounts = (value) => isObject(value) && Object.entries(value).every(([file, n]) => FRAME_PATH.test(file) && Number.isInteger(n) && n > 0)
+if (!isObject(args) || !isDir(args.pluginRoot) || !isDir(args.hub) || !isObject(args.files) || !Object.entries(args.files).every(([app, counts]) => NAME.test(app) && isCounts(counts))) throw new Error(USAGE)
+const quoted = (value) => `'${value}'`
 
 const ROUNDS = 4
 const concurrency = Math.max(1, Math.min(8, Number.isInteger(args.concurrency) ? args.concurrency : 4))
@@ -72,7 +79,7 @@ const header = (entry, count, leave) =>
     `Sigma draw. Plugin root: ${args.pluginRoot}. Hub: ${args.hub}. App: ${entry.app}. Round cap: ${ROUNDS}.`,
     `Read ${args.pluginRoot}/skills/sigma/draw.md first: it is your brief, whole.`,
     `Your file: ${entry.file}, in the app's design folder.`,
-    `List its frames still to draw: node ${args.pluginRoot}/tools/sigma/sigma.mjs to-draw --hub ${args.hub} --app ${entry.app} --file ${entry.file} --json`,
+    `List its frames still to draw: node ${quoted(`${args.pluginRoot}/tools/sigma/sigma.mjs`)} to-draw --hub ${quoted(args.hub)} --app ${quoted(entry.app)} --file ${quoted(entry.file)} --json`,
     `Draw the first ${count} of them that ${count === 1 ? 'is not a copy' : 'are not copies'} (copyOf), one after the other, each to its own compare.`,
     ...(leave.length === 0 ? [] : [`Leave these: an agent before you could not draw them: ${leave.join(', ')}.`]),
     'Edit only the frames you draw: another agent may draw the others of this file after you, never at the same time.',
@@ -97,7 +104,8 @@ const drawFile = async (entry, at) => {
       continue
     }
     for (const result of answer.results) {
-      if (result.status === 'BLOCKED') blocked.push(result.state)
+      // An agent's text: only a state id is passed on to the file's next agent.
+      if (result.status === 'BLOCKED' && NAME.test(result.state)) blocked.push(result.state)
       drawn[at].push({ app: entry.app, file: entry.file, state: result.state, status: result.status, share: typeof result.share === 'number' ? result.share : null, note: result.note })
     }
   }
