@@ -9,8 +9,8 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, needsChromium, sigma, testPng } from './support.mjs'
-import { git, webHubOver } from './gate-support.mjs'
-import { AT, briefIn, drawFrameIn, filesUnder, json, sha256, sortedJson } from './canvas-support.mjs'
+import { git, versionKeyOf, webHubOver } from './gate-support.mjs'
+import { AT, briefIn, bytesUnder, drawFrameIn, filesUnder, json, sha256, sortedJson } from './canvas-support.mjs'
 
 const LOGO = testPng(3, 2, () => [17, 24, 39, 255])
 const MONTSERRAT = Buffer.from('wOF2 montserrat 400')
@@ -61,7 +61,10 @@ const webInitCapture = (dir, app, calls, pages = PAGES) => async (args) => {
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${hash}.png`), png)
     json(path.join(dir, 'trees', 'web', `${id}.json`), page.tree)
-    return { id, title: page.title, name: page.name, level: 'pages', platform: 'web', status: 'captured', durationMs: 1000, image: { hash, width: 80, height: page.tree.window.height * 2 }, tree: `trees/web/${id}.json`, clip: null, failure: null, quarantine: null }
+    const entry = { id, title: page.title, name: page.name, level: 'pages', platform: 'web', status: 'captured', durationMs: 1000, image: { hash, width: 80, height: page.tree.window.height * 2 }, tree: `trees/web/${id}.json`, clip: null, failure: null, quarantine: null }
+    // The capture's journal: one result per page, stamped with the code version it was made from.
+    json(path.join(dir, 'results', 'web', `${id}.json`), { ...entry, versionKey: versionKeyOf(app) })
+    return entry
   })
   mkdirSync(path.join(dir, 'assets'), { recursive: true })
   mkdirSync(path.join(dir, 'fonts'), { recursive: true })
@@ -274,4 +277,116 @@ test("sigma init on a web app draws each component's looks as variants, each its
     ['en-about--40x30--heading', 'component'],
   ])
   assert.equal(text.split('\n')[0].endsWith('on web: 3 components, 2 artboards on 2 pages'), true, text)
+})
+
+test('sigma init --only one web page carries the other pages through, and the component variants drawn from them: every design file as the whole init wrote it', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = webInitHub()
+  const whole = await initWeb(hub, webInitCapture(dir, app, [], COMPONENT_PAGES))
+  assert.equal(whole.report.status, 'done', whole.text)
+  const design = path.join(hub, 'sigma', 'design', 'site')
+  const was = bytesUnder(design)
+  // Terms alone is captured again; about, with the Container, the Heading and the two Buttons it shows, is carried from the journal.
+  const calls = []
+  const { report, text } = await initWeb(hub, webInitCapture(dir, app, calls, { 'terms--40x30': COMPONENT_PAGES['terms--40x30'] }), { only: ['terms--40x30'] })
+  assert.equal(report.status, 'done', text)
+  assert.deepEqual(calls.map((args) => args.slice(args.indexOf('--only'))), [['--only', '^(?:terms--40x30)$']])
+  const is = bytesUnder(design)
+  assert.deepEqual([...is.keys()], [...was.keys()])
+  assert.deepEqual([...is.keys()].filter((file) => !is.get(file).equals(was.get(file))), [])
+})
+
+/** A recapture's web capture: the pages `--only` names, from `pages`, captured again and journalled with a new code version; the calls recorded. */
+const webRecapture = (dir, calls, pages) => async (args) => {
+  calls.push(args)
+  const only = new RegExp(args[args.indexOf('--only') + 1])
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+  const stories = manifest.stories.filter((entry) => only.test(entry.id)).map((entry) => {
+    const png = testPng(80, pages[entry.id].tree.window.height * 2, () => [240, 240, 240, 255])
+    const hash = sigma.imageHash(png)
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', `${hash}.png`), png)
+    json(path.join(dir, entry.tree), pages[entry.id].tree)
+    const after = { ...entry, image: { hash, width: 80, height: png.readUInt32BE(20) } }
+    json(path.join(dir, 'results', 'web', `${entry.id}.json`), { ...after, versionKey: 'v-after' })
+    return after
+  })
+  json(path.join(dir, 'manifest.json'), { ...manifest, platforms: { web: { ...manifest.platforms.web, counts: { ...manifest.platforms.web.counts, captured: stories.length } } }, stories })
+  return 0
+}
+
+/** What a model draws for the primary Button's variant: its frame, no longer to draw. */
+const DRAWN_JOIN = '<div data-sigma-state="en-about--40x30--button" data-sigma-ref="sigma://site/web/en-about--40x30#html/body/Container:div/Button:button" style="width: 20px; height: 8px; background: #111827; color: #fafafa">Join</div>'
+
+test('a recapture of a web page rewrites only what its trees changed: a component that only moved keeps its variant, its hash and its drawing; the one whose look changed is drawn again, under the same id', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = webInitHub()
+  const init = await initWeb(hub, webInitCapture(dir, app, [], COMPONENT_PAGES))
+  assert.equal(init.report.status, 'done', init.text)
+  const design = path.join(hub, 'sigma', 'design', 'site')
+  const preview = path.join(design, 'system', 'project', 'components', 'Button', 'preview.html')
+  drawFrameIn(preview, 'en-about--40x30--button', DRAWN_JOIN)
+  await sigma.runHubBuild({ hub })
+  const was = bytesUnder(design)
+  const record = (bytes) => JSON.parse(bytes.toString('utf8'))
+
+  // On a feature branch, about's page changes: Join moves 2 points down, Later gets a border.
+  git(app, 'checkout', '-qb', 'about-later')
+  const page = path.join(app, 'src', 'app', '[lng]', 'about', 'page.tsx')
+  writeFileSync(page, `${readFileSync(page, 'utf8')}\n// later\n`)
+  const pages = structuredClone(COMPONENT_PAGES)
+  const [, join, later] = pages['en-about--40x30'].tree.root.children[0].children[0].children
+  join.box.y += 2
+  later.style = { ...later.style, borderWidth: 1, borderColor: 'rgb(17, 24, 39)' }
+  const calls = []
+  const report = await sigma.runRecapture({ hub, app: 'site', since: 'HEAD', files: ['src/app/[lng]/about/page.tsx'], dryRun: false, capture: webRecapture(dir, calls, pages), now: () => new Date(AT), fetch: async () => new Response(null, { status: 404 }) })
+  assert.deepEqual(calls.map((args) => args.slice(args.indexOf('--only'))), [['--only', '^(?:en-about--40x30)$']])
+
+  // The page, its Container (Join moved in it) and Later changed; Join and the Heading did not.
+  const canvas = report.apps[0].canvas
+  assert.deepEqual(canvas.changed, ['en-about--40x30', 'en-about--40x30--button-2', 'en-about--40x30--container'])
+  const is = bytesUnder(design)
+  assert.deepEqual([...is.keys()], [...was.keys()])
+  assert.deepEqual(canvas.written, [...is.keys()].filter((file) => !is.get(file).equals(was.get(file))))
+  // The same states under the same ids; Join's drawing stays, Later is to draw again in the same preview.
+  const ids = (bytes) => record(bytes).states.map((state) => state.id)
+  assert.deepEqual(ids(is.get('sigma.json')), ids(was.get('sigma.json')))
+  const html = is.get('system/project/components/Button/preview.html').toString('utf8')
+  assert.equal(html.includes(DRAWN_JOIN), true)
+  assert.equal(html.includes('<div data-sigma-state="en-about--40x30--button-2" data-sigma-draw="to draw"'), true)
+  assert.deepEqual(canvas.toDraw, ['en-about--40x30', 'en-about--40x30--button-2', 'en-about--40x30--container', 'en-about--40x30--heading', 'terms--40x30'])
+  // Later's brief is the recapture's: its frame and its tree, with the page's new screenshot.
+  const brief = briefIn(dir, 'en-about--40x30--button-2')
+  assert.deepEqual(brief.index.frame, { x: 2, y: 22, width: 20, height: 8, scale: 2 })
+  assert.equal(readFileSync(brief.index.screenshot).equals(testPng(80, 120, () => [240, 240, 240, 255])), true, brief.index.screenshot)
+})
+
+test("a web component's variant is compared with its page's screenshot, cut to its instance's box, its texts looked for in the variant's own points", { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const { app, hub, dir } = webInitHub()
+  await initWeb(hub, webInitCapture(dir, app, [], COMPONENT_PAGES))
+  const design = path.join(hub, 'sigma', 'design', 'site')
+  const ref = (pathOf) => `sigma://site/web/en-about--40x30#${pathOf}`
+  const join = 'background-color: #111827; color: #fafafa; font: 6px/8px sans-serif; white-space: nowrap; overflow: hidden'
+  // The page's screenshot: Join at (2, 12) on the paper, drawn as the page's artboard renders it.
+  const artboard = path.join(design, 'screens', 'project', 'en-about--40x30.dc.html')
+  drawFrameIn(
+    artboard,
+    'en-about--40x30',
+    [
+      `<div data-sigma-state="en-about--40x30" data-sigma-ref="${ref('html')}" style="width: 40px; height: 60px; position: relative; background-color: #fafafa">`,
+      `  <div data-sigma-ref="${ref('html/body/Container:div/Button:button')}" style="position: absolute; left: 2px; top: 12px; width: 20px; height: 8px; ${join}">Join</div>`,
+      '</div>',
+    ].join('\n'),
+  )
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+  const shot = path.join(dir, 'images', `${manifest.stories.find((story) => story.id === 'en-about--40x30').image.hash}.png`)
+  writeFileSync(shot, (await sigma.playwrightRender(() => {})(artboard, 'en-about--40x30', { width: 40, height: 60, scale: 2, fontScale: 1 }, design)).png)
+  // The variant, drawn in its own frame: the button alone, at (0, 0).
+  drawFrameIn(
+    path.join(design, 'system', 'project', 'components', 'Button', 'preview.html'),
+    'en-about--40x30--button',
+    `<div data-sigma-state="en-about--40x30--button" data-sigma-ref="${ref('html/body/Container:div/Button:button')}" style="width: 20px; height: 8px; ${join}">Join</div>`,
+  )
+  const result = spawnSync(process.execPath, [SIGMA, 'compare-artboard', '--hub', hub, '--app', 'site', '--state', 'en-about--40x30--button'], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  // Cut at the page's corner, the dark button would be compared with the paper: it passes only at the instance's box.
+  assert.equal(result.stdout.split('\n').find((line) => line.startsWith('  texts:')), '  texts: 1 of 1 in place', result.stdout)
 })

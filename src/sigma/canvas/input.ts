@@ -34,7 +34,7 @@ const initDefaultLine = (text: string): number => {
 export async function canvasInputOf(app: HubApp, input: { platform: Platform; commit: string; at: string; fetch: CdnFetch; limits: CanvasLimits; also?: readonly ManifestStory[] }): Promise<CanvasInput> {
   const config = readBuildConfig(app.buildConfig)
   const manifest = readCaptureManifest(app.captureDir)
-  const code = await catalogFromCode(app, config)
+  const code = await catalogFromCode(app, config, input.platform === 'web' ? (input.also ?? []) : [])
   const stories = [...manifest.stories.filter((story) => story.platform === input.platform), ...(input.also ?? [])]
   const treeOf = readTreeOf(app.captureDir)
   const trees = new Map<string, CollectedTree>()

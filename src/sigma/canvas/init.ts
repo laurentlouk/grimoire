@@ -245,7 +245,8 @@ const captureWhat = (only: readonly string[] | null): string => (only === null ?
 /**
  * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
  * with its tree, as `sigma canvas` carries them through; and the states it cannot carry (no captured
- * result, or its tree gone), which `--only` would drop.
+ * result, or its tree gone), which `--only` would drop. On the web, a component's variant is drawn
+ * from the page it is seen on, never captured itself: it is carried with the pages.
  */
 function carriedThrough(app: HubApp, design: string, only: readonly string[]): { platform: Platform | null; carried: StoryResult[]; dropped: string[] } {
   const record = readCanvasRecord(design, app.name)
@@ -254,7 +255,7 @@ function carriedThrough(app: HubApp, design: string, only: readonly string[]): {
   const carried: StoryResult[] = []
   const dropped: string[] = []
   for (const state of record.states) {
-    if (only.includes(state.id)) continue
+    if (only.includes(state.id) || (record.platform === 'web' && state.kind === 'component')) continue
     const result = journal.get(state.id)
     if (result !== undefined && result.status === 'captured' && typeof result.tree === 'string' && existsSync(path.join(app.captureDir, result.tree))) carried.push(result)
     else dropped.push(state.id)

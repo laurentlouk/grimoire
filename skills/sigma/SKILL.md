@@ -44,6 +44,7 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 
 - **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state the canvas holds is carried through as it was drawn, from the tree the capture folder's journal keeps of it, whatever code that capture was taken from.
   - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`, or run init whole.
+  - On a web app, name pages: a component's variant is drawn from its page, never captured itself, and is carried with the pages.
 
 - **It needs main with a clean tree.** An app on another branch, or with uncommitted changes, is skipped with why.
 - **It captures each app whole once,** under the gate's lock: a React Native app on its devices, a web app in Chromium.
@@ -72,6 +73,9 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
   - Each captured page state is an artboard: each viewport, locale and data scenario the capture config names. It is the viewport wide and the whole page tall, at most 8,000 pt.
   - Its fonts and images are those the pages drew from the app's own server. The capture keeps them by content in the capture folder (`fonts/`, `assets/`) while the dev server runs, and the tree names them.
   - An image from another host follows the asset CDN rule below: the host is the web capture config's `assets.host`.
+- **A web app's components are found on its pages.** Each look of a component is a variant, told apart by its tree alone: its words and its pixels are aside, so a button in two locales is one variant.
+  - Each variant is its own state, `<page state>--<component>[-n]`, drawn at its first instance: its frame is that instance's box, its brief the instance's elements, named by their references in the page, with the page's screenshot.
+  - Its tree hash is the instance's, in its own frame's points: a component that only moves on the page keeps its drawing.
 - **Each element carries its reference** in `data-sigma-ref` once the model drew it. See "Copy for Claude".
 - **The Design System flags what the code could improve,** in each component's README and in the system's:
   - **Layer:** a component whose file imports one of a higher level (an atom using a molecule). The build config's `components.levels` order is the rank, low to high: atoms first. `other`, route pages and a level the config does not name are never flagged.

@@ -217,6 +217,20 @@
       "disposition": "unaffected",
       "why": "Collects the catalog's variant ids as the states a design may name: the pages', as before (W3).",
       "origin": "planned"
+    },
+    {
+      "id": "init-carried",
+      "target": "def:src/sigma/canvas/init.ts#carriedThrough",
+      "disposition": "change",
+      "why": "`--only` refused a web app's component variants, which no capture takes: they are carried with the pages (S3).",
+      "origin": "planned"
+    },
+    {
+      "id": "catalog-from-code",
+      "target": "def:src/sigma/build.ts#catalogFromCode",
+      "disposition": "change",
+      "why": "A web app's components are found on the pages carried from the journal too, else `--only` drops the variants of the pages it did not capture (S3).",
+      "origin": "planned"
     }
   ]
 }

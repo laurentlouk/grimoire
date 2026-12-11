@@ -59,7 +59,7 @@ Smallest first. Each slice's delta reach entries are listed by id.
 
 ### S3. A change reaches only its states
 
-- **Changed:** nothing new: S1 and S2 make the recapture, the gate, the refresh and `canvas --pr` work as they are.
+- **Changed:** `sigma init --only` on a web app. Its check that every other state can be carried refused the variants, which no capture takes, and the catalog was found on the manifest's pages alone. A variant is now carried with the pages, and `catalogFromCode` reads the carried pages too. The recapture, the gate, the refresh and `canvas --pr` work as they are: they share the rewrite.
 - **Done:** on the fixture, a change to one component rewrites the pages that show it and that component's variants, and every other file stays byte for byte. The refresh and `canvas --pr` give the same variant ids and hashes as init.
 - Delta reach: none changed. `rewrite`, `mcp`, `changes-canvas`, `today`, `recapture`, `refresh`, `pr` and `refs` are the readers this slice proves unaffected.
 

@@ -97,6 +97,7 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
 
 ## Edge cases and failure modes
 
+- **`sigma init --only` some pages:** the other pages are carried from the capture's journal, as on a native app. A component's variant is never captured itself: it is carried with the pages, and the catalog is found on the carried pages too (found while building S3: init refused, naming every variant, and the catalog read the manifest alone).
 - **A page taller than 8,000 pt:** cut to the cap, and its canvas page notes it (as today).
 - **A failed or quarantined page** (the owner's site's `/welcome` redirects; the scroll story and the Sanity pages are left out): no artboard, and the canvas page notes why, as for a native app.
 - **A component seen on many pages:** one variant per look. Its first page in capture order gives its id; the others are listed as where it is also seen.
@@ -143,4 +144,5 @@ It extends `docs/specs/2026-12-10-sigma-canvas-design.md` (the canvas spec) to w
   - `recapture.ts`, `gate/refresh.ts`, `canvas/pr.ts`: kind-agnostic; they read `sigma.json` and the trees.
   - `refs.ts`: already accepts `web`.
   - `reach.ts`, `design/check.ts`, `gate/others.ts`: read the catalog's variant ids as states to capture; those stay the pages' (W3).
+- **Changed by S3:** `canvas/init.ts` (`carriedThrough`: a web variant is carried with the pages), `build.ts` (`catalogFromCode` finds a web app's components on the carried pages too), `canvas/input.ts` (passes them).
 - **Board:** `build.ts` and the site read the web catalog. With W5 its variants are keyed by look alone; the board shows one variant where it showed one per pixel difference. That is S2's change, named in its PR.
