@@ -46,6 +46,7 @@ import { canvasInputOf, screenshotsOf } from './input.ts'
 import { baselineDirOf } from '../gate/baseline.ts'
 import { drawDirOf, keptPicturesFileOf, writeBriefs } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
+import { withPublished } from './publish.ts'
 import { designDirOf, earlierCanvasesOf, previousCanvasOf, readCanvasRecord } from './rewrite.ts'
 import { CANVAS_LIMITS, type CanvasLimits, type CanvasReport } from './types.ts'
 import { canvasPlatformOf, writeCanvas } from './writer.ts'
@@ -327,7 +328,8 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const earlier = earlierCanvasesOf(hub.design, app.name, platform)
   const output = writeCanvas(previous === null ? { ...input, earlier } : { ...input, previous, earlier })
   const target = path.join(hub.design, app.name)
-  initWriteWhole(target, output.files, options.pid, options.swapWait ?? 60_000, check)
+  // The record of what was published is no writer's: it is carried through (publish.ts).
+  initWriteWhole(target, withPublished(target, output.files), options.pid, options.swapWait ?? 60_000, check)
   const briefs = writeBriefs(app, target, output.briefs, screenshotsOf(app.captureDir, input.stories))
 
   // The pictures the capture took: measured, then deleted (spec D1), but the screenshots the briefs name.

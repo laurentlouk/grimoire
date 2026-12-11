@@ -816,6 +816,24 @@ test('a recapture after init rewrites only what a changed tree reaches: every ot
   assert.deepEqual(again.apps[0].canvas, { changed: [], written: [], removed: [], toDraw: ['atoms-pill--time'] })
 })
 
+test('published.json, the record of what was published, is carried through a recapture and a second sigma init byte for byte', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, design } = await initialisedOnFeature()
+  const record = '{"version":1,"system":{"slug":"sys-1"}}\n'
+  writeFileSync(path.join(design, 'published.json'), record)
+  const trees = structuredClone(TREES)
+  trees['atoms-pill--time'].children[0].style.backgroundColor = '#ff0000'
+  writeFileSync(path.join(app, PILL), `${readFileSync(path.join(app, PILL), 'utf8')}\n// red\n`)
+  const report = await recapture(hub, [PILL], redraw(dir, [], trees))
+  assert.deepEqual(report.apps[0].canvas.removed, [])
+  assert.equal(readFileSync(path.join(design, 'published.json'), 'utf8'), record)
+
+  // Back on main, init again, whole: the design folder is written whole, the record with it.
+  git(app, 'checkout', '-q', 'main')
+  git(app, 'branch', '-qD', 'pill-red')
+  await init(hub, initCapture(dir, app, []))
+  assert.equal(readFileSync(path.join(design, 'published.json'), 'utf8'), record)
+})
+
 test('a recapture never writes the design folder while another run holds it: refused past its wait, naming the holder, every file as it was; once the holder is done, it writes', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, design, was } = await initialisedOnFeature()
   const trees = structuredClone(TREES)

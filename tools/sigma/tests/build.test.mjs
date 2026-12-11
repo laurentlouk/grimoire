@@ -89,6 +89,7 @@ test('sigma with no command names every command', () => {
           "  gate             a PR's board captured against the baseline, published, and stamped on its committed tree",
           "  init             each app's Design System and screens written as Claude Design files, from one whole capture",
           "  install-browser  Playwright's Chromium, downloaded after a yes",
+          "  publish          each app's Design System and screens canvas planned for Claude Design, and each publish recorded",
           "  recapture        only the states a change reaches captured again, and the board's before and after",
           "  record           a data source's answers recorded once from a dev backend, after the owner's yes",
           "  setup            the hub's sigma files drafted from a discovery, after its questions",

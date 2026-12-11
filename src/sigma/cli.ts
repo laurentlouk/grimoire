@@ -85,6 +85,16 @@
 //        component's preview; once a model drew it there, its screen is listed as a copy
 //        (`copyOf`), for `sigma twins`. Exit 0, 2 on a bad call.
 //
+//  node tools/sigma/sigma.mjs publish --hub <dir> [--app <name>] [--json]
+//      → per app, its Design System and its screens canvas: the document recorded in
+//        published.json, and the files to send to it (changed since), in calls of at most 255
+//        paths and 15 MiB, the index last, the screens' index staged naming the published system.
+//        Exit 0, 1 when an app was skipped or a document refused, 2 on a bad call.
+//
+//  node tools/sigma/sigma.mjs publish --hub <dir> --app <name> --record --doc system|screens --slug <slug> --url <url> --version <id> [--plan <file>]
+//      → the document's publish recorded in published.json: with the plan the session sent, the
+//        hash of each file it listed. Exit 0, 1 when it fails, 2 on a bad call.
+//
 //  node tools/sigma/sigma.mjs twins --hub <dir> [--app <name>] [--json]
 //      → each screen story's drawing copied from its component's preview into its screen's frame
 //        still to draw, its links rewritten. Exit 0, 1 when an app was skipped, 2 on a bad call.
@@ -176,6 +186,7 @@ import { EXCERPT_LINES, REDACTED_LINE, briefFileOf, excerptOf, readBrief, safeAr
 import { TO_DRAW_MARK, artboardOfState, frameOf, frameToDraw, toDrawFrame } from './canvas/frames.ts'
 import { readCanvasRecord } from './canvas/rewrite.ts'
 import { formatTwins, runTwins, twinsOf } from './canvas/twins.ts'
+import { PUBLISH_DOCS, formatPublishPlan, planPublish, publishBatches, readPublished, recordPublish, withPublished, type PublishDoc, type PublishPlanApp } from './canvas/publish.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
 import { codeImprovements, renderedLookOf, styledBoxOf } from './canvas/improve.ts'
 import { CANVAS_LIMITS, type CanvasState } from './canvas/types.ts'
@@ -421,6 +432,7 @@ export { codeImprovements, renderedLookOf, styledBoxOf }
 // A model draws every frame (issue #283): its brief, the frames still to draw, the compare.
 export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
 export { formatTwins, runTwins, twinsOf }
+export { formatPublishPlan, planPublish, publishBatches, readPublished, recordPublish, withPublished }
 export { clearOtherPictures, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
 export { clearFolderLock, folderLockOf, procStatStart, procStatState, takeFolderLock }
@@ -1139,7 +1151,6 @@ function commandFlags(args: readonly string[], valued: readonly string[], bare: 
   return { given, switches }
 }
 
-/** A frame still to draw: its app, state and kind, its artboard (or preview) and its brief's index (null when none is written). */
 /**
  * A frame still to draw, with its artboard and its brief. `copyOf`: a screen story whose component's
  * preview holds its drawing, for `sigma twins` to copy, no model's to draw.
@@ -1224,6 +1235,45 @@ function twinsMain(args: string[]): number {
   }
 }
 
+const PUBLISH_USAGE =
+  'usage: sigma publish --hub <dir> [--app <name>] [--json]\n       sigma publish --hub <dir> --app <name> --record --doc system|screens --slug <slug> --url <url> --version <id> [--plan <file>]\n'
+
+/** `sigma publish`: what to send of each app's Design System and screens canvas; `--record`, what was sent. */
+function publishMain(args: string[]): number {
+  const flags = commandFlags(args, ['--hub', '--app', '--doc', '--slug', '--url', '--version', '--plan'], ['--json', '--record'])
+  const hub = flags?.given.get('--hub')
+  if (flags === null || hub === undefined) {
+    process.stderr.write(PUBLISH_USAGE)
+    return 2
+  }
+  const recording = flags.switches.has('--record')
+  const app = flags.given.get('--app')
+  const doc = flags.given.get('--doc')
+  const slug = flags.given.get('--slug')
+  const url = flags.given.get('--url')
+  const version = flags.given.get('--version')
+  const recordFlags = ['--doc', '--slug', '--url', '--version', '--plan'].filter((flag) => flags.given.has(flag))
+  if (recording ? app === undefined || slug === undefined || url === undefined || version === undefined || !PUBLISH_DOCS.some((name) => name === doc) || flags.switches.has('--json') : recordFlags.length > 0) {
+    process.stderr.write(PUBLISH_USAGE)
+    return 2
+  }
+  try {
+    if (recording && app !== undefined && slug !== undefined && url !== undefined && version !== undefined) {
+      const planFile = flags.given.get('--plan')
+      const plan = planFile === undefined ? null : (JSON.parse(readFileSync(planFile, 'utf8')) as PublishPlanApp[])
+      const record = recordPublish({ hub, app, doc: doc as PublishDoc, slug, url, version, plan })
+      process.stdout.write(`${app} ${doc}: recorded ${record.url} at version ${record.version}, ${Object.keys(record.files).length} ${Object.keys(record.files).length === 1 ? 'file' : 'files'}\n`)
+      return 0
+    }
+    const plan = planPublish({ hub, app: app ?? null })
+    process.stdout.write(flags.switches.has('--json') ? `${JSON.stringify(plan, null, 2)}\n` : formatPublishPlan(plan))
+    return plan.some((entry) => 'skipped' in entry || entry.docs.some((planned) => planned.refused !== undefined)) ? 1 : 0
+  } catch (error) {
+    process.stderr.write(`sigma publish: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 const COMPARE_ARTBOARD_USAGE = 'usage: sigma compare-artboard --hub <dir> --app <name> --state <id> [--insets <top>,<bottom>[,<left>,<right>]] [--json]\n'
 
 /** `sigma compare-artboard`: one frame drawn offline against its screenshot. `render` is for the tests. */
@@ -1261,6 +1311,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'init') return initMain(rest)
   if (command === 'to-draw') return toDrawMain(rest)
   if (command === 'twins') return twinsMain(rest)
+  if (command === 'publish') return publishMain(rest)
   if (command === 'compare-artboard') return compareArtboardMain(rest)
   if (command === 'recapture') return recaptureMain(rest, false)
   if (command === 'states') return recaptureMain(rest, true)
@@ -1269,7 +1320,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n  twins            each screen story's drawing copied from its component's preview into its screen\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  publish          each app's Design System and screens canvas planned for Claude Design, and each publish recorded\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n  twins            each screen story's drawing copied from its component's preview into its screen\n`,
   )
   return 2
 }

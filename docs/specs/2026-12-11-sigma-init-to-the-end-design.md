@@ -61,11 +61,13 @@ The owner ran init on a real app and published the result. Of 82 screens, 81 wer
   - `sigma publish --record --app <name> --doc system|screens --slug <slug> --url <url> --version <id>` records the publish.
 - **Where it is kept:** `sigma/design/<app>/published.json`, committed with the design folder. Per document: slug, url, version, when, and the sha256 of each file sent.
   - Only `sigma publish --record` writes it. `sigma init` writes the design folder whole and a rewrite removes every file the writer did not produce, so both carry `published.json` through, byte for byte.
-- The system's pictures and fonts go as files, as the type's format allows ("a file, or an upload the index names").
+- The system's pictures and fonts go as files. The type keeps a picture "as a file, or an upload the index names" (its `format.md`), and the previews link `../../assets/…`: a file is served there, an upload only at `/_blob/<id>`.
+- The plan names each type by its title ("Design System", "Design"): the skill finds its slug with `list_types`.
+- The files go in calls of at most 255 paths and 15 MiB (the types take 255 paths and 16 MiB a call).
 - A document deleted on claude.ai answers not found: the skill creates it again and records the new slug.
 - Rejected:
   - **The CLI calls the artifact server.** It has no credentials outside the session.
-  - **Each picture as an upload.** One more call per picture, for what a file does.
+  - **Each picture as an upload.** Every link of every preview and artboard would become `/_blob/<id>`, and the uploads take 25 files a call.
   - **`published.json` inside `sigma.json`.** `sigma.json` is rewritten whole by every rewrite.
 
 **D5. The cleanup deletes the pictures and the briefs, and keeps the trees.** *(owner)*

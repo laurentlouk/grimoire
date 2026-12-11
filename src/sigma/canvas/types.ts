@@ -107,3 +107,6 @@ export type CanvasReport = {
 export type CdnMissing = { address: string; why: string; states: string[] }
 
 export type CanvasOutput = { files: CanvasFile[]; report: CanvasReport; briefs: DrawBrief[] }
+
+/** The file beside `sigma.json` that records each document's publish to Claude Design (publish.ts). */
+export const PUBLISHED_FILE = 'published.json'

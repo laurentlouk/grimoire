@@ -140,16 +140,16 @@ export function runTwins(options: { hub: string; app: string | null }): TwinsApp
   })
 }
 
-const counted = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
+const twinsCount = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
 
 /** What `sigma twins` prints. */
 export function formatTwins(apps: readonly TwinsApp[]): string {
   return apps
     .map((app) => {
       if ('skipped' in app) return `${app.name}: skipped: ${app.skipped}\n`
-      const clauses = [app.copied.length === 0 ? 'copied nothing' : `copied ${counted(app.copied.length, 'drawing into its screen', 'drawings into their screens')}: ${app.copied.join(', ')}`]
-      if (app.waiting.length > 0) clauses.push(`${counted(app.waiting.length, "twin waits on its component's drawing", "twins wait on their component's drawing")}: ${app.waiting.join(', ')}`)
-      if (app.unplaced.length > 0) clauses.push(`${counted(app.unplaced.length, 'twin cannot be copied: its component is drawn in a box that is not its screen, and no brief places it', 'twins cannot be copied: their component is drawn in a box that is not their screen, and no brief places it')}: ${app.unplaced.join(', ')}: draw ${app.unplaced.length === 1 ? 'its screen' : 'their screens'}`)
+      const clauses = [app.copied.length === 0 ? 'copied nothing' : `copied ${twinsCount(app.copied.length, 'drawing into its screen', 'drawings into their screens')}: ${app.copied.join(', ')}`]
+      if (app.waiting.length > 0) clauses.push(`${twinsCount(app.waiting.length, "twin waits on its component's drawing", "twins wait on their component's drawing")}: ${app.waiting.join(', ')}`)
+      if (app.unplaced.length > 0) clauses.push(`${twinsCount(app.unplaced.length, 'twin cannot be copied: its component is drawn in a box that is not its screen, and no brief places it', 'twins cannot be copied: their component is drawn in a box that is not their screen, and no brief places it')}: ${app.unplaced.join(', ')}: draw ${app.unplaced.length === 1 ? 'its screen' : 'their screens'}`)
       if (clauses.length === 1 && app.copied.length === 0) clauses.push('every twin is drawn')
       // After "copied nothing", the reason; after what it copied, what it left.
       const [first, ...rest] = clauses
