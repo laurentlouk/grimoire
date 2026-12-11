@@ -513,7 +513,7 @@ export async function runRecapture(options: {
       reports.push({ ...report, captured: false, skipped: 'it has no capture config in the sigma block' })
       continue
     }
-    // The feature's pictures in place; each state before, as the app's canvas records it, else its tree now.
+    // Every other feature's pictures deleted, `pictures.json` naming this one's; each state before, as the app's canvas records it, else its tree now.
     useFeaturePictures(app.root, app.captureDir)
     const canvasRecord = readCanvasRecord(hub.design, app.name)
     const fonts = catalogFontsOf(catalogFile)

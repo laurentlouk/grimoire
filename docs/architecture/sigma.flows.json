@@ -194,13 +194,13 @@
     },
     {
       "id": "refreshed",
-      "label": "Main's baseline refreshed: the canvas drawn from main, the finished features' pictures deleted",
+      "label": "Main's baseline refreshed: the canvas drawn from main, every other branch's pictures deleted",
       "group": "merge",
       "end": true,
       "sources": [
-        "src/sigma/gate/refresh.ts:173-195",
-        "src/sigma/gate/refresh.ts:223-257",
-        "src/sigma/capture/pictures.ts:307-339"
+        "src/sigma/gate/refresh.ts:183-207",
+        "src/sigma/gate/refresh.ts:210-277",
+        "src/sigma/capture/pictures.ts:120-131"
       ]
     },
     {
@@ -209,10 +209,11 @@
       "group": "merge",
       "end": true,
       "sources": [
-        "src/sigma/capture/pictures.ts:248",
-        "src/sigma/capture/pictures.ts:284-300"
+        "src/sigma/capture/pictures.ts:84-131",
+        "src/sigma/gate/refresh.ts:172-180",
+        "src/sigma/gate/refresh.ts:245-250"
       ],
-      "note": "Forbidden by no-picture-past-feature. Reached: without gh, or when gh fails, a branch still here is kept with the note: cannot tell whether it merged, delete the branch or install gh."
+      "note": "Forbidden by no-picture-past-feature, and out of reach: the refresh runs on main's HEAD, and deletes the pictures of every other branch before it captures, merged or not, asking nobody. A capture on another branch deletes them too."
     },
     {
       "id": "canvas-busy",
@@ -222,7 +223,7 @@
         "src/sigma/canvas/rewrite.ts:177-202",
         "src/sigma/canvas/pr.ts:111-118",
         "src/sigma/recapture.ts:547-553",
-        "src/sigma/gate/refresh.ts:183-190"
+        "src/sigma/gate/refresh.ts:190-197"
       ]
     },
     {
@@ -235,7 +236,7 @@
         "src/sigma/canvas/init.ts:160-166",
         "src/sigma/canvas/pr.ts:111-118",
         "src/sigma/recapture.ts:547-553",
-        "src/sigma/gate/refresh.ts:183-190"
+        "src/sigma/gate/refresh.ts:190-197"
       ],
       "note": "Forbidden by one-writer-per-design-folder, and out of reach: init, a recapture, the pull request's canvas and the refresh each take the app's design folder lock (the changes canvas its own), and hold it through their commit."
     },
@@ -419,18 +420,7 @@
       "label": "you merge, then refresh main's baseline",
       "sources": [
         "src/sigma/cli.ts:902-998",
-        "src/sigma/gate/refresh.ts:173-195"
-      ]
-    },
-    {
-      "from": "canvas-committed",
-      "to": "old-pictures",
-      "by": "user",
-      "label": "you merge, then refresh main's baseline",
-      "when": "gh is missing or cannot answer, and the merged branch is still here",
-      "sources": [
-        "src/sigma/capture/pictures.ts:248",
-        "src/sigma/capture/pictures.ts:293-297"
+        "src/sigma/gate/refresh.ts:183-207"
       ]
     },
     {
@@ -457,7 +447,7 @@
   "rules": [
     {
       "id": "no-picture-past-feature",
-      "says": "No picture is kept past its feature: once its pull request is merged or closed, the refresh deletes its pictures (canvas spec D1)",
+      "says": "No picture is kept past its feature: a capture folder keeps only the checked-out branch's pictures, so a capture on another branch, and the refresh on main, delete every other branch's (canvas spec D1)",
       "never": [
         "old-pictures"
       ]
@@ -509,6 +499,7 @@
     "the preview recapture: the few states that show a change first",
     "the gate refusing a dirty tree, and the hook that blocks opening a pull request without a stamp",
     "the other open pull requests badged on the board",
-    "comparing two captures, and explaining each difference"
+    "comparing two captures, and explaining each difference",
+    "going back to a branch whose pictures a capture on another branch deleted: it is captured again"
   ]
 }

@@ -65,7 +65,7 @@ export function resumes(app: HubApp, versionKey: string): boolean {
   }
 }
 
-/** Marks the capture about to start in the app's folder: of the code `versionKey`, with its capture config; its feature's pictures put in place first. */
+/** Marks the capture about to start in the app's folder: of the code `versionKey`, with its capture config; every other feature's pictures deleted first, `pictures.json` naming its own (capture/pictures.ts). */
 export function markCapture(app: HubApp, versionKey: string, at: string): void {
   if (app.captureConfig === null) return
   useFeaturePictures(app.root, app.captureDir)

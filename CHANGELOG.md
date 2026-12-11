@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.121.0 — Sigma keeps only the checked-out branch's pictures
+
+A capture folder keeps the pictures and clips of the app's checked-out branch, and no other's. The canvas, committed in the hub, keeps the design across branches, so the old per-branch store is gone (the owner's call, canvas spec D1).
+
+- **A capture on another branch deletes the last branch's pictures.** Before, they were set aside under `features/<branch>/` and put back when you switched back. Now going back to a branch means capturing it again.
+- **`sigma baseline --refresh` asks nobody.** It runs on main's HEAD, so every feature branch's pictures are another branch's: it deletes them first, before its own capture would, and its report names them. It reads each app again once it holds the gate lock, and an app whose repo left main meanwhile keeps its pictures. Before, it asked `gh` whether each branch's pull request had merged. Without `gh`, a merged branch still here kept its pictures, with a note.
+- **Older capture folders are cleaned on the next capture or refresh.** What earlier versions set aside under `features/` is deleted. Pictures no `pictures.json` names are the checked-out branch's. Slice 2's mark keeps them only when it names that branch's safe name. A `pictures.json` that cannot be read names nobody, so its pictures are deleted. The mark is now written through a temp renamed into place.
+- **Switch branch once the model pass is done.** The screenshots a recapture keeps for the frames to draw go with their branch. When one is gone, `sigma compare-artboard` now says that a capture on another branch may have deleted it.
+- **`capture/pictures.ts`** goes from 342 lines to 136. `featureDone`, `deleteDonePictures` and `featureFolder` are gone, with the refresh's `gh` option.
+- **The Sigma user flows map** keeps its rule "no picture past its feature", reworded to the decision. It no longer breaks: all four maps pass, every rule holding.
+
+**Tests:**
+- `tools/sigma/tests/pictures.test.mjs`, rewritten:
+  - a capture on another branch deletes the last one's pictures and clips, and going back does not bring them back;
+  - unmarked and slice 2 pictures;
+  - `features/` deleted whole;
+  - a deletion that stopped part way;
+  - a `pictures.json` that cannot be read;
+  - the refresh on main, deleting a merged branch's pictures and keeping main's;
+  - a detached HEAD;
+  - outside git.
+- `canvas-commit.test.mjs`:
+  - a merged branch kept here loses its pictures in the refresh, with no `gh`, and the refresh reports them;
+  - an app whose repo leaves main while the refresh waits for the gate lock keeps its pictures.
+- `init.test.mjs` and `gate.test.mjs` expect the deletion where they expected the set-aside.
+
 ## 0.120.0 — Grimoire's own user flows
 
 Grimoire maps what a person goes through when they use it. There are four user flows maps: the graph page draws them in its User flows tab, and `graph.mjs flows check` checks them against the code.

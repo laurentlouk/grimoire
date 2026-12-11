@@ -38,7 +38,9 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
 - Main's baseline keeps no pictures: the Claude Design files in git, and a hash of each state's tree.
 - "Changed" means the tree changed, no longer the pixels.
 - During a feature, Sigma takes the pictures and clips it needs: previews, videos, the gate. They live in the feature's capture folder, never in git.
-- **They are deleted when the feature is done:** its PR merged or closed. `sigma baseline --refresh` deletes them (D6).
+- **A capture folder keeps only the checked-out branch's pictures.** *(owner, 2026-12-11)* A capture on another branch deletes the last branch's, and so does `sigma baseline --refresh`, which runs on main (D6). Nobody asks GitHub whether a branch merged. Going back to a branch means capturing it again. The canvas, committed in the hub, keeps the design across branches.
+  - It replaces "deleted when the feature is done: its PR merged or closed". That needed `gh`: without it, a merged branch still checked out here kept its pictures with a note.
+  - Rejected: **each branch's pictures set aside and put back on a switch** (0.95.0, the GitHub check 0.97.0). It saved a recapture, at the cost of a GitHub call per branch and two old folder formats to read.
 - **A capture still takes screenshots.** It knows a screen is ready when two screenshots in a row are identical (`src/sigma/capture/settle.ts:38`, `loop.ts:208`). Those stay in memory.
 - Rejected:
   - **No screenshots at all** (settle by the tree alone). It fails where pixels move and the tree does not: an image loading, an animation.
@@ -110,7 +112,7 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
   - Main has other changes: it rewrites those artboards.
   - The PR was closed unmerged: it regenerates them back to main.
   - So the canvas never stays ahead of the code.
-  - It also deletes the pictures of features that are done (D1).
+  - It also deletes the pictures of every branch but main's (D1).
 - Rejected:
   - **A hub PR per refresh.** A generated file has nothing to review.
   - **The owner commits by hand.** The files would drift between merges.
@@ -214,7 +216,6 @@ The draft read to the owner had five slices. D10 and D2's check, decided after i
 ## Questions still owned by the owner
 
 - The fidelity threshold for "approximate" (S7). It is chosen from S1's and S7's measurements and confirmed by the owner then. Issue #283 set the compare's target at 1.5% from a fixture's measurement; the owner confirms it on the app's own screens.
-- Whether a feature's pictures should go sooner than "PR merged or closed", for instance right after video out.
 
 ## Self-answered questions
 

@@ -230,9 +230,6 @@ export const fakeGh = (prs, calls = []) => async (args, cwd) => {
 
 export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
 
-/** The folder a feature's pictures are set aside in (capture/pictures.ts), written out here on its own: its safe name, a dash, 8 hex of its exact name's sha256. */
-export const featureFolderOf = (feature) => `${feature.replace(/[^A-Za-z0-9._-]/g, '-')}-${createHash('sha256').update(feature).digest('hex').slice(0, 8)}`
-
 /** The fixture web app in a git repo of its own, on a feature branch one commit past main, and a hub over it (app `site`): no baseline. */
 export function webHubOver() {
   const app = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-gate-web-')), 'site')

@@ -320,6 +320,28 @@ test('a PR committed with yes, then closed unmerged: the refresh writes its artb
   for (const left of ['images', 'clips', 'pictures.json', 'features']) assert.equal(existsSync(path.join(dir, left)), false, left)
 })
 
+test('the refresh leaves the pictures of an app whose repo left main while it waited for the gate lock', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await canvasHub()
+  git(app, 'branch', '-q', 'home-warmer')
+  // main's own pictures, as a capture on main leaves them.
+  mkdirSync(path.join(dir, 'images'), { recursive: true })
+  writeFileSync(path.join(dir, 'images', 'main-shot.png'), 'main')
+  writeFileSync(path.join(dir, 'pictures.json'), `${JSON.stringify({ version: 2, feature: 'main' })}\n`)
+  // Another gate holds the lock; while this refresh waits, the app repo moves to a branch, then the lock is freed.
+  const lockDir = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-canvas-lock-')), 'gate.lock')
+  mkdirSync(lockDir)
+  writeFileSync(path.join(lockDir, 'owner'), `${JSON.stringify({ pid: 999999, hub, since: REFRESH_AT.toISOString() })}\n`)
+  const sleep = async () => {
+    git(app, 'checkout', '-q', 'home-warmer')
+    rmSync(lockDir, { recursive: true, force: true })
+  }
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ lockDir, lockWait: 60, isAlive: () => true, sleep }) })
+  assert.equal(report.status, 'done', report.message)
+  assert.deepEqual([report.pictures, report.notes], [[], []])
+  assert.deepEqual(readFileSync(path.join(dir, 'images', 'main-shot.png'), 'utf8'), 'main')
+  assert.deepEqual(readJson(path.join(dir, 'pictures.json')), { version: 2, feature: 'main' })
+})
+
 test('a hub with other staged changes: sigma canvas refuses and writes nothing; the refresh rewrites the canvas but commits nothing, saying why', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, design, main } = await canvasHub()
   writeFileSync(path.join(hub, 'notes.md'), 'owner notes\n')
@@ -334,12 +356,10 @@ test('a hub with other staged changes: sigma canvas refuses and writes nothing; 
   // Merged, its branch kept: the refresh draws main's new home, and leaves the commit to the owner.
   git(app, 'checkout', '-q', 'main')
   git(app, 'merge', '-q', '--no-ff', '-m', 'merge home-warmer', 'home-warmer')
-  const calls = []
-  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: captureAtHead(dir, app, WARMER), gh: fakeGh([{ number: 9, state: 'MERGED' }], calls) }) })
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: captureAtHead(dir, app, WARMER) }) })
   assert.equal(report.status, 'done', report.message)
   assert.deepEqual(report.commit, { refused: `${refusal}: the canvas is written, not committed` })
-  // gh, asked in the app repo, says its PR merged: its pictures go, though the branch is still here.
-  assert.deepEqual(calls, [{ args: ['pr', 'list', '--state', 'all', '--head', 'home-warmer', '--json', 'state,mergedAt,headRefOid,number'], cwd: app }])
+  // The refresh runs on main: the merged branch's pictures go, though the branch is still here, and nobody asks GitHub.
   assert.deepEqual(report.pictures, [{ name: 'mobile', deleted: ['home-warmer'] }])
   assert.deepEqual(differing(design, main), HOME_FILES)
   assert.equal(git(hub, 'rev-parse', 'HEAD'), head)
@@ -399,7 +419,7 @@ test('`sigma baseline --refresh` prints the canvas it drew again, the pictures i
       [
         `mobile: baseline already at main's ${main}: nothing to refresh`,
         'mobile: canvas: drawn again from main: changed: screens-home--default; 2 files written, 0 removed',
-        'mobile: pictures deleted, their feature done: home-warmer',
+        'mobile: pictures deleted, of branches not checked out: home-warmer',
         `committed ${git(hub, 'rev-parse', 'HEAD').slice(0, 7)} in ${hub}: sigma: canvas of mobile at ${main} (main)`,
         '',
       ].join('\n'),

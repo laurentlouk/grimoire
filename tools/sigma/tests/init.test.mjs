@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mjs'
-import { appRepo, featureFolderOf, git, versionKeyOf } from './gate-support.mjs'
+import { appRepo, git, versionKeyOf } from './gate-support.mjs'
 import { AT, CDN, CDN_A, FONT, TITLES, TREES, WINDOW, bytesUnder, captureArgs, cdnFetch, filesUnder, init, json, initApp, initCapture, initHub, node, redraw, DRAWN_HOME, DRAWN_PILL, briefIn, drawAll, drawFrameIn, renderValsOf, sha256, text, treeHash } from './canvas-support.mjs'
 
 
@@ -877,22 +877,23 @@ test('a pixel-only change counts as changed: a texture replaced under the same n
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'draw', 'pictures.json'), 'utf8')).pictures.includes(after), true)
 })
 
-test('the pictures a recapture takes are its feature’s: in the capture folder while it runs, set aside by name when another feature captures, never in the baseline', { skip: NEEDS_DEPS }, async () => {
+test('the pictures a recapture takes are its feature’s: in the capture folder while it is checked out, deleted when another feature captures, never in the baseline', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir } = await initialisedOnFeature()
   const trees = structuredClone(TREES)
   trees['atoms-pill--time'].children[0].style.backgroundColor = '#ff0000'
   await recapture(hub, [PILL], redraw(dir, [], trees))
   assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'pictures.json'), 'utf8')), { version: 2, feature: 'pill-red' })
   assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time-after.png', 'screens-home--default-after.png'])
-  // Another feature captures: the first one's pictures are set aside under its name, for the refresh to delete.
+  // Another feature captures: the first one's pictures are deleted.
   git(app, 'checkout', '-qb', 'home-warmer')
   await recapture(hub, [HOME], redraw(dir, [], TREES))
   assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'pictures.json'), 'utf8')), { version: 2, feature: 'home-warmer' })
-  assert.deepEqual(readdirSync(path.join(dir, 'features', featureFolderOf('pill-red'), 'images')).sort(), ['atoms-pill--time-after.png', 'screens-home--default-after.png'])
+  assert.equal(existsSync(path.join(dir, 'features')), false)
   assert.deepEqual(readdirSync(path.join(dir, 'images')), ['screens-home--default-after.png'])
-  // Back on the first: its pictures are put back.
+  // Back on the first: only what this recapture takes again, the second's deleted in turn.
   git(app, 'checkout', '-q', 'pill-red')
   await recapture(hub, [PILL], redraw(dir, [], trees))
-  assert.deepEqual(readdirSync(path.join(dir, 'features')), [featureFolderOf('home-warmer')])
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'pictures.json'), 'utf8')), { version: 2, feature: 'pill-red' })
   assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time-after.png', 'screens-home--default-after.png'])
+  assert.equal(existsSync(path.join(dir, 'features')), false)
 })
