@@ -90,8 +90,10 @@ export type WebFont = {
   family: string
   weight: number
   italic: boolean
-  /** The file in the capture folder: `fonts/<sha256-16>.<ext>`. */
+  /** The file in the capture folder (`fonts/<sha256-16>.<ext>`); when `why` is set, the URL it was loaded from. */
   file: string
+  /** Why the face was not kept (another host, not a font, past 8 MB); absent when it was. */
+  why?: string
 }
 
 /**

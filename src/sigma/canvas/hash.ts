@@ -104,6 +104,8 @@ export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fo
   const trees = [...input.trees]
   const web = trees.some((tree) => tree.web !== undefined)
   const declared = web ? webFontsOf(trees) : input.fonts
+  // A face the capture did not keep: its URL, with why.
+  const webFontWhy = new Map(trees.flatMap((tree) => (tree.web?.fonts ?? []).flatMap((font) => (font.why === undefined ? [] : [[font.file, font.why] as const]))))
   const sizeOf = textureSizeIn(app.root, input.assetsDir)
   const imageOf = bundledImagesIn(app.root, input.assetsDir)
   const assets = new Map<string, { bytes: Buffer; width: number; height: number; among?: string[] } | null>()
@@ -121,8 +123,10 @@ export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fo
   // a web page's is the capture folder's.
   const fonts = new Map<string, Buffer | string>()
   for (const font of declared) {
+    const why = web ? webFontWhy.get(font.file) : undefined
     const file = path.join(web ? app.captureDir : app.root, font.file)
-    if (!existsSync(file)) fonts.set(font.file, web ? 'not in the capture folder: capture the app again' : 'not found in the app')
+    if (why !== undefined) fonts.set(font.file, why)
+    else if (!existsSync(file)) fonts.set(font.file, web ? 'not in the capture folder: capture the app again' : 'not found in the app')
     else if (statSync(file).size > MAX_FONT_BYTES) fonts.set(font.file, `${statSync(file).size} bytes, past the ${MAX_FONT_BYTES} a font may be`)
     else fonts.set(font.file, readFileSync(file))
   }

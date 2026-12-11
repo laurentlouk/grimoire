@@ -49,6 +49,12 @@ const writeOnce = (file: string, bytes: Buffer): void => {
   writeWhole(file, bytes)
 }
 
+/**
+ * A file a web page drew from the app's own server (drivers/web/kept.ts): `assets/` or `fonts/` of
+ * the capture folder, named by its content, written once.
+ */
+export const writeKeptFile = (dir: string, folder: 'assets' | 'fonts', name: string, bytes: Buffer): void => writeOnce(path.join(dir, folder, name), bytes)
+
 export const createFsStore = (dir: string): ResultStore => ({
   read(platform, id) {
     const file = path.join(dir, 'results', platform, `${id}.json`)
