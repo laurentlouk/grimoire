@@ -182,6 +182,32 @@ const GARDEN_SIGMA = 'sigma/design/garden/sigma.json'
   eq(json(cli('check', other, '--hub', hub, '--json')).warnings, [`design.json: boards["Main.dc.html"]: sigma://orchard/ios/x: the hub's sigma block has no app orchard`, `design.json: boards["Today.dc.html"]: sigma://garden/ios/screens-reminders--default: ${noCanvas}`], 'an app the hub does not list is a warning')
 }
 
+// ── a nested changes canvas ──
+console.log('a nested changes canvas')
+{
+  // the changes canvas video out writes under changes/: a canvas of its own, checked as one, never packed with the folder
+  const PACKED = ['project/Main.dc.html', 'project/Today.dc.html', 'project/canvas.json', 'project/ds/garden/components/bundle.js', 'project/ds/garden/tokens.css', 'project/ds/garden/tokens.json']
+  const changes = (d) => {
+    write(d, 'changes/canvas.json', JSON.stringify({ v: 3, boards: { 'shop.home.after.dc.html': { x: 0, y: 0, w: 390, h: 844 } }, order: ['shop.home.after.dc.html'] }))
+    write(d, 'changes/design.json', JSON.stringify({ schema: 1, spec: null, canvas: null, assets: {}, boards: { 'shop.home.after.dc.html': { role: 'new', state: null, route: null } } }))
+    write(d, 'changes/shop.home.after.dc.html', '<!doctype html>\n<x-dc>\n<div>Home</div>\n</x-dc>\n')
+  }
+  const dir = folder(changes)
+  const r = cli('check', dir, '--json')
+  eq([r.code, json(r).faults], [0, []], 'a sound changes/ checks clean, with the folder around it')
+  const stray = folder((d) => { changes(d); write(d, 'changes/stray.dc.html', '<x-dc><div></div></x-dc>') })
+  const s = cli('check', stray, '--json')
+  eq([s.code, json(s).faults], [1, ['changes/stray.dc.html: not listed in canvas.json (every .dc.html shows on the canvas)']], 'a fault inside changes/ is named from the outer folder')
+  const p = cli('pack', dir, join(TMP, 'out-changes'))
+  eq([p.code, json(p).files], [0, PACKED], 'the outer pack leaves changes/ out')
+  // a write killed midway leaves its dot folders: neither checked nor packed
+  const left = folder((d) => { changes(d); write(d, '.changes.part-4242/stray.dc.html', '<x-dc><div></div></x-dc>'); write(d, '.changes.old-4242/canvas.json', '{') })
+  const l = cli('check', left, '--json')
+  eq([l.code, json(l).faults], [0, []], 'a leftover temp folder of the changes canvas is not checked')
+  const lp = cli('pack', left, join(TMP, 'out-left'))
+  eq([lp.code, json(lp).files], [0, PACKED], 'nor packed')
+}
+
 // ── pack and record ──
 console.log('pack and record')
 {

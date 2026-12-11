@@ -178,6 +178,7 @@ export const NO_RING = {
   whole: 'more than half the picture differs: the whole screen changed',
   clip: 'a clip: there are no two pictures to compare',
   two: 'two screens, not one before and after: nothing to compare',
+  notDrawn: 'an artboard could not be drawn',
 } as const
 /** A screen's ring, as the report gives it: the box around what changed, in the picture's own pixels, or why there is none. */
 export type Ring = { x: number; y: number; w: number; h: number } | { why: string }
@@ -261,6 +262,29 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 export const STILLS_PAN_RATIO = 3
 /** The largest picture a page carries (16 MB): a larger one is an empty frame that says so, never base64 in the page. */
 export const STILLS_MAX_BYTES = 16 * 1024 * 1024
+/**
+ * Draws an artboard of a Claude Design canvas (a `.dc.html` file, loaded from the disk) as the canvas
+ * draws it, with no runtime: the frames of a stills scene from the changes canvas (spec D5 of the
+ * sigma-canvas design). Run in the artboard's page once it has loaded. A model drew its frame in
+ * plain markup, its styles inline (skills/sigma/draw.md): no instance to mount, no script to run.
+ * The helmet's styles go to the head. It waits for the fonts and the pictures, and resolves to the
+ * size of the artboard's first element, its frame: what the render then takes a picture of.
+ */
+export const ARTBOARD_SCRIPT = `(async () => {
+  const dc = document.querySelector('x-dc')
+  if (!dc) throw new Error('no <x-dc>: not an artboard')
+  for (const helmet of [...dc.querySelectorAll('helmet')]) {
+    for (const child of [...helmet.children]) document.head.appendChild(child)
+    helmet.remove()
+  }
+  if (!dc.firstElementChild) throw new Error('its <x-dc> holds no frame: not an artboard')
+  dc.style.display = 'contents'
+  await document.fonts.ready
+  await Promise.all([...document.images].map((img) => (img.complete ? null : new Promise((done) => { img.onload = img.onerror = done }))))
+  const box = dc.firstElementChild.getBoundingClientRect()
+  return { w: Math.ceil(box.width), h: Math.ceil(box.height) }
+})()`
+
 /** Seconds after a full-length page shows when it starts to pan, and before its beat ends when it stops; the shortest pan. */
 const PAN_LEAD = 0.3
 const PAN_TAIL = 0.6
@@ -329,9 +353,13 @@ export function pngSize(bytes: Buffer): { width: number; height: number } | null
 }
 
 /** A stills side's picture: carried in the page, with its size (null: not a PNG), the frame it fills (null: the area's, its size unknown) and whether it pans; or the reason it is not carried. */
-type Shot = { img: string; size: { width: number; height: number } | null; box: Box | null; pan: boolean } | { why: string }
+type Shot = { img: string; size: { width: number; height: number } | null; box: Box | null; pan: boolean } | { why: string; ring?: string }
 
-function shotOf(file: string | undefined, area: Box): Shot {
+/** The label of a stills side whose artboard could not be drawn, before why. */
+export const ARTBOARD_NOT_DRAWN = 'Not drawn'
+
+function shotOf(file: string | undefined, area: Box, notDrawn?: string): Shot {
+  if (notDrawn !== undefined) return { why: notDrawn, ring: NO_RING.notDrawn }
   if (file === undefined) return { why: '' }
   if (statSync(file).size > STILLS_MAX_BYTES) return { why: `The picture is over ${STILLS_MAX_BYTES / 1024 / 1024} MB: too large to show` }
   const bytes = readFileSync(file)
@@ -411,8 +439,8 @@ function screenOf(heading: string, r: Reveals, why: string, shot: string, tags: 
 
 /** Why a stills scene has no ring, as far as its scene and files tell (the page tells the rest); null: the page compares them. */
 function ringWhy(s: StillsScene, a: Shot, z: Shot): string | null {
-  if ('why' in a) return a.why ? NO_RING.large : NO_RING.noBefore
-  if ('why' in z) return z.why ? NO_RING.large : NO_RING.noAfter
+  if ('why' in a) return a.ring ?? (a.why ? NO_RING.large : NO_RING.noBefore)
+  if ('why' in z) return z.ring ?? (z.why ? NO_RING.large : NO_RING.noAfter)
   if (s.ring === false) return NO_RING.two
   if (a.pan || z.pan) return NO_RING.pans
   if (a.size && z.size && (a.size.width !== z.size.width || a.size.height !== z.size.height)) return NO_RING.size
@@ -421,8 +449,8 @@ function ringWhy(s: StillsScene, a: Shot, z: Shot): string | null {
 
 /** A stills scene's pictures, and the frames they fill: each its own, or the other's when it has no picture, else the area. */
 function stillsShots(t: Timed, area: Box): { a: Shot; z: Shot; aBox: Box; zBox: Box } {
-  const file = (slot: string) => t.stills?.find((k) => k.slot === slot)?.file
-  const [a, z] = [shotOf(file('a'), area), shotOf(file('b'), area)]
+  const side = (slot: string) => t.stills?.find((k) => k.slot === slot)
+  const [a, z] = [shotOf(side('a')?.file, area, side('a')?.why), shotOf(side('b')?.file, area, side('b')?.why)]
   const own = (x: Shot): Box | null => ('img' in x ? (x.box ?? area) : null)
   return { a, z, aBox: own(a) ?? own(z) ?? area, zBox: own(z) ?? own(a) ?? area }
 }

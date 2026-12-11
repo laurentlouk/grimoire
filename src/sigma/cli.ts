@@ -167,7 +167,7 @@ import { hubApp, readHub } from './hub.ts'
 import { formatInitCleanup, formatInitReport, framesToDraw, runInit, runInitCleanup } from './canvas/init.ts'
 import { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, checkTexts, compareArtboard, diffArtboard, formatArtboardCompare, parseInsets, playwrightRender, type ArtboardRender } from './canvas/artboard-compare.ts'
 import { EXCERPT_LINES, REDACTED_LINE, briefFileOf, excerptOf, readBrief, safeAreaInsetsOf } from './canvas/brief.ts'
-import { artboardOfState, frameOf, frameToDraw } from './canvas/frames.ts'
+import { TO_DRAW_MARK, artboardOfState, frameOf, frameToDraw, toDrawFrame } from './canvas/frames.ts'
 import { readCanvasRecord } from './canvas/rewrite.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
 import { codeImprovements, renderedLookOf, styledBoxOf } from './canvas/improve.ts'
@@ -182,7 +182,8 @@ import { appDataForCapture, dataSourceId, isDataSource, noSeamAdvice, parseDataB
 import { redactAnswers, scanForPersonalData } from './data/pii.ts'
 import { recordedFrom, recordingRefusal, startRecordingProxy } from './data/record.ts'
 import { runRecordCommand } from './data/record-command.ts'
-import { gateLockDir, lockHolderText, processAlive, takeGateLock } from './gate/lock.ts'
+import { gateLockDir, lockHolderText, takeGateLock } from './gate/lock.ts'
+import { clearFolderLock, folderLockOf, procStatStart, procStatState, processAlive, processStartOf, takeFolderLock } from './gate/run-lock.ts'
 import { checkSelected, runGate, type GateReport } from './gate/gate.ts'
 import { publishBoard, urlSlug, type Exec, type ExecResult } from './gate/publish.ts'
 import { changesSince, excludeLocally, mergeBase, repoState, textAt } from './gate/repo.ts'
@@ -412,9 +413,10 @@ export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit,
 // The code-improvement report (spec D9): what the Design System flags.
 export { codeImprovements, renderedLookOf, styledBoxOf }
 // A model draws every frame (issue #283): its brief, the frames still to draw, the compare.
-export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
+export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
 export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
-export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
+export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
+export { clearFolderLock, folderLockOf, procStatStart, procStatState, takeFolderLock }
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
 

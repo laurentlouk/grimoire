@@ -1,15 +1,16 @@
 // grimoire · video out rendered: the skeleton `reel facts out` writes for a rough run, its words filled
 // with placeholders, holds under `reel narrated`, then renders with Chrome and FFmpeg into an MP4
 // whose ten chapters and duration ffprobe reads back. Its screens chapter, from the fixture Sigma
-// recapture (the fake `sigma` of sigma-screens.test.mjs), renders full frame: the changed state wipes
-// to its after and its ring is drawn, its clip plays in the after's place, and the new state shows
-// alone. It drives a browser and an encoder: it runs alone, after the other test files
+// recapture (the fake `sigma` of sigma-screens.test.mjs) and the model pass (the fixture's drawings, then
+// --drawn), renders full frame from the changes canvas:
+// each artboard drawn as the render starts, the changed screen wipes to its after and its ring is
+// drawn, its clip plays in the after's place, the new screen shows alone, and no picture is kept. It drives a browser and an encoder: it runs alone, after the other test files
 // (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/video-out-render.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { CHROME, FIXTURES, HAS_FFMPEG, needs, probe, renderEnv, runCli, temp } from './support.mjs'
 
@@ -65,13 +66,17 @@ function git(cwd, ...args) {
 }
 
 /**
- * The fixture recapture, as sigma-screens.test.mjs sets it up: a hub whose shop app is a repo on the
- * run branch, its board captured before the run (the summary and the cart), the clean run landed
- * there, and the fake `sigma` that copies the fixture capture. Its summary changed and has a clip;
- * its promo code is a new state.
+ * The fixture recapture, as sigma-screens.test.mjs sets it up: a hub in git holding main's app canvas,
+ * whose shop app is a repo on the run branch, its board captured before the run (the summary and the
+ * cart), the clean run landed there, and the fake `sigma` that copies the fixture capture and writes
+ * the branch's canvas, its changed frames left to draw. Its summary changed and has a clip; its promo
+ * code is a new state.
  */
 function sigmaFixture() {
   const hub = temp('hub')
+  git(hub, 'init', '-q', '-b', 'main')
+  writeFileSync(path.join(hub, '.gitignore'), '/shop/\n/sigma/captures/\n')
+  cpSync(path.join(FIXTURES, 'sigma', 'design', 'main'), path.join(hub, 'sigma', 'design'), { recursive: true })
   const shop = path.join(hub, 'shop')
   mkdirSync(path.join(shop, 'src'), { recursive: true })
   git(shop, 'init', '-q', '-b', 'main')
@@ -88,6 +93,8 @@ function sigmaFixture() {
   const story = (id, title, name, hash) => ({ id, title, name, level: 'screen', platform: 'ios', status: 'captured', image: { hash, width: 9, height: 16 }, failure: null, clip: null })
   const board = [story('checkout--summary', 'Checkout', 'Summary', '51174918fc0d1b7e'), story('cart--empty', 'Cart', 'Empty', 'a116d80a41fe6372')]
   writeFileSync(path.join(hub, 'sigma', 'captures', 'shop', 'manifest.json'), JSON.stringify({ version: 1, stories: board }))
+  git(hub, 'add', '.')
+  git(hub, 'commit', '-q', '-m', "main's canvas")
   const run = path.join(temp('runs'), CLEAN)
   cpSync(path.join(FIXTURES, 'runs', CLEAN), run, { recursive: true })
   const landed = path.join(run, 'landed.jsonl')
@@ -105,16 +112,25 @@ function sigmaFixture() {
     REEL_WAIT_TIMEOUT: '',
     FAKE_SIGMA_CAPTURE: path.join(FIXTURES, 'sigma', 'capture'),
     FAKE_SIGMA_STATES: JSON.stringify(states),
+    FAKE_SIGMA_DESIGN: path.join(FIXTURES, 'sigma', 'design', 'branch'),
     SIGMA_GATE_LOCK_DIR: path.join(temp('lock'), 'gate.lock'),
   }
   return { hub, run, recap, env }
 }
 
-test('video out\'s screens chapter, from the fixture Sigma recapture: full frame, the wipe and its ring, the clip in the after\'s place, the new state alone', { skip, timeout: 600000 }, async () => {
+test('video out\'s screens chapter, from the changes canvas: its artboards drawn as the render starts, the wipe and its ring, the clip in the after\'s place, the new state alone, no picture kept', { skip, timeout: 600000 }, async () => {
   const { hub, run, recap, env } = sigmaFixture()
   const root = temp('video-out-screens')
-  const facts = await runCli(['facts', 'out', '--run', run, '--root', root, '--recap', recap, '--sigma', hub], env)
+  const design = path.join(root, 'docs', 'specs', '2026-12-10-shop.design')
+  const args = ['facts', 'out', '--run', run, '--root', root, '--recap', recap, '--sigma', hub, '--design', design]
+  const facts = await runCli(args, env)
   assert.equal(facts.code, 0, facts.stderr)
+  // the session's model pass: the fixture's drawings of the frames the recapture left to draw, then --drawn
+  assert.match(facts.stderr, /reel: to draw: shop\/checkout--summary/)
+  const frames = path.join(hub, 'sigma', 'design', 'shop', 'screens', 'project')
+  for (const file of ['checkout--summary.dc.html', 'checkout--promo.dc.html']) cpSync(path.join(FIXTURES, 'sigma', 'design', 'drawn', 'shop', 'screens', 'project', file), path.join(frames, file))
+  const drawn = await runCli([...args, '--drawn'], env)
+  assert.equal(drawn.code, 0, drawn.stderr)
   const dir = path.join(root, '.grimoire', 'reels', `${CLEAN}-out`)
   const skeleton = JSON.parse(readFileSync(path.join(dir, 'skeleton.json'), 'utf8'))
   const reel = structuredClone(skeleton)
@@ -130,13 +146,19 @@ test('video out\'s screens chapter, from the fixture Sigma recapture: full frame
   const r = await runCli(['render', path.join(dir, 'screens.json'), out], renderEnv())
   assert.equal(r.code, 0, r.stderr)
   const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
-  // each screen's ring: the summary's two pictures differ in one band, two rows of seven pixels; a clip and a new state have none
-  assert.deepEqual(report.scenes.map((s) => [s.scene, s.kind, s.ring ?? '-']), [
-    ['chapters[0].scenes[0]', 'stills', { x: 1, y: 12, w: 7, h: 2 }],
-    ['chapters[0].scenes[1]', 'clip', { why: 'a clip: there are no two pictures to compare' }],
-    ['chapters[0].scenes[2]', 'stills', { why: 'there is no before: a new state' }],
+  // each screen's ring: the summary's artboards differ from its total down to its button; a clip and a new state have none
+  assert.deepEqual(report.scenes.map((s) => [s.scene, s.kind, s.ring?.why ?? (s.ring ? 'ring' : '-')]), [
+    ['chapters[0].scenes[0]', 'stills', 'ring'],
+    ['chapters[0].scenes[1]', 'clip', 'a clip: there are no two pictures to compare'],
+    ['chapters[0].scenes[2]', 'stills', 'there is no before: a new state'],
     ['chapters[0].scenes[3]', 'status', '-'],
   ])
+  const ring = report.scenes[0].ring
+  // drawn at twice the artboard's 390 × 844: the heading's band (above y 160) is the same, the change lies below it
+  assert.ok(ring.y >= 160 && ring.y + ring.h <= 844 * 2 && ring.x >= 0 && ring.x + ring.w <= 390 * 2 && ring.h > 0, JSON.stringify(ring))
+  // the frames came from the canvas and went with the render: no picture beside the reel or in the design folder
+  const pictures = (folder) => readdirSync(folder, { recursive: true }).filter((f) => String(f).endsWith('.png'))
+  assert.deepEqual([...pictures(dir), ...pictures(design)], [])
   // the clip in the after's place: no move into it, so it settles as it starts, right after the still
   const [shot, motion] = report.scenes
   assert.equal(motion.start, Number((shot.start + shot.sec).toFixed(3)))

@@ -55,6 +55,8 @@ export function temp(name) {
 after(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
+// the run lock's state folder for a folder outside a repo (src/sigma/gate/run-lock.ts): the test file's own, never the user's
+process.env.XDG_STATE_HOME = temp('state')
 
 /** A voice folder whose Python is the fake (fixtures/fake-python.mjs), with Kitten's installed.json. */
 export function fakeVoiceHome() {

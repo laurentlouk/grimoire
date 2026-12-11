@@ -11,6 +11,7 @@
 
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { processAlive } from './run-lock.ts'
 
 export type GateLockOwner = { pid: number; hub: string | null; since: string | null }
 /** Who holds the lock: its owner, or `pending` while a fresh lock has no owner file yet. */
@@ -31,16 +32,6 @@ export const lockBlockedMessage = (dir: string, holder: GateLockHolder): string 
 /** The holder, as a BLOCKED line names it. */
 export const lockHolderText = (holder: GateLockHolder): string =>
   holder === 'pending' ? 'a gate starting up (its lock has no owner yet)' : `pid ${holder.pid}${holder.hub === null ? '' : `, gating ${holder.hub}`}${holder.since === null ? '' : ` since ${holder.since}`}`
-
-/** Whether a process lives: signal 0 checks without sending anything; EPERM is a live process of another user. */
-export const processAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as { code?: string }).code === 'EPERM'
-  }
-}
 
 function readHolder(dir: string): GateLockHolder | null {
   let text: string

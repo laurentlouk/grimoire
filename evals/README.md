@@ -25,7 +25,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | data-model | 7 | 1 | 2 | 4 |
 | debug | 3 | 1 | 1 | 1 |
 | explore | 3 | 1 | 1 | 1 |
-| factory | 8 | 1 | 2 | 5 |
+| factory | 9 | 1 | 2 | 6 |
 | graph | 8 | 1 | 3 | 4 |
 | help | 3 | 1 | 1 | 1 |
 | implement | 10 | 1 | 1 | 8 |

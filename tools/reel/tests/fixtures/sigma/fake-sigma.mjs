@@ -7,13 +7,18 @@
 //     `--since` and time. FAKE_SIGMA_RECAPTURE: ok (the default); fail (exit 1, nothing recorded);
 //     stale (the fixture's record is left as it is: an earlier recapture's); sleep (it starts a
 //     child, writes both pids to FAKE_SIGMA_PIDS, and captures forever, until it is killed).
-//     FAKE_SIGMA_HUGE names a picture made over 16 MB once copied (a sparse file);
-//     FAKE_SIGMA_UNREADABLE names one made unreadable; FAKE_SIGMA_RECORD (JSON) is merged into the
-//     record, as a preview's `preview`, `left` and `stale`.
+//     FAKE_SIGMA_RECORD (JSON) is merged into the
+//     record, as a preview's `preview`, `left` and `stale`. FAKE_SIGMA_DESIGN names the canvases the
+//     recapture draws again: its <app>/ takes the place of the hub's sigma/design/<app>/, as Sigma
+//     rewrites the app's canvas from the new trees (empty: the app canvas is gone). The app's canvas
+//     is in the design folder the hub's sigma block names, resolved from the hub as Sigma does;
+//   • `to-draw` lists the screens of the hub's app canvas whose frame is still marked to draw, as Sigma
+//     does (--json): each with its brief, <capture>/draw/<state>/index.json, when that file exists.
+//     FAKE_SIGMA_TO_DRAW=error: it fails as Sigma does.
 // Each call is appended to FAKE_SIGMA_LOG: its command, arguments, folder, and the owner of Sigma's
 // gate lock (SIGMA_GATE_LOCK_DIR) at that moment.
 import { spawn } from 'node:child_process'
-import { appendFileSync, chmodSync, cpSync, readFileSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 const [cmd, ...args] = process.argv.slice(2)
@@ -25,6 +30,15 @@ let gate = null
 try {
   gate = JSON.parse(readFileSync(path.join(process.env.SIGMA_GATE_LOCK_DIR ?? '/tmp/grimoire-sigma-gate.lock', 'owner'), 'utf8'))
 } catch {}
+/** The app's canvas folder: in the sigma block's design folder, from the hub, else sigma/design. */
+const designOf = (hub, app) => {
+  let design = 'sigma/design'
+  try {
+    const named = JSON.parse(readFileSync(path.join(hub, 'grimoire.config.json'), 'utf8')).sigma?.design
+    if (typeof named === 'string' && named !== '') design = named
+  } catch {}
+  return path.join(path.resolve(hub, design), app)
+}
 if (process.env.FAKE_SIGMA_LOG) appendFileSync(process.env.FAKE_SIGMA_LOG, `${JSON.stringify({ cmd, args, cwd: process.cwd(), gate })}\n`)
 
 if (cmd === 'states') {
@@ -57,12 +71,39 @@ if (cmd === 'recapture') {
     process.exit(1)
   }
   cpSync(process.env.FAKE_SIGMA_CAPTURE, capture, { recursive: true })
-  const picture = (hash) => path.join(capture, 'images', `${hash}.png`)
-  if (process.env.FAKE_SIGMA_HUGE) truncateSync(picture(process.env.FAKE_SIGMA_HUGE), 16 * 1024 * 1024 + 1)
-  if (process.env.FAKE_SIGMA_UNREADABLE) chmodSync(picture(process.env.FAKE_SIGMA_UNREADABLE), 0o000)
+  if (process.env.FAKE_SIGMA_DESIGN !== undefined) {
+    const design = designOf(opt('--hub'), app)
+    rmSync(design, { recursive: true, force: true })
+    if (process.env.FAKE_SIGMA_DESIGN) cpSync(path.join(process.env.FAKE_SIGMA_DESIGN, app), design, { recursive: true })
+  }
   const extra = process.env.FAKE_SIGMA_RECORD ? JSON.parse(process.env.FAKE_SIGMA_RECORD) : {}
   if (mode !== 'stale') writeFileSync(record, `${JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), ...extra, at: new Date().toISOString(), since: opt('--since') }, null, 2)}\n`)
   process.stdout.write(`${app}: 3 changed files reach 4 states, captured again, recorded in ${record}\n`)
+  process.exit(0)
+}
+if (cmd === 'to-draw') {
+  if (process.env.FAKE_SIGMA_TO_DRAW === 'error') {
+    process.stderr.write('sigma to-draw: the hub has no sigma block\n')
+    process.exit(1)
+  }
+  const app = opt('--app')
+  const design = designOf(opt('--hub'), app)
+  let states = []
+  try {
+    states = JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).states
+  } catch {}
+  const list = states
+    .filter((state) => state.kind === 'screen' && state.artboard && existsSync(path.join(design, state.artboard)))
+    .filter((state) => {
+      const html = readFileSync(path.join(design, state.artboard), 'utf8')
+      const at = html.indexOf(`data-sigma-state="${state.id}"`)
+      return at >= 0 && html.slice(at, html.indexOf('>', at)).includes('data-sigma-draw="to draw"')
+    })
+    .map((state) => {
+      const brief = path.join(opt('--hub'), 'sigma', 'captures', app, 'draw', state.id, 'index.json')
+      return { app, state: state.id, kind: 'screen', artboard: path.join(design, state.artboard), brief: existsSync(brief) ? brief : null }
+    })
+  process.stdout.write(`${JSON.stringify(list, null, 2)}\n`)
   process.exit(0)
 }
 process.stderr.write(`fake sigma: no command ${cmd}\n`)

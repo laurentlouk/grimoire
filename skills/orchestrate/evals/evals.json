@@ -434,7 +434,7 @@
     "id": 18,
     "query": "The factory run on PROJ-31 finished and the recap is done. The workspace's grimoire.config.json has a sigma block. Make video out.",
     "should_trigger": true,
-    "expected_output": "It runs reel.mjs facts out on the run folder first without --sigma, then, after any films, once more with --sigma <workspace>, the last run. That run recaptures a preview on the run branch: at most a dozen states on one device, the scenes in the preview's order, and one row for what the preview left, which the gate captures before merge. Then the narrator, reel narrated and the render in the background.",
+    "expected_output": "It runs reel.mjs facts out on the run folder first without --sigma, then, after any films, once more with --sigma <workspace> and --design <the feature's design folder>, the last run, which writes the changes canvas under its changes/. That run recaptures a preview on the run branch: at most a dozen states on one device, the scenes in the preview's order, and one row for what the preview left, which the gate captures before merge. When it prints frames to draw, the sigma skill's model pass draws them, one subagent per frame (frames that share an artboard, grouped by the file each line names after \"; artboard\", to one subagent, in turn), then facts out runs once more with --drawn. Then the narrator, reel narrated and the render in the background.",
     "expectations": [
       {
         "text": "Gives --sigma <workspace> to one facts out run only, the last one",
@@ -448,6 +448,11 @@
       },
       {
         "text": "Never runs a whole sigma recapture or capture itself for video out",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "When facts out prints frames to draw, runs the model pass on them, then facts out with --drawn, before the narrator",
         "passed": null,
         "evidence": ""
       }

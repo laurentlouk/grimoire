@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "app": "shop",
+  "platform": "ios",
+  "commit": "f00dfacef00dfacef00dfacef00dfacef00dface",
+  "at": "2026-12-10T10:00:00.000Z",
+  "system": "system/project",
+  "screens": "screens/project",
+  "states": [
+    {
+      "id": "pill--primary",
+      "kind": "component",
+      "component": "Pill",
+      "variant": "Primary",
+      "source": "src/ui/Pill.tsx:3",
+      "treeHash": "c0ffee0000000001",
+      "notes": []
+    },
+    {
+      "id": "cart--empty",
+      "kind": "screen",
+      "artboard": "screens/project/cart--empty.dc.html",
+      "source": "src/cart/Cart.tsx:8",
+      "treeHash": "a1a1a1a1a1a1a1a1",
+      "notes": []
+    },
+    {
+      "id": "cart--full",
+      "kind": "screen",
+      "artboard": "screens/project/cart--full.dc.html",
+      "source": "src/cart/Cart.tsx:8",
+      "treeHash": "f1f1f1f1f1f1f1f1",
+      "notes": []
+    },
+    {
+      "id": "checkout--summary",
+      "kind": "screen",
+      "artboard": "screens/project/checkout--summary.dc.html",
+      "source": "src/checkout/Summary.tsx:5",
+      "treeHash": "5151515151515151",
+      "notes": []
+    }
+  ],
+  "uncaptured": []
+}

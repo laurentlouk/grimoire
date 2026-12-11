@@ -426,6 +426,191 @@
         "at": "2026-12-10T13:47:20.950Z",
         "hash": "7396523a32fac8ca"
       }
+    },
+    {
+      "id": "R34",
+      "target": "file:src/design/canvas.ts",
+      "disposition": "change",
+      "why": "S5: canvasFiles leaves changes/ out, so the outer folder's check and pack never take the changes canvas as their own (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "b9e42578362d14bf"
+      }
+    },
+    {
+      "id": "R35",
+      "target": "file:src/design/check.ts",
+      "disposition": "change",
+      "why": "S5: checkFolder checks changes/ as a canvas of its own, its faults named changes/… (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "3235edcaaf65302d"
+      }
+    },
+    {
+      "id": "R36",
+      "target": "file:src/design/changes-dir.ts",
+      "disposition": "change",
+      "why": "S5: the one definition of changes/, read by the design tools and by video out.",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "34b1d1fa34efdbe0"
+      }
+    },
+    {
+      "id": "R37",
+      "target": "file:src/design/pack.ts",
+      "disposition": "unaffected",
+      "why": "This PR does not edit it. What it packs changes through canvasFiles in src/design/canvas.ts (R34), which now leaves changes/ out: a design folder's changes canvas is never packed with its board, and is published only apart (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "605005af25b68581"
+      }
+    },
+    {
+      "id": "R38",
+      "target": "file:scripts/design.mjs",
+      "disposition": "change",
+      "why": "S5: the build of src/design/ with the changes/ rules.",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "e3b56d9e95b88037"
+      }
+    },
+    {
+      "id": "R39",
+      "target": "file:src/reel/changes-canvas.ts",
+      "disposition": "change",
+      "why": "S5: the changes canvas: before from main's canvas in git, after from the hub, what changed outlined, written whole (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "9f40de5de62fd87f"
+      }
+    },
+    {
+      "id": "R40",
+      "target": "file:src/reel/cli.ts",
+      "disposition": "change",
+      "why": "S5: a stills side's artboard is drawn as the render starts, then deleted with the work folder (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "71307808699e619e"
+      }
+    },
+    {
+      "id": "R41",
+      "target": "file:src/reel/facts-out.ts",
+      "disposition": "change",
+      "why": "S5: --design <folder>, where the changes canvas is written (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "166271ab6d2bbb28"
+      }
+    },
+    {
+      "id": "R42",
+      "target": "file:src/reel/timing.ts",
+      "disposition": "change",
+      "why": "S5: a stills side drawn from an artboard times as a picture (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "8d49c64d28f59199"
+      }
+    },
+    {
+      "id": "R43",
+      "target": "file:src/reel/types.ts",
+      "disposition": "change",
+      "why": "S5: a stills side may name an artboard (canvas) in place of a picture (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "1d0deb7db5d58f67"
+      }
+    },
+    {
+      "id": "R44",
+      "target": "file:tools/reel/reel.mjs",
+      "disposition": "change",
+      "why": "S5: the build of src/reel/ with the changes canvas.",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "d28193e744e80d60"
+      }
+    },
+    {
+      "id": "R45",
+      "target": "file:skills/orchestrate/SKILL.md",
+      "disposition": "change",
+      "why": "S5: video out gives --design with --sigma; the per-task chain is unchanged (D5).",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "bde43c825d799876"
+      }
+    },
+    {
+      "id": "R46",
+      "target": "file:tools/reel/tests/fixtures/sigma/fake-sigma.mjs",
+      "disposition": "change",
+      "why": "S5: the fake recapture draws the branch's canvas; its picture faults went with the picture copy.",
+      "slice": 5,
+      "origin": "unplanned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T16:46:43.192Z",
+        "hash": "d7b5889d6c3bdf8c"
+      }
+    },
+    {
+      "id": "R47",
+      "target": "file:src/sigma/canvas/init.ts",
+      "disposition": "change",
+      "why": "S5: initRecover leaves alone a leftover named after a process that still runs: another run's write in progress is never put back or removed (review of D5's recovery, which copies it).",
+      "slice": 5,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R48",
+      "target": "def:src/sigma/gate/run-lock.ts#processAlive",
+      "disposition": "change",
+      "why": "S5: the run lock sigma init and reel share (review of the changes canvas's lock) holds the process checks; on Linux a zombie counts as stopped.",
+      "slice": 5,
+      "origin": "unplanned"
     }
   ]
 }

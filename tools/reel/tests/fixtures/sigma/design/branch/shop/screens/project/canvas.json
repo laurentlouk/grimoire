@@ -1,0 +1,67 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-10T10:00:00.000Z"
+  },
+  "title": "shop screens",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [
+    {
+      "id": "app",
+      "name": "app"
+    }
+  ],
+  "boards": {
+    "cart--empty.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Cart \u00b7 Empty",
+      "page": "app"
+    },
+    "cart--full.dc.html": {
+      "x": 470,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Cart \u00b7 Full",
+      "page": "app"
+    },
+    "checkout--promo.dc.html": {
+      "x": 940,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Checkout \u00b7 Promo code",
+      "page": "app"
+    },
+    "checkout--summary.dc.html": {
+      "x": 1410,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Checkout \u00b7 Summary",
+      "page": "app"
+    }
+  },
+  "order": [
+    "cart--empty.dc.html",
+    "cart--full.dc.html",
+    "checkout--promo.dc.html",
+    "checkout--summary.dc.html"
+  ],
+  "notes": {},
+  "designSystems": [
+    {
+      "title": "shop components",
+      "namespace": "shop",
+      "artifact": null,
+      "version": null,
+      "copiedAt": "2026-12-10T10:00:00.000Z"
+    }
+  ]
+}

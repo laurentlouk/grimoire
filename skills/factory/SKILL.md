@@ -152,6 +152,12 @@ Follow orchestrate's "Last, video out" section. The picked spec carries the mark
 
 For "video out for run `<runId>`", run that section on the run's folder, `<telemetry.dir>/<runId>`.
 
+- With Sigma, give facts out `--design docs/prototypes/<id>/<variant>.design`, the picked variant's design folder.
+- Facts out then writes the changes canvas into it, under `changes/`. Each changed screen has main's drawing, the branch's, and what changed outlined.
+- The branch's changed frames are left to draw. Run the model pass on the frames it prints, then facts out with `--drawn`, as that section says. Do it before the narrator.
+- The video's frames are drawn from that canvas while it renders. No picture is kept.
+- Publish `changes/` only when the owner asks, as in "show me the changes". Then follow roast's "Publish it, only when the owner asks" on that folder, and give the link. Never publish it unasked.
+
 ## 7. Review
 
 1. Start `reel serve --root <workspace>` in the background, if it is not running. Give the owner its URL.

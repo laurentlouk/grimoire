@@ -10,13 +10,16 @@
 //    - `ds/<folder>/`, a design system installed as the type installs one: its files, published as
 //      files, and a `designSystems` record in the index. `design.mjs today` installs the app's;
 //    - `design.json`, grimoire's sidecar: what each artboard stands for, and the canvas it was synced
-//      with (D2, D3).
+//      with (D2, D3);
+//    - `changes/`, the changes canvas video out writes (sigma-canvas spec, D5): a design folder of its
+//      own, before and after per changed screen, published apart when the owner asks.
 //  The shapes come from the Design type's own reference (describe_type: its instructions and
 //  `reference/format.md`). Nothing here guesses past them: an unknown key of the index is kept as it is.
 
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { join, posix } from 'node:path'
+import { CHANGES_DIR } from './changes-dir.ts'
 
 export type Role = 'today' | 'new' | 'changed'
 /**
@@ -66,8 +69,8 @@ export function listFiles(dir: string, skip: ReadonlySet<string> = new Set()): s
   return out.sort()
 }
 
-/** The canvas's files in a design folder: everything but `design.json` and `assets/`. */
-export const canvasFiles = (folder: string): string[] => listFiles(folder, new Set([SIDECAR_FILE, ASSETS_DIR]))
+/** The canvas's files in a design folder: everything but `design.json`, `assets/` and the changes canvas (`changes/`). */
+export const canvasFiles = (folder: string): string[] => listFiles(folder, new Set([SIDECAR_FILE, ASSETS_DIR, CHANGES_DIR]))
 /** The folder's assets, as `assets/<file>`. */
 export const assetFiles = (folder: string): string[] => listFiles(join(folder, ASSETS_DIR)).map((file) => `${ASSETS_DIR}/${file}`)
 

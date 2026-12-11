@@ -5,7 +5,7 @@
 // are compared byte for byte with fixtures/init-expected, each tree hash computed here on its own.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { runInNewContext } from 'node:vm'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,6 +13,7 @@ import path from 'node:path'
 import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mjs'
 import { appRepo, featureFolderOf, git, versionKeyOf } from './gate-support.mjs'
 import { AT, CDN, CDN_A, FONT, TITLES, TREES, WINDOW, bytesUnder, captureArgs, cdnFetch, filesUnder, init, json, initApp, initCapture, initHub, node, redraw, DRAWN_HOME, DRAWN_PILL, briefIn, drawAll, drawFrameIn, renderValsOf, sha256, text, treeHash } from './canvas-support.mjs'
+
 
 const EXPECTED = path.join(FIXTURES, 'init-expected')
 
@@ -615,12 +616,34 @@ test('the gate lock held by a live process blocks sigma init, which writes nothi
   assert.equal(existsSync(path.join(hub, 'sigma', 'design')), false)
 })
 
+/** The pid of a process that has ended: a leftover named after it is a stopped run's. */
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid
+
+test('a leftover named after a run that still runs is its write in progress: init neither puts it back nor removes it', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  const design = path.join(hub, 'sigma', 'design')
+  const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' })
+  try {
+    // another run, live, between moving the old folder aside and moving its new one in
+    mkdirSync(path.join(design, `.mobile.old-${live.pid}`), { recursive: true })
+    writeFileSync(path.join(design, `.mobile.old-${live.pid}`, 'sigma.json'), '{"version":1}\n')
+    mkdirSync(path.join(design, `.mobile.writing-${live.pid}`), { recursive: true })
+    const { report } = await init(hub, initCapture(dir, app, []))
+    assert.equal(report.status, 'done')
+    assert.deepEqual(readdirSync(design).sort(), [`.mobile.old-${live.pid}`, `.mobile.writing-${live.pid}`, 'mobile'])
+    assert.equal(readFileSync(path.join(design, `.mobile.old-${live.pid}`, 'sigma.json'), 'utf8'), '{"version":1}\n')
+  } finally {
+    live.kill()
+  }
+})
+
 test('a half-written design folder a stopped run left beside the app’s is removed before the capture', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
   const { hub, dir } = initHub(app)
   const design = path.join(hub, 'sigma', 'design')
-  mkdirSync(path.join(design, '.mobile.writing-4242', 'system'), { recursive: true })
-  mkdirSync(path.join(design, '.mobile.writing-77'), { recursive: true })
+  mkdirSync(path.join(design, `.mobile.writing-${deadPid()}`, 'system'), { recursive: true })
+  mkdirSync(path.join(design, `.mobile.writing-${deadPid()}`), { recursive: true })
   const { report } = await init(hub, initCapture(dir, app, []))
   assert.equal(report.status, 'done')
   assert.deepEqual(readdirSync(design), ['mobile'])
@@ -631,12 +654,68 @@ test('a design folder a stopped run moved aside is put back before the capture, 
   const { hub, dir } = initHub(app)
   const design = path.join(hub, 'sigma', 'design')
   // Stopped between moving the old folder aside and moving the new one in: no mobile/, its old copy beside.
-  mkdirSync(path.join(design, '.mobile.old-4242'), { recursive: true })
-  writeFileSync(path.join(design, '.mobile.old-4242', 'sigma.json'), '{"version":1}\n')
+  const stopped = `.mobile.old-${deadPid()}`
+  mkdirSync(path.join(design, stopped), { recursive: true })
+  writeFileSync(path.join(design, stopped, 'sigma.json'), '{"version":1}\n')
   const { report } = await init(hub, initCapture(dir, app, [], { stops: 2 }))
   assert.equal(report.status, 'failed')
   assert.deepEqual(readdirSync(design), ['mobile'])
   assert.equal(readFileSync(path.join(design, 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
+})
+
+test('a leftover named after a live pid that started at another time (the pid reused) is a stopped run’s: put back; with its own start, a live run’s', { skip: NEEDS_DEPS }, async () => {
+  const own = sigma.processStartOf(process.pid)
+  assert.match(own, /^[0-9a-f]{8}$/)
+  assert.equal(sigma.processStartOf(deadPid()), null)
+  for (const [tag, kept] of [['00000000', false], [own, true]]) {
+    const app = initApp()
+    const { hub, dir } = initHub(app)
+    const design = path.join(hub, 'sigma', 'design')
+    const left = `.mobile.old-${process.pid}-${tag}`
+    mkdirSync(path.join(design, left), { recursive: true })
+    writeFileSync(path.join(design, left, 'sigma.json'), '{"version":1}\n')
+    const { report } = await init(hub, initCapture(dir, app, [], { stops: 2 }))
+    assert.equal(report.status, 'failed')
+    // a reused pid's copy comes back as the app's folder; this run's own is never touched
+    assert.deepEqual(readdirSync(design).sort(), kept ? [left] : ['mobile'])
+    assert.equal(readFileSync(path.join(design, kept ? left : 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
+  }
+})
+
+test('two runs never swap the design folder at once: a live run’s lock refuses this one past its wait; a stopped run’s is broken; nothing of the lock is left beside the folder', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  const design = path.join(hub, 'sigma', 'design')
+  mkdirSync(design, { recursive: true })
+  // the hub is no repo here: the lock is in the user's state folder (the test's own, support.mjs)
+  const lock = sigma.folderLockOf(path.join(design, 'mobile'))
+  assert.equal(path.dirname(lock), path.join(process.env.XDG_STATE_HOME, 'grimoire', 'locks'))
+  const hold = (owner) => {
+    mkdirSync(lock, { recursive: true })
+    writeFileSync(path.join(lock, 'owner'), `${owner}\n`)
+  }
+  const asides = () => readdirSync(path.dirname(lock)).filter((entry) => entry.startsWith(`${path.basename(lock)}.gone-`) && !/-[0-9a-f]{16}$/.test(entry)).sort()
+  hold(`${process.pid} ${sigma.processStartOf(process.pid)} a1`)
+  const { report } = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
+  assert.equal(report.status, 'failed')
+  assert.equal(
+    report.message,
+    `mobile: another sigma init is writing ${path.join(design, 'mobile')} (pid ${process.pid}): run it again once that one is done. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again: nothing written`,
+  )
+  assert.deepEqual(readdirSync(design), [])
+  rmSync(lock, { recursive: true })
+  // its holder stopped, or its pid is another process's now: the lock is broken, set aside by its token (kept an hour), the folder written
+  for (const holder of [`${deadPid()} 00000000 a2`, `${process.pid} 00000000 a3`]) {
+    hold(holder)
+    const again = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
+    assert.equal(again.report.status, 'done', again.text)
+    assert.equal(readFileSync(`${lock}.gone-${holder.split(' ')[2]}/owner`, 'utf8'), `${holder}\n`)
+  }
+  assert.deepEqual(asides(), [`${path.basename(lock)}.gone-a2`, `${path.basename(lock)}.gone-a3`])
+  assert.deepEqual(readdirSync(design), ['mobile'])
+  // an hour on, the next run's recovery removes them
+  sigma.clearFolderLock(path.join(design, 'mobile'), {}, { now: Date.now() + 61 * 60 * 1000 })
+  assert.deepEqual(asides(), [])
 })
 
 // ── After init: a recapture rewrites only the states whose tree hash changed (spec D1) ────────────

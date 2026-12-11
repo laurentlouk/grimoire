@@ -26,6 +26,10 @@
         "width": 9,
         "height": 16
       },
+      "trees": {
+        "before": "5151515151515151",
+        "after": "6969696969696969"
+      },
       "status": "captured",
       "changed": true
     },
@@ -42,6 +46,10 @@
         "hash": "d732b8355aa8d3d6",
         "width": 9,
         "height": 16
+      },
+      "trees": {
+        "before": null,
+        "after": "d7d7d7d7d7d7d7d7"
       },
       "status": "captured",
       "changed": true
@@ -64,6 +72,10 @@
         "width": 9,
         "height": 16
       },
+      "trees": {
+        "before": "a1a1a1a1a1a1a1a1",
+        "after": "a1a1a1a1a1a1a1a1"
+      },
       "status": "captured",
       "changed": false
     },
@@ -81,6 +93,10 @@
         "height": 16
       },
       "after": null,
+      "trees": {
+        "before": "f1f1f1f1f1f1f1f1",
+        "after": null
+      },
       "status": "failed",
       "changed": true
     }

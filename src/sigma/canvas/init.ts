@@ -31,6 +31,7 @@ import { createFsStore } from '../capture/store.ts'
 import type { StoryResult } from '../capture/types.ts'
 import { readCaptureManifest } from '../generator/site.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
+import { clearFolderLock, leftoverName, processAlive, processStartOf, runName, runsNow, takeFolderLock, type RunCheck } from '../gate/run-lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
@@ -94,6 +95,10 @@ export type InitOptions = {
   /** The canvas's caps; Claude Design's by default. */
   limits?: CanvasLimits
   isAlive?: (pid: number) => boolean
+  /** When a process started, as a tag (`processStartOf` by default): what tells a run from a later process given its pid. */
+  startOf?: (pid: number) => string | null
+  /** How long a run waits for another's lock on an app's design folder before it refuses, in ms; 60 s by default. */
+  swapWait?: number
   sleep?: (ms: number) => Promise<void>
   /** Fetches an asset CDN image; Node's own by default. */
   fetch?: CdnFetch
@@ -131,42 +136,60 @@ function initSizeOf(dir: string): { files: number; bytes: number } {
 /**
  * What a run stopped mid-write left beside `target`: a half-written `.<name>.writing-*` folder is
  * removed; when `target` is gone and a `.<name>.old-*` folder holds it, it is put back first (the
- * first by name), and any other old copy removed.
+ * first by name), and any other old copy removed. A leftover named after a run that still runs (its
+ * pid, started when its name says: src/sigma/gate/run-lock.ts) is another run's write in progress:
+ * it is left alone, never put back or removed. What stopped runs left of the folder's lock goes too.
  */
-function initRecover(target: string): void {
+function initRecover(target: string, check: RunCheck): void {
   const parent = path.dirname(target)
   const name = path.basename(target)
   if (!existsSync(parent)) return
+  clearFolderLock(target, check)
+  const dead = (entry: string, prefix: string): boolean => {
+    const { pid, start } = leftoverName(entry.slice(prefix.length))
+    return !runsNow(pid, start, check)
+  }
   const left = readdirSync(parent).sort()
-  for (const entry of left.filter((entry) => entry.startsWith(`.${name}.writing-`))) rmSync(path.join(parent, entry), { recursive: true, force: true })
-  const olds = left.filter((entry) => entry.startsWith(`.${name}.old-`))
+  for (const entry of left.filter((entry) => entry.startsWith(`.${name}.writing-`) && dead(entry, `.${name}.writing-`))) rmSync(path.join(parent, entry), { recursive: true, force: true })
+  const olds = left.filter((entry) => entry.startsWith(`.${name}.old-`) && dead(entry, `.${name}.old-`))
   const [first] = olds
   if (!existsSync(target) && first !== undefined) renameSync(path.join(parent, first), target)
   for (const entry of olds) rmSync(path.join(parent, entry), { recursive: true, force: true })
 }
 
-/** Writes `files` as the folder `target`, whole or not at all: beside it first, then swapped into its place. */
-function initWriteWhole(target: string, files: readonly { path: string; bytes: Buffer }[], pid: number): void {
-  const parent = path.dirname(target)
-  const name = path.basename(target)
-  const staging = path.join(parent, `.${name}.writing-${pid}`)
-  const old = path.join(parent, `.${name}.old-${pid}`)
-  rmSync(staging, { recursive: true, force: true })
-  rmSync(old, { recursive: true, force: true })
+/**
+ * Writes `files` as the folder `target`, whole or not at all, one run at a time: under the folder's
+ * lock (takeFolderLock), after initRecover, beside it first, then swapped into its place. Its
+ * leftovers are named `.<name>.writing-<pid>-<start>` and `.<name>.old-<pid>-<start>`.
+ */
+function initWriteWhole(target: string, files: readonly { path: string; bytes: Buffer }[], pid: number, wait: number, check: RunCheck): void {
+  const release = takeFolderLock(target, { pid, wait, check, busy: `another sigma init is writing ${target}`, again: 'run it again once that one is done' })
   try {
-    for (const file of files) {
-      const at = path.join(staging, file.path)
-      mkdirSync(path.dirname(at), { recursive: true })
-      writeFileSync(at, file.bytes)
-    }
-    if (existsSync(target)) renameSync(target, old)
-    renameSync(staging, target)
-  } catch (error) {
+    initRecover(target, check)
+    const parent = path.dirname(target)
+    const name = path.basename(target)
+    const named = runName(pid, check.startOf)
+    const staging = path.join(parent, `.${name}.writing-${named}`)
+    const old = path.join(parent, `.${name}.old-${named}`)
     rmSync(staging, { recursive: true, force: true })
-    if (!existsSync(target) && existsSync(old)) renameSync(old, target)
-    throw error
+    rmSync(old, { recursive: true, force: true })
+    try {
+      for (const file of files) {
+        const at = path.join(staging, file.path)
+        mkdirSync(path.dirname(at), { recursive: true })
+        writeFileSync(at, file.bytes)
+      }
+      if (existsSync(target)) renameSync(target, old)
+      renameSync(staging, target)
+    } catch (error) {
+      rmSync(staging, { recursive: true, force: true })
+      if (!existsSync(target) && existsSync(old)) renameSync(old, target)
+      throw error
+    }
+    rmSync(old, { recursive: true, force: true })
+  } finally {
+    release()
   }
-  rmSync(old, { recursive: true, force: true })
 }
 
 /** Deletes every file under `dirs` but those `keep` names, and the folders left empty; the files kept, sorted. */
@@ -216,7 +239,8 @@ function carriedThrough(app: HubApp, design: string, only: readonly string[]): {
 async function initApp(app: HubApp, hub: { hub: string; design: string }, options: InitOptions): Promise<InitApp> {
   const { capture, log, now } = options
   // A run that stopped while it swapped the folder in left it beside its place: put right first.
-  initRecover(path.join(hub.design, app.name))
+  const check: RunCheck = { isAlive: options.isAlive ?? processAlive, startOf: options.startOf ?? processStartOf }
+  initRecover(path.join(hub.design, app.name), check)
   const version = await codeVersionOf(app, hub.hub)
   const resume = options.resume || resumes(app, version.versionKey)
   const at = now().toISOString()
@@ -265,7 +289,7 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const earlier = earlierCanvasesOf(hub.design, app.name, platform)
   const output = writeCanvas(previous === null ? { ...input, earlier } : { ...input, previous, earlier })
   const target = path.join(hub.design, app.name)
-  initWriteWhole(target, output.files, options.pid)
+  initWriteWhole(target, output.files, options.pid, options.swapWait ?? 60_000, check)
   const briefs = writeBriefs(app, target, output.briefs, screenshotsOf(app.captureDir, input.stories))
 
   // The pictures the capture took: measured, then deleted (spec D1), but the screenshots the briefs name.
