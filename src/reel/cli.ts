@@ -91,7 +91,7 @@ import { stage } from './stage.ts'
 import { AFTER_ITEMS, BEFORE_HOLD, CLIP_AFTER, CURSOR_AFTER, CURSOR_MOVE, FPS, HEADING_AT, IN_PLACE_AT, LEAD_HOLD, PUSH_IN, RING_IN, WIPE, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, clipAt, clipTimes, ffmetadata, inPlace, isScreen, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, CV_TO_DRAW, changesCanvas, cvFrame, cvFromGit, cvOutline, cvRecover, cvWaits, cvWriteFolder } from './changes-canvas.ts'
-import { procStatStart, processAlive, processStartOf, takeFolderLock } from '../sigma/gate/run-lock.ts'
+import { clearFolderLock, leftoverName, procStatStart, procStatState, processAlive, processStartOf, runName, takeFolderLock } from '../sigma/gate/run-lock.ts'
 import { factsInMain } from './facts-in.ts'
 import { DRAWING_CSS, OUT_DRAWINGS, factsOutMain, lightForm, rowLine } from './facts-out.ts'
 import { flowOutside } from './flows.ts'
@@ -189,7 +189,7 @@ export {
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 // the changes canvas's parts, for their tests
-export { ARTBOARD_SCRIPT, CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, CV_TO_DRAW, changesCanvas, cvFrame, cvFromGit, cvOutline, cvRecover, cvWaits, cvWriteFolder, procStatStart, processAlive, processStartOf, takeFolderLock }
+export { ARTBOARD_SCRIPT, CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, CV_TO_DRAW, changesCanvas, cvFrame, cvFromGit, cvOutline, cvRecover, cvWaits, cvWriteFolder, clearFolderLock, leftoverName, procStatStart, procStatState, processAlive, processStartOf, runName, takeFolderLock }
 
 const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]\n       reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared

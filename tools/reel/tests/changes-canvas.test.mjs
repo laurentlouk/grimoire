@@ -433,6 +433,17 @@ const holdLock = (design, text) => {
 /** What a writer refused says: who holds the lock, and how to remove it safely. */
 const refused = (dir, lock, pid) =>
   `another video out is writing the changes canvas ${dir} (pid ${pid}): run facts out again once it is done. Its lock is ${lock}: if pid ${pid} is not that run (ps -p ${pid} says what it is), remove that folder, then try again`
+const lockOptions = { busy: 'another writer has it', again: 'wait for it' }
+const ownerOf = (lock) => readFileSync(path.join(lock, 'owner'), 'utf8')
+/** Runs `run` the first time only: a hook a contender reaches again on its next round. */
+const once = (run) => {
+  let left = run
+  return () => {
+    const go = left
+    left = () => {}
+    go()
+  }
+}
 
 test('two writers never swap at once: a live writer’s lock is waited for, then refused, naming the lock; one that ends is waited out; a stopped one’s, or a reused pid’s, is broken', () => {
   const design = temp('design')
@@ -447,95 +458,145 @@ test('two writers never swap at once: a live writer’s lock is waited for, then
   holdLock(design, `${process.pid} - a2`)
   assert.throws(() => reel.cvWriteFolder(dir, files('refused'), { wait: 0 }), { message: refused(dir, lock, process.pid) })
   rmSync(lock, { recursive: true })
-  // a writer that ends while this one waits: its lock is taken then
+  // a writer that ends while this one waits, its lock left: broken then, and set aside by its token; this run's own, released, leaves nothing
   const writer = writerFor(400)
   holdLock(design, `${writer} ${reel.processStartOf(writer)} a3`)
   reel.cvWriteFolder(dir, files('after the wait'), { wait: 20000 })
   assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), 'after the wait')
-  assert.deepEqual(readdirSync(design), ['changes'])
-  // a stopped writer's lock, and a live pid that is another process than the lock's: broken
+  assert.deepEqual(readdirSync(design), ['.changes.lock.gone-a3', 'changes'])
+  // a stopped writer's lock, and a live pid that is another process than the lock's: broken, set aside by its token
   for (const holder of [`${deadPid()} ${NO_START} a4`, `${process.pid} ${NO_START} a5`]) {
     holdLock(design, holder)
     reel.cvWriteFolder(dir, files(holder), { wait: 0 })
     assert.equal(readFileSync(path.join(dir, 'canvas.json'), 'utf8'), holder)
-    assert.deepEqual(readdirSync(design), ['changes'])
   }
+  assert.deepEqual(readdirSync(design).sort(), ['.changes.lock.gone-a3', '.changes.lock.gone-a4', '.changes.lock.gone-a5', 'changes'])
+  assert.equal(ownerOf(path.join(design, '.changes.lock.gone-a5')), `${process.pid} ${NO_START} a5\n`)
 })
 
-test('three contenders for a stopped run’s lock: whoever breaks it, one holds it, and a live holder’s lock is never moved', () => {
-  const lockOptions = { busy: 'another writer has it', again: 'wait for it' }
-  const ownerOf = (lock) => readFileSync(path.join(lock, 'owner'), 'utf8')
-  // B sees the lock stale; before B breaks it, C breaks it and takes it: B reads it again, finds C's, and is refused
-  {
-    const design = temp('design')
-    const target = path.join(design, 'changes')
-    const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
-    let releaseC = null
-    const once = (run) => () => {
-      const go = run
-      run = () => {}
-      go()
-    }
-    assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0, hooks: { staleSeen: once(() => (releaseC = reel.takeFolderLock(target, { ...lockOptions, wait: 0 }))) } }), /^Error: another writer has it \(pid \d+\): wait for it\. Its lock is /)
-    assert.notEqual(releaseC, null)
-    const cOwns = ownerOf(lock)
-    assert.match(cOwns, new RegExp(`^${process.pid} `))
-    assert.doesNotMatch(cOwns, /stopped/)
-    assert.deepEqual(readdirSync(design), ['.changes.lock'])
-    releaseC()
-    assert.deepEqual(readdirSync(design), [])
-  }
-  // B holds the break lock and is about to break; C sees the stale lock too, and finds the break lock held: C is refused, B breaks it and takes it
-  {
-    const design = temp('design')
-    const target = path.join(design, 'changes')
-    const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
-    let cSaid = null
-    const releaseB = reel.takeFolderLock(target, {
-      ...lockOptions,
-      wait: 0,
-      hooks: {
-        beforeBreak: () => {
-          try {
-            reel.takeFolderLock(target, { ...lockOptions, wait: 0 })
-          } catch (error) {
-            cSaid = error.message
-          }
-        },
-      },
-    })
-    assert.match(cSaid, /^another writer has it \(pid \d+\): wait for it\./)
-    assert.match(ownerOf(lock), new RegExp(`^${process.pid} `))
-    assert.deepEqual(readdirSync(design), ['.changes.lock'])
-    releaseB()
-    assert.deepEqual(readdirSync(design), [])
-  }
+test('two breakers of a stopped run’s lock: one pauses between its read and its rename while the other breaks it and takes a new one; the paused one’s rename fails, and one run holds the lock', () => {
+  const design = temp('design')
+  const target = path.join(design, 'changes')
+  const stopped = deadPid()
+  const lock = holdLock(design, `${stopped} ${NO_START} stopped`)
+  let releaseC = null
+  // B reads the stopped run's lock again, finds it the same, and pauses before its rename: C breaks it and takes it
+  assert.throws(
+    () => reel.takeFolderLock(target, { ...lockOptions, wait: 0, hooks: { beforeBreak: once(() => (releaseC = reel.takeFolderLock(target, { ...lockOptions, wait: 0 }))) } }),
+    { message: `another writer has it (pid ${process.pid}): wait for it. Its lock is ${lock}: if pid ${process.pid} is not that run (ps -p ${process.pid} says what it is), remove that folder, then try again` },
+  )
+  assert.notEqual(releaseC, null)
+  // B's rename aimed at the stopped run's aside, where C's break put it: it failed, and C's lock stands
+  assert.match(ownerOf(lock), new RegExp(`^${process.pid} [0-9a-f]{8} [0-9a-f]{16}\n$`))
+  assert.equal(ownerOf(path.join(design, '.changes.lock.gone-stopped')), `${stopped} ${NO_START} stopped\n`)
+  assert.deepEqual(readdirSync(design).sort(), ['.changes.lock', '.changes.lock.gone-stopped'])
+  releaseC()
+  assert.deepEqual(readdirSync(design), ['.changes.lock.gone-stopped'])
 })
 
-test("a process's start on Linux is /proc/<pid>/stat's field 22, counted after the command's last bracket", () => {
-  const rest = (start) => `S 1 4242 4242 0 -1 4194560 300 0 0 0 12 3 0 0 20 0 1 0 ${start} 10485760 900 18446744073709551615`
-  assert.equal(reel.procStatStart(`4242 (node) ${rest(987654)}`), '987654')
+test('a breaker that read a stopped run’s lock while another broke it and took a new one reads it again, and never moves the new one', () => {
+  const design = temp('design')
+  const target = path.join(design, 'changes')
+  const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
+  let releaseC = null
+  assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0, hooks: { staleSeen: once(() => (releaseC = reel.takeFolderLock(target, { ...lockOptions, wait: 0 }))) } }), /^Error: another writer has it \(pid \d+\): wait for it\. Its lock is /)
+  const cOwns = ownerOf(lock)
+  assert.match(cOwns, new RegExp(`^${process.pid} `))
+  releaseC()
+  assert.deepEqual(readdirSync(design), ['.changes.lock.gone-stopped'])
+})
+
+test('an aside in the way of the very lock it should take is refused, naming that aside', () => {
+  const design = temp('design')
+  const target = path.join(design, 'changes')
+  const lock = holdLock(design, `${deadPid()} ${NO_START} stopped`)
+  const aside = path.join(design, '.changes.lock.gone-stopped')
+  mkdirSync(aside)
+  writeFileSync(path.join(aside, 'owner'), 'another\n')
+  assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0 }), {
+    message: `another writer has it: its lock ${lock} was left by a run that stopped, and ${aside} stands where it is set aside: remove ${aside}, then try again`,
+  })
+  rmSync(aside, { recursive: true })
+  reel.takeFolderLock(target, { ...lockOptions, wait: 0 })()
+  assert.deepEqual(readdirSync(design), ['.changes.lock.gone-stopped'])
+})
+
+test('a lock folder with no owner (an earlier form’s) is waited for while young, then broken; nothing is ever renamed onto it', () => {
+  const design = temp('design')
+  const target = path.join(design, 'changes')
+  const lock = path.join(design, '.changes.lock')
+  mkdirSync(lock)
+  assert.throws(() => reel.takeFolderLock(target, { ...lockOptions, wait: 0 }), {
+    message: `another writer has it (a run starting up): wait for it. Its lock is ${lock}: if it is older than a minute, remove that folder, then try again`,
+  })
+  assert.deepEqual(readdirSync(lock), [])
+  const old = new Date(Date.now() - 60_000)
+  utimesSync(lock, old, old)
+  const release = reel.takeFolderLock(target, { ...lockOptions, wait: 0 })
+  assert.match(ownerOf(lock), new RegExp(`^${process.pid} `))
+  release()
+  assert.deepEqual(readdirSync(design), [])
+  // one with something in it but no owner: set aside by its inode
+  mkdirSync(lock)
+  writeFileSync(path.join(lock, 'owner'), '')
+  utimesSync(lock, old, old)
+  reel.takeFolderLock(target, { ...lockOptions, wait: 0 })()
+  assert.deepEqual(
+    readdirSync(design).map((entry) => entry.replace(/\d+$/, '<inode>')),
+    ['.changes.lock.gone-i<inode>'],
+  )
+})
+
+test("a process's start and state on Linux are /proc/<pid>/stat's fields 22 and 3, counted after the command's last bracket", () => {
+  const rest = (state, start) => `${state} 1 4242 4242 0 -1 4194560 300 0 0 0 12 3 0 0 20 0 1 0 ${start} 10485760 900 18446744073709551615`
+  assert.equal(reel.procStatStart(`4242 (node) ${rest('S', 987654)}`), '987654')
   // a command holding spaces and brackets
-  assert.equal(reel.procStatStart(`4242 (my (odd) name ) ${rest(123)}`), '123')
-  assert.equal(reel.procStatStart(`4242 (a) b) c) ${rest(55)}`), '55')
+  assert.equal(reel.procStatStart(`4242 (my (odd) name ) ${rest('S', 123)}`), '123')
+  assert.equal(reel.procStatStart(`4242 (a) b) c) ${rest('R', 55)}`), '55')
   assert.equal(reel.procStatStart('4242 (cut short) S 1'), null)
   assert.equal(reel.procStatStart('no brackets'), null)
+  // the state: a zombie is Z
+  assert.equal(reel.procStatState(`4242 (node) ${rest('S', 1)}`), 'S')
+  assert.equal(reel.procStatState(`4242 (a) Z b) ${rest('Z', 1)}`), 'Z')
+  assert.equal(reel.procStatState('4242 (gone)'), null)
+  assert.equal(reel.procStatState('no brackets'), null)
 })
 
-test('what stopped runs left of a lock goes on the next recovery: the lock, its break lock, the folders made aside; a live run’s are kept', () => {
+test('a run whose start cannot be read is named `<pid>-nostart`, and what follows it is never read as a start', () => {
+  assert.equal(reel.runName(4242, () => null), '4242-nostart')
+  assert.equal(reel.runName(4242, () => '0a1b2c3d'), '4242-0a1b2c3d')
+  assert.deepEqual(reel.leftoverName('4242-nostart-0a1b2c3d'), { pid: 4242, start: null, stamp: null })
+  assert.deepEqual(reel.leftoverName('4242-nostart-1765447200000'), { pid: 4242, start: null, stamp: 1765447200000 })
+  assert.deepEqual(reel.leftoverName('4242-0a1b2c3d-1765447200000'), { pid: 4242, start: '0a1b2c3d', stamp: 1765447200000 })
+  assert.deepEqual(reel.leftoverName('4242-1765447200000'), { pid: 4242, start: null, stamp: 1765447200000 })
+  // a folder made aside by a run with no start, then its pid reused: kept while its pid runs
+  const design = temp('design')
+  const made = `.changes.lock.tmp-${process.pid}-nostart-0a1b2c3d`
+  mkdirSync(path.join(design, made))
+  reel.clearFolderLock(path.join(design, 'changes'))
+  assert.deepEqual(readdirSync(design), [made])
+})
+
+test('what stopped runs left of a lock goes on the next recovery: the lock, the folders made aside; a broken lock’s aside is kept an hour, even one a crash left before its cleanup', () => {
   const design = temp('design')
   const dir = path.join(design, 'changes')
   const dead = deadPid()
   const own = reel.processStartOf(process.pid)
   holdLock(design, `${dead} ${NO_START} stopped`)
-  const breaker = path.join(design, '.changes.lock.break')
-  mkdirSync(breaker)
-  writeFileSync(path.join(breaker, 'owner'), `${dead} ${NO_START} broke\n`)
-  for (const name of [`.changes.lock.broken-${dead}`, `.changes.lock.tmp-${dead}-${NO_START}-0a0b`, `.changes.lock.gone-${dead}-0c0d`, `.changes.lock.break-gone-${dead}-0e0f`]) mkdirSync(path.join(design, name))
-  writeFileSync(path.join(design, `.changes.lock.broken-${dead}-${NO_START}-1a1b`), '')
-  const live = `.changes.lock.tmp-${process.pid}-${own}-2a2b`
+  for (const name of [`.changes.lock.tmp-${dead}-${NO_START}-0a0b0c0d`, `.changes.lock.tmp-${dead}-nostart-0c0d0e0f`]) mkdirSync(path.join(design, name))
+  const live = `.changes.lock.tmp-${process.pid}-${own}-2a2b2c2d`
   mkdirSync(path.join(design, live))
+  // a crash between a release's rename aside and its cleanup
+  const crashed = '.changes.lock.gone-0123456789abcdef'
+  mkdirSync(path.join(design, crashed))
+  writeFileSync(path.join(design, crashed, 'owner'), `${dead} ${NO_START} 0123456789abcdef\n`)
   reel.cvRecover(dir)
+  assert.deepEqual(readdirSync(design).sort(), [crashed, '.changes.lock.gone-stopped', live])
+  // a lock taken beside them
+  reel.takeFolderLock(dir, { ...lockOptions, wait: 0 })()
+  assert.deepEqual(readdirSync(design).sort(), [crashed, '.changes.lock.gone-stopped', live])
+  // an hour on, the asides go
+  reel.clearFolderLock(dir, {}, { now: Date.now() + 61 * 60 * 1000 })
   assert.deepEqual(readdirSync(design), [live])
 })
 

@@ -603,6 +603,14 @@
       "why": "S5: initRecover leaves alone a leftover named after a process that still runs: another run's write in progress is never put back or removed (review of D5's recovery, which copies it).",
       "slice": 5,
       "origin": "unplanned"
+    },
+    {
+      "id": "R48",
+      "target": "def:src/sigma/gate/run-lock.ts#processAlive",
+      "disposition": "change",
+      "why": "S5: the run lock sigma init and reel share (review of the changes canvas's lock) holds the process checks; on Linux a zombie counts as stopped.",
+      "slice": 5,
+      "origin": "unplanned"
     }
   ]
 }

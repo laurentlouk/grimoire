@@ -699,13 +699,17 @@ test('two runs never swap the design folder at once: a live run’s lock refuses
   )
   assert.deepEqual(readdirSync(design), ['.mobile.lock'])
   rmSync(lock, { recursive: true })
-  // its holder stopped, or its pid is another process's now: the lock is broken, the folder written
+  // its holder stopped, or its pid is another process's now: the lock is broken, set aside by its token (kept an hour), the folder written
   for (const holder of [`${deadPid()} 00000000 a2`, `${process.pid} 00000000 a3`]) {
     hold(holder)
     const again = await init(hub, initCapture(dir, app, []), { swapWait: 0 })
     assert.equal(again.report.status, 'done', again.text)
-    assert.deepEqual(readdirSync(design), ['mobile'])
+    assert.equal(readFileSync(path.join(design, `.mobile.lock.gone-${holder.split(' ')[2]}`, 'owner'), 'utf8'), `${holder}\n`)
   }
+  assert.deepEqual(readdirSync(design).sort(), ['.mobile.lock.gone-a2', '.mobile.lock.gone-a3', 'mobile'])
+  // an hour on, the next run's recovery removes them
+  sigma.clearFolderLock(path.join(design, 'mobile'), {}, { now: Date.now() + 61 * 60 * 1000 })
+  assert.deepEqual(readdirSync(design), ['mobile'])
 })
 
 // ── After init: a recapture rewrites only the states whose tree hash changed (spec D1) ────────────
