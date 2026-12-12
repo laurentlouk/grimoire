@@ -66,6 +66,19 @@ export const WEB_CSS_PROPERTIES = [
   'letter-spacing',
   'box-shadow',
   '-webkit-font-smoothing',
+  'text-align',
+  'text-transform',
+  'text-decoration-line',
+  'text-shadow',
+  'transform',
+  'rotate',
+  'scale',
+  'filter',
+  'backdrop-filter',
+  'mix-blend-mode',
+  'clip-path',
+  'object-fit',
+  'background-size',
 ]
 
 /** One owner of an element: a component's name, and a key shared by every element one instance of it renders. */
@@ -85,7 +98,7 @@ export type RawWebNode = {
   box: { x: number; y: number; width: number; height: number }
   /** An image's `currentSrc`; null for any other element. */
   src: string | null
-  /** An svg element's outline, as its attributes write it; absent on any other. Its computed `fill` and `stroke` are in `css`. */
+  /** An svg element's outline, as its attributes write it; absent on any other. What it paints with (`fill`, `stroke`, `stop-color`…) is computed, in `css`. */
   outline?: string
   children: RawWebNode[]
 }
@@ -156,7 +169,10 @@ export function installSigmaCollector(page: PageGlobal, properties: string[]): v
   const HOST = 5
   const HOST_SINGLETON = 27
   const COMPOSITE = [0, 1, 11, 14, 15]
-  const SVG_OUTLINE = ['viewBox', 'd', 'points', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height', 'transform', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'fill-rule', 'opacity', 'fill-opacity', 'stroke-opacity']
+  // What places and outlines an svg's elements, as their attributes write it; a `use`'s address names what it draws.
+  const SVG_OUTLINE = ['viewBox', 'preserveAspectRatio', 'd', 'points', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'fx', 'fy', 'fr', 'width', 'height', 'transform', 'offset', 'gradientUnits', 'gradientTransform', 'spreadMethod', 'href', 'xlink:href']
+  // What they paint with, which a class may give as an attribute does: computed.
+  const SVG_PAINT = ['fill', 'stroke', 'fill-rule', 'fill-opacity', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stop-color', 'stop-opacity']
   const SKIPPED_TAGS = ['head', 'script', 'style', 'link', 'meta', 'title', 'noscript', 'template', 'base']
 
   const nameOf = (type: unknown): string | null => {
@@ -204,7 +220,7 @@ export function installSigmaCollector(page: PageGlobal, properties: string[]): v
       const css: Record<string, string> = {}
       for (const property of properties) css[property] = computed.getPropertyValue(property)
       const isSvg = element.namespaceURI === 'http://www.w3.org/2000/svg'
-      if (isSvg) for (const property of ['fill', 'stroke']) css[property] = computed.getPropertyValue(property)
+      if (isSvg) for (const property of SVG_PAINT) css[property] = computed.getPropertyValue(property)
       const rect = element.getBoundingClientRect()
       return {
         tag: element.localName,

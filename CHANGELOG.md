@@ -8,6 +8,7 @@
   - It never captures an app whole by itself. A changed file tied to no state that may still change what renders stops it before any capture, until `--accept <file>`. A version bump alone is noted and stops nothing.
   - A capture that stops leaves the canvas as it was, and the next update goes on from the states taken.
 - **A changed drawing is corrected in place.** The old tree and the new one are walked side by side, and each difference is written where the drawing states it: a colour (as a token when the system has one), a text, an image, a gradient's stop, an icon's colour, a size, a place, a renamed component. Every other byte stays (`src/sigma/canvas/patch.ts`).
+  - A shorthand changes on the sides that changed alone: `padding: 16px` with its sides at 8 becomes `16px 8px`.
   - Each correction is drawn in a browser and checked against the new tree and the new screenshot before it is kept. One that cannot be made, or does not pass, goes to the model pass with why, starting from the correction (`src/sigma/canvas/atomic.ts`).
   - `recapture`, `canvas --write` and `baseline --refresh` correct the same way.
 - **The canvas keeps the trees it was drawn from,** in git: `trees/<state>.json`, one element a line, and `trees.json`. An update needs no capture folder, so any machine can run it. `recapture` starts from them too when it has none (`src/sigma/canvas/trees.ts`).
@@ -21,7 +22,11 @@
   - Its pages are its html entries, each with the module its script loads. The paths a client router draws are named in the capture config's `paths` (`src/sigma/setup/discover.ts`, `src/sigma/config.ts`).
   - Setup drafts the server's command with the port, since Vite ignores `PORT` (`src/sigma/setup/setup.ts`).
   - A React root mounted in an element of the page (`#root`) is captured, with the page's own elements around it, several roots included (`src/sigma/drivers/web/collector.ts`).
-- **A web tree says a radius that is a share of its box** (`border-radius: 50%`), and an ellipse's. A circle was captured as a square (`src/sigma/drivers/web/tree.ts`).
+- **A web tree says more of what a page paints** (`src/sigma/drivers/web/tree.ts`). A change of one of these alone was not seen:
+  - a radius that is a share of its box (`border-radius: 50%`), and an ellipse's: a circle was captured as a square;
+  - a rotation, a scale, a filter, a blend, a clip, an image's fit, a border that is not solid;
+  - a text's underline, case, alignment and shadow;
+  - an icon's gradient stops, and a stroke's width given by a class.
 - **The compare is exact on colours and no longer misses a web button's fill.**
   - A web button holds its own words, and the words' box hid the whole button: drawn with no fill, it passed. Only the words are set aside now (`checkDrawing` in `src/sigma/canvas/artboard-compare.ts`).
   - A fill or a text drawn in another colour than the tree's is named, read as a value. The pixels alone let 16 of 255 pass, so `#ffffff` for `#f9fafb` was not seen. On the app measured, 1,096 drawings, every text and all but 3 of 10,314 fills were exact.
@@ -33,11 +38,11 @@
 
 **Tests** (`tools/sigma/tests/update.test.mjs`, new): a colour changed, its states captured and corrected in a real browser with every other file byte for byte; the same with no capture folder; no browser; a comment; a story added, then deleted; a file tied to no state, accepted; a version bump; a capture that stops and goes on; a canvas with no kept trees; a dry run; a branch, a dirty tree and no canvas.
 
-**Tests** (`tools/sigma/tests/canvas-atomic.test.mjs`, new): a kept tree read back as it was; each kind of correction and each refusal; a token renamed; a correction the screenshot does not show sent to a model.
+**Tests** (`tools/sigma/tests/canvas-atomic.test.mjs`, new): a kept tree read back as it was; each kind of correction and each refusal; a shorthand side by side; an image named in an attribute or a style; a token renamed; a correction the screenshot does not show sent to a model.
 
 **Tests** (`tools/sigma/tests/reach-names.test.mjs`, new): a component and its neighbour, through indexes; comments and types; constants; a `require`, a deleted file, a renamed export; stylesheets and effects; a file that does not parse.
 
-**Tests**, also: an icon's colours and outline in `collector-paint.test.tsx`, `web-collector.test.mjs` and `web-tree.test.mjs`; a recapture right after init; dot files left out of a publish; the Design System of one platform of two. For Vite: the html entries and a client router's paths (`discover.test.mjs`, `web-states.test.mjs`, `web-config.test.mjs`), the drafted port (`setup.test.mjs`), roots mounted in elements with a portal (`web-collector.test.mjs`), a circle's radius (`web-tree.test.mjs`). For the compare: a web button with no fill, a fill a shade off (`model-canvas.test.mjs`), the colour behind a component (`init-web.test.mjs`).
+**Tests**, also: an icon's colours and outline in `collector-paint.test.tsx`, `web-collector.test.mjs` and `web-tree.test.mjs`; a recapture right after init; dot files left out of a publish; the Design System of one platform of two. For Vite: the html entries and a client router's paths (`discover.test.mjs`, `web-states.test.mjs`, `web-config.test.mjs`), the drafted port (`setup.test.mjs`), roots mounted in elements with a portal (`web-collector.test.mjs`), a circle's radius, and what else a page paints (`web-tree.test.mjs`). For the compare: a web button with no fill, a fill a shade off (`model-canvas.test.mjs`), the colour behind a component (`init-web.test.mjs`).
 
 ## 0.125.0 — Sigma device views: a foldable's two screens on the canvas
 

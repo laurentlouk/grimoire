@@ -121,6 +121,65 @@ test('what the drawing cannot be corrected for is refused with why, and left to 
   }
 })
 
+/** One element, 100 × 50 at the frame's corner, drawn with `drawn` and captured with `was`, then `is`: what its style becomes, else why not. */
+const restyled = (drawn, was, is, { tokens = TOKENS, more = {} } = {}) => {
+  const root = (style, rest) => node('div', ['Box'], style, { box: { x: 0, y: 0, width: 100, height: 50 }, ...rest })
+  const result = patchFrame({ drawn: `<div data-sigma-ref="sigma://mobile/ios/${STATE}#Box:div" style="${drawn}">${more.text ?? ''}</div>`, was: side(root(was, more)), is: side(root(is, more)), tokens })
+  return result.refused ?? / style="([^"]*)"/.exec(result.frame)[1]
+}
+
+test('a shorthand is corrected on the sides that changed, and on no other', () => {
+  const corners = (a, b, c, d) => ({ borderTopLeftRadius: a, borderTopRightRadius: b, borderBottomRightRadius: c, borderBottomLeftRadius: d })
+  for (const [drawn, was, is, then] of [
+    ['padding: 16px', { paddingHorizontal: 16, paddingVertical: 16 }, { paddingHorizontal: 8, paddingVertical: 16 }, 'padding: 16px 8px'],
+    ['padding: 16px', { padding: 16 }, { padding: 16, paddingTop: 4 }, 'padding: 4px 16px 16px'],
+    ['padding: 16px 8px', { paddingHorizontal: 8, paddingVertical: 16 }, { padding: 8 }, 'padding: 8px'],
+    ['margin: 4px 0', { marginTop: 4, marginBottom: 4 }, { marginTop: 4, marginBottom: 12 }, 'margin: 4px 0 12px'],
+    ['margin: 0 auto', {}, { marginTop: 12 }, 'margin: 12px auto 0'],
+    ['padding: 16px; padding-left: 4px', { padding: 16, paddingLeft: 4 }, { padding: 12, paddingLeft: 4 }, 'padding: 12px 12px 12px 16px; padding-left: 4px'],
+    ['border-radius: 8px', { borderRadius: 8 }, corners(0, 8, 8, 8), 'border-radius: 0px 8px 8px'],
+    ['border-radius: 50%', { borderRadius: '50%' }, { borderRadius: 8 }, 'border-radius: 8px'],
+    ['border: 1px solid #1b17fc', { borderWidth: 1, borderColor: '#1b17fc' }, { borderWidth: 2, borderColor: '#123456' }, 'border: 2px solid #123456'],
+    ['border-bottom: 1px solid #1b17fc', { borderBottomWidth: 1, borderBottomColor: '#1b17fc' }, { borderBottomWidth: 1, borderBottomColor: '#123456' }, 'border-bottom: 1px solid #123456'],
+    ['gap: 8px', { rowGap: 8, columnGap: 8 }, { rowGap: 8, columnGap: 12 }, 'gap: 8px 12px'],
+    // Stated nowhere and new: each side's own, and a border's line.
+    ['color: red', {}, { paddingLeft: 8 }, 'color: red; padding-left: 8px'],
+    ['color: red', {}, { borderWidth: 1, borderColor: '#123456' }, 'color: red; border-width: 1px; border-style: solid; border-color: #123456'],
+  ])
+    assert.equal(restyled(drawn, was, is), then, `${drawn}, ${JSON.stringify(was)} → ${JSON.stringify(is)}`)
+
+  // One side of what is said of all four at once, or an ellipse, is a model's to draw.
+  assert.match(restyled('border: 1px solid #1b17fc', { borderWidth: 1, borderColor: '#1b17fc' }, { borderWidth: 1, borderTopColor: '#123456', borderRightColor: '#1b17fc', borderBottomColor: '#1b17fc', borderLeftColor: '#1b17fc' }), /does not state its border/)
+  assert.match(restyled('border-radius: 40px / 20px', { borderRadius: '40px / 20px' }, { borderRadius: 8 }), /does not state its borderRadius/)
+  // A padding the drawing states another way moves what it holds: the boxes say it, but of its own text nothing does.
+  assert.equal(restyled('display: flex', { padding: 16 }, { padding: 8 }), 'display: flex')
+  assert.match(restyled('display: flex', { padding: 16 }, { padding: 8 }, { more: { text: 'Save' } }), /does not state its padding/)
+})
+
+test('an image is swapped wherever the drawing names it, as it writes it: an address, a style, a name with a space', () => {
+  const files = { '/a': 'assets/cdn/a b.png', '/c': "assets/cdn/c d's (1).png", '/e': 'assets/cdn/e.png' }
+  const imaged = (drawn, was, is) => {
+    const sideOf = (images) => ({ ...side(node('div', ['Box'], {}, { box: { x: 0, y: 0, width: 100, height: 50 }, images })), image: (address) => files[address] ?? null })
+    const result = patchFrame({ drawn: `<div data-sigma-ref="sigma://mobile/ios/${STATE}#Box:div"${drawn}</div>`, was: sideOf(was), is: sideOf(is), tokens: TOKENS })
+    return result.refused ?? result.frame.slice(result.frame.indexOf('#Box:div"') + 9, -6)
+  }
+  const now = 'assets/cdn/c%20d%27s%20%281%29.png'
+  assert.equal(imaged(' style="background-image: url(assets/cdn/a%20b.png)">', ['/a'], ['/c']), ` style="background-image: url(${now})">`)
+  assert.equal(imaged(" style=\"background-image: url('assets/cdn/a b.png')\">", ['/a'], ['/c']), ` style="background-image: url('${now}')">`)
+  assert.equal(imaged('><img src="assets/cdn/a%20b.png">', ['/a'], ['/c']), `><img src="${now}">`)
+  assert.equal(imaged('><i style="background: url(assets/cdn/a%20b.png)"></i>', ['/a'], ['/e']), '><i style="background: url(assets/cdn/e.png)"></i>')
+  assert.match(imaged('><img src="assets/cdn/a%20b.png"><img src="assets/cdn/e.png">', ['/a', '/e'], ['/e', '/a']), /its images changed places/)
+})
+
+test("the stop of a web icon's gradient is corrected where the drawing states it, and refused where it does not", () => {
+  const icon = (stop) => node('svg', ['Icon'], {}, { box: { x: 0, y: 0, width: 24, height: 24 }, svg: { shape: '0000000000000001' }, children: [node('stop', ['Icon'], {}, { svg: { stop, shape: '0000000000000002' } }), node('path', ['Icon'], {}, { svg: { fill: 'url', shape: '0000000000000003' } })] })
+  const drawn = (stop) => `<svg data-sigma-ref="sigma://mobile/ios/${STATE}#Icon:svg"><linearGradient id="g"><stop offset="0" ${stop}></stop></linearGradient><path fill="url(#g)" d="M0 0h24"></path></svg>`
+  const recoloured = (stop) => patchFrame({ drawn: drawn(stop), was: side(icon('rgb(255, 0, 0)')), is: side(icon('rgb(18, 52, 86)')), tokens: TOKENS })
+  assert.equal(recoloured('stop-color="#f00"').frame, drawn('stop-color="rgb(18, 52, 86)"'))
+  assert.equal(recoloured('style="stop-color: #f00"').frame, drawn('style="stop-color: rgb(18, 52, 86)"'))
+  assert.match(recoloured('stop-color="tomato"').refused, /does not state its icon's stop rgb\(255, 0, 0\)/)
+})
+
 test("an icon whose tree was captured before its colours were read is not corrected, and stops nothing", () => {
   const bare = (value) => {
     const { svg: _svg, ...rest } = value

@@ -63,7 +63,7 @@ A line of `tree.json`:
 - `box`: `[x, y, width, height]` in points, in the window;
 - `style`: as the app set it;
 - `asset`, `images`, `gradients`: the bundled image, the CDN images and the gradients it draws, each image with its `file` in the system;
-- `svg`: on an icon's elements, the `fill` and `stroke` it draws with.
+- `svg`: on an icon's elements, the `fill` and `stroke` it draws with, and a gradient stop's colour (`stop`).
 
 `system.json`'s paths are relative to the artboard: `ds/<app>/…` from `screens/project/`, `../../…` from a component's preview. Use them as they are.
 
@@ -86,7 +86,7 @@ Edit only the artboard `index.json` names, and only its frame: the element with 
   - a family it does not list is the machine's own (Helvetica, Arial): its `--font-…` variable from the tokens stylesheet, else the `fontFamily` of the tree;
   - text with no font family: the platform's system font, `system-ui, -apple-system, sans-serif`.
 - **Colours:** a token's variable from the tokens stylesheet when one matches; otherwise the value as captured.
-- **An icon is an inline `<svg>`,** its outline from the code. Write each `fill` and `stroke` the tree gives as a value, never `currentColor`: an update then changes that colour alone.
+- **An icon is an inline `<svg>`,** its outline from the code. Write each `fill`, `stroke` and `stop-color` the tree gives as a value, never `currentColor`: an update then changes that colour alone.
 - **Images:** only the files `system.images` lists, by the path given. An image whose `file` is null is a grey box of its size, labelled with its name.
 - **A native view** (a map, a video, a picker, a switch): a labelled placeholder of its box.
 - **A seed** is where you start: the frame a model drew before the tree changed. Keep what still matches the tree and the screenshot; redraw the rest.

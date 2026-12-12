@@ -10727,6 +10727,19 @@ const WEB_CSS_PROPERTIES = [
   'letter-spacing',
   'box-shadow',
   '-webkit-font-smoothing',
+  'text-align',
+  'text-transform',
+  'text-decoration-line',
+  'text-shadow',
+  'transform',
+  'rotate',
+  'scale',
+  'filter',
+  'backdrop-filter',
+  'mix-blend-mode',
+  'clip-path',
+  'object-fit',
+  'background-size',
 ]
 
 /** The collector itself: runs in the page, before the app's scripts. Self-contained by design. */
@@ -10758,7 +10771,10 @@ function installSigmaCollector(page, properties) {
   const HOST = 5
   const HOST_SINGLETON = 27
   const COMPOSITE = [0, 1, 11, 14, 15]
-  const SVG_OUTLINE = ['viewBox', 'd', 'points', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height', 'transform', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'fill-rule', 'opacity', 'fill-opacity', 'stroke-opacity']
+  // What places and outlines an svg's elements, as their attributes write it; a `use`'s address names what it draws.
+  const SVG_OUTLINE = ['viewBox', 'preserveAspectRatio', 'd', 'points', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'fx', 'fy', 'fr', 'width', 'height', 'transform', 'offset', 'gradientUnits', 'gradientTransform', 'spreadMethod', 'href', 'xlink:href']
+  // What they paint with, which a class may give as an attribute does: computed.
+  const SVG_PAINT = ['fill', 'stroke', 'fill-rule', 'fill-opacity', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stop-color', 'stop-opacity']
   const SKIPPED_TAGS = ['head', 'script', 'style', 'link', 'meta', 'title', 'noscript', 'template', 'base']
 
   const nameOf = (type) => {
@@ -10806,7 +10822,7 @@ function installSigmaCollector(page, properties) {
       const css = {}
       for (const property of properties) css[property] = computed.getPropertyValue(property)
       const isSvg = element.namespaceURI === 'http://www.w3.org/2000/svg'
-      if (isSvg) for (const property of ['fill', 'stroke']) css[property] = computed.getPropertyValue(property)
+      if (isSvg) for (const property of SVG_PAINT) css[property] = computed.getPropertyValue(property)
       const rect = element.getBoundingClientRect()
       return {
         tag: element.localName,
@@ -10922,6 +10938,23 @@ const pixels = (text) => {
 /** What Tailwind writes as `rounded-full` (`calc(infinity * 1px)`), held to the 9999 the React Native side uses. */
 const FULL_RADIUS = 9999
 
+/** The items of a CSS value at the top level, split at its commas, or at `separator`: one inside parentheses is kept. */
+const topLevelItems = (text, separator = ',') => {
+  const items = []
+  let depth = 0
+  let current = ''
+  for (const char of text) {
+    if (char === '(') depth += 1
+    if (char === ')') depth -= 1
+    if (char === separator && depth === 0) {
+      if (separator === ',' || current !== '') items.push(current.trim())
+      current = ''
+    } else current += char
+  }
+  if (current.trim() !== '') items.push(current.trim())
+  return items
+}
+
 /** A corner's radius: its pixels, else as CSS writes it (`50%`, an ellipse's `40px 20px`); null for none. */
 const radiusOf = (text) => {
   const radius = pixels(text)
@@ -10962,6 +10995,19 @@ const firstFamily = (stack) => {
   return first === '' ? null : first
 }
 
+/** The computed styles kept as the browser writes them: the property, its key in the tree, and the value that paints nothing. */
+const WEB_PAINTS = [
+  ['box-shadow', 'boxShadow', 'none'],
+  ['text-decoration-line', 'textDecorationLine', 'none'],
+  ['rotate', 'rotate', 'none'],
+  ['scale', 'scale', 'none'],
+  ['filter', 'filter', 'none'],
+  ['backdrop-filter', 'backdropFilter', 'none'],
+  ['mix-blend-mode', 'mixBlendMode', 'normal'],
+  ['clip-path', 'clipPath', 'none'],
+  ['object-fit', 'objectFit', 'fill'],
+]
+
 /** The style of an element, React Native's keys, defaults left out. */
 const styleOf = (css, hasText) => {
   const style = {}
@@ -10977,10 +11023,13 @@ const styleOf = (css, hasText) => {
   const colors = widths.map(([side, width]) => [side, width === null ? null : css$(`border-${side.toLowerCase()}-color`)])
   setSides(style, 'borderColor', (side) => `border${side}Color`, colors)
 
+  // A border is solid unless it says otherwise, as React Native's is.
+  setSides(style, 'borderStyle', (side) => `border${side}Style`, widths.map(([side, width]) => [side, width === null || ['', 'solid'].includes(css$(`border-${side.toLowerCase()}-style`)) ? null : css$(`border-${side.toLowerCase()}-style`)]))
+
   const radii = CORNERS.map(([corner, name]) => [corner, radiusOf(css$(`border-${name}-radius`))])
   setSides(style, 'borderRadius', (corner) => `border${corner}Radius`, radii)
   // Four equal ellipses in one value: `border-radius` writes the second axis after a slash.
-  if (typeof style['borderRadius'] === 'string') style['borderRadius'] = style['borderRadius'].replace(/\s+/, ' / ')
+  if (typeof style['borderRadius'] === 'string') style['borderRadius'] = topLevelItems(style['borderRadius'], ' ').join(' / ')
 
   for (const box of ['padding', 'margin']) {
     const values = SIDES.map((side) => {
@@ -11013,31 +11062,22 @@ const styleOf = (css, hasText) => {
     // How the page smooths its type (macOS draws it heavier without antialiased): the browser's default left out.
     const smoothing = css$('-webkit-font-smoothing')
     if (smoothing !== '' && smoothing !== 'auto') style['fontSmoothing'] = smoothing
+    if (!['', 'start', 'left', '-webkit-auto'].includes(css$('text-align'))) style['textAlign'] = css$('text-align')
+    if (!['', 'none'].includes(css$('text-transform'))) style['textTransform'] = css$('text-transform')
+    if (!['', 'none'].includes(css$('text-shadow'))) style['textShadow'] = css$('text-shadow')
   }
 
   const opacity = Number(css$('opacity'))
   if (css$('opacity') !== '' && Number.isFinite(opacity) && opacity !== 1) style['opacity'] = opacity
   if (['hidden', 'clip'].includes(css$('overflow-x')) && ['hidden', 'clip'].includes(css$('overflow-y'))) style['overflow'] = 'hidden'
   if (css$('visibility') === 'hidden' || css$('visibility') === 'collapse') style['visibility'] = 'hidden'
-  if (css$('box-shadow') !== '' && css$('box-shadow') !== 'none') style['boxShadow'] = css$('box-shadow')
+  // What else a page paints with, by its key here: a change of one alone is a change of the drawing.
+  for (const [property, key, none] of WEB_PAINTS) if (!['', none].includes(css$(property))) style[key] = css$(property)
+  // Moved and nothing else, an element's box says it.
+  const transform = css$('transform')
+  if (!['', 'none'].includes(transform) && !/^matrix\(1, 0, 0, 1, [^)]*\)$/.test(transform)) style['transform'] = transform
+  if (!['', 'none', 'auto'].includes(css$('background-size')) && css$('background-image').includes('url(')) style['backgroundSize'] = css$('background-size')
   return style
-}
-
-/** The comma-separated items of a CSS value at the top level (commas inside parentheses kept). */
-const topLevelItems = (text) => {
-  const items = []
-  let depth = 0
-  let current = ''
-  for (const char of text) {
-    if (char === '(') depth += 1
-    if (char === ')') depth -= 1
-    if (char === ',' && depth === 0) {
-      items.push(current.trim())
-      current = ''
-    } else current += char
-  }
-  if (current.trim() !== '') items.push(current.trim())
-  return items
 }
 
 /** The function call an item is: its name and its arguments; null for a keyword. */
@@ -11128,6 +11168,13 @@ const imagesOf = (raw, origin) => {
 /** The svg elements that paint: the others (a group, the svg itself) only hand their colours down. */
 const SVG_PAINTS = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'use'])
 
+/** What else a fill, a stroke and a gradient's stop are painted with: part of the outline's digest, where each is used. */
+const SVG_PAINTED_WITH = {
+  fill: ['fill-rule', 'fill-opacity'],
+  stroke: ['stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-opacity'],
+  stop: ['stop-opacity'],
+}
+
 /** What an svg element draws: its computed colours, where it paints, and its outline's digest; null for any other element. */
 const svgMarksIn = (raw) => {
   if (raw.outline === undefined) return null
@@ -11137,7 +11184,10 @@ const svgMarksIn = (raw) => {
     // A gradient's address holds an id a page may draw anew at each load.
     if (SVG_PAINTS.has(raw.tag) && value !== '' && value !== 'none') marks[use] = value.startsWith('url(') ? 'url' : value
   }
-  if (raw.outline !== '') marks.shape = createHash('sha256').update(raw.outline).digest('hex').slice(0, 16)
+  if (raw.tag === 'stop' && (raw.css['stop-color'] ?? '') !== '') marks.stop = raw.css['stop-color'] ?? ''
+  const painted = (['fill', 'stroke', 'stop']).flatMap((use) => (marks[use] === undefined ? [] : SVG_PAINTED_WITH[use]))
+  const outline = [raw.outline, ...painted.flatMap((property) => (raw.css[property] === undefined ? [] : [`${property}=${raw.css[property]}`]))].filter((part) => part !== '').join(' ')
+  if (outline !== '') marks.shape = createHash('sha256').update(outline).digest('hex').slice(0, 16)
   return Object.keys(marks).length === 0 ? null : marks
 }
 
@@ -14505,22 +14555,11 @@ const PT_NATIVE = /^(?:shadow(?:Color|Offset|Opacity|Radius)|elevation|tintColor
 
 const ptKebab = (name) => name.replace(/([A-Z])/g, '-$1').toLowerCase()
 
-const PT_SIDES = { Horizontal: ['left', 'right'], Vertical: ['top', 'bottom'], Top: ['top'], Right: ['right'], Bottom: ['bottom'], Left: ['left'], Start: ['left'], End: ['right'] }
-
 /** The CSS properties a drawing may state a style in: its own first, then the shorthands that hold it. */
 function statedIn(key) {
-  const spacing = /^(padding|margin)(Horizontal|Vertical|Top|Right|Bottom|Left|Start|End)$/.exec(key)
-  if (spacing !== null) return { own: (PT_SIDES[spacing[2] ?? ''] ?? []).map((side) => `${spacing[1]}-${side}`), within: [spacing[1] ?? ''] }
-  const border = /^border(Top|Right|Bottom|Left)?(Color|Width|Style)$/.exec(key)
-  if (border !== null) {
-    const side = border[1] === undefined ? '' : `-${border[1].toLowerCase()}`
-    const part = (border[2] ?? '').toLowerCase()
-    return { own: [`border${side}-${part}`], within: side === '' ? ['border'] : [`border${side}`, `border-${part}`, 'border'] }
-  }
+  if (key === 'borderStyle') return { own: ['border-style'], within: ['border'] }
   if (key === 'backgroundColor') return { own: ['background-color'], within: ['background'] }
   if (key === 'fontSize' || key === 'fontWeight' || key === 'lineHeight' || key === 'fontFamily' || key === 'fontStyle') return { own: [ptKebab(key)], within: ['font'] }
-  if (key === 'rowGap' || key === 'columnGap') return { own: [ptKebab(key)], within: ['gap'] }
-  if (/^border(?:Top|Bottom)(?:Left|Right)Radius$/.test(key)) return { own: [ptKebab(key)], within: ['border-radius'] }
   if (key === 'flexGrow' || key === 'flexShrink' || key === 'flexBasis') return { own: [ptKebab(key)], within: ['flex'] }
   if (key === 'textDecorationLine') return { own: ['text-decoration-line'], within: ['text-decoration'] }
   return { own: [ptKebab(key)], within: [] }
@@ -14572,8 +14611,9 @@ function writtenAs(atom, key, value, tokens) {
     const named = [...tokens].find(([name, held]) => name.startsWith(family) && held === css)
     if (named !== undefined) return `var(--${ptEscaped(named[0])})`
   }
-  const unit = ptNumber(atom)?.unit
-  return typeof value === 'number' && unit === '' ? css.replace(/px$/, '') : css
+  // Written with no unit, so is the new one; but a `0` needs none, and what takes its place does.
+  const number = ptNumber(atom)
+  return typeof value === 'number' && number !== null && number.unit === '' && number.value !== 0 ? css.replace(/px$/, '') : css
 }
 
 // ── the changes of one element ──
@@ -14646,8 +14686,9 @@ function patchStyle(style, key, was, is, tokens) {
     if (is === undefined || is === null) return true
     const css = typeof is === 'number' || typeof is === 'string' ? writtenAs('', key, is, tokens) : null
     if (css === null || PT_NATIVE.test(key)) return false
+    // Stated already, by its own property or in a shorthand, as a drawing made from the screenshot may; else a value of its own is another.
     const declared = [...own, ...within].flatMap((property) => (style.get(property) === undefined ? [] : [style.get(property) ?? '']))
-    if (declared.length > 0) return own.every((property) => states(style.get(property) ?? '', key, is, tokens))
+    if (declared.length > 0) return declared.some((value) => states(value, key, is, tokens) || [...value.matchAll(PT_ATOM)].some(([atom]) => states(atom, key, is, tokens)))
     for (const property of own) style.set(property, css)
     return true
   }
@@ -14695,9 +14736,135 @@ function patchStyle(style, key, was, is, tokens) {
   return true
 }
 
+// ── a style given side by side ──
+
+const PT_EDGES = ['top', 'right', 'bottom', 'left']
+const PT_EDGE_KEYS = { '': [0, 1, 2, 3], Vertical: [0, 2], Horizontal: [1, 3], Top: [0], Right: [1], Bottom: [2], Left: [3], End: [1], Start: [3] }
+const PT_CORNER_KEYS = { '': [0, 1, 2, 3], TopLeft: [0], TopRight: [1], BottomRight: [2], BottomLeft: [3] }
+const PT_GAP_KEYS = { gap: [0, 1], rowGap: [0], columnGap: [1] }
+
+/** A key's sides, by the words `pattern` finds between its first and its last. */
+const ptSides = (pattern, sides) => (key) => {
+  const match = pattern.exec(key)
+  return match === null ? null : (sides[match[1] ?? ''] ?? null)
+}
+
+const PT_SIDED = [
+  ...['padding', 'margin'].map((family) => ({ family, shorthand: family, own: PT_EDGES.map((edge) => `${family}-${edge}`), sidesOf: ptSides(new RegExp(`^${family}(Vertical|Horizontal|Top|Right|Bottom|Left|Start|End)?$`), PT_EDGE_KEYS) })),
+  { family: 'borderRadius', shorthand: 'border-radius', own: ['top-left', 'top-right', 'bottom-right', 'bottom-left'].map((corner) => `border-${corner}-radius`), sidesOf: ptSides(/^border(TopLeft|TopRight|BottomRight|BottomLeft)?Radius$/, PT_CORNER_KEYS) },
+  ...['Width', 'Color'].map((part) => ({ family: `border${part}`, shorthand: `border-${part.toLowerCase()}`, own: PT_EDGES.map((edge) => `border-${edge}-${part.toLowerCase()}`), sidesOf: ptSides(new RegExp(`^border(Top|Right|Bottom|Left|Start|End)?${part}$`), PT_EDGE_KEYS) })),
+  { family: 'gap', shorthand: 'gap', own: ['row-gap', 'column-gap'], sidesOf: (key) => PT_GAP_KEYS[key] ?? null },
+]
+
+/** What a tree's style gives each side: the key that names the fewest sides wins, as React Native reads them; undefined for a side none gives. */
+function sideValues(style, sided) {
+  const values = sided.own.map(() => undefined)
+  const given = Object.entries(style).flatMap(([key, value]) => {
+    const sides = value === undefined || value === null ? null : sided.sidesOf(key)
+    return sides === null ? [] : [{ sides, value }]
+  })
+  for (const { sides, value } of given.sort((a, b) => b.sides.length - a.sides.length)) for (const side of sides) values[side] = value
+  return values
+}
+
+/** The parts of a shorthand, at its spaces; null for a second axis (`8px / 4px`) or more parts than sides. */
+function shorthandSides(value, count) {
+  const parts = value.match(/(?:[^\s(]+(?:\((?:[^()]|\([^()]*\))*\))?)+/g) ?? []
+  const [a] = parts
+  if (a === undefined || parts.length > count || parts.some((part) => part.includes('/') && !part.includes('('))) return null
+  const b = parts[1] ?? a
+  return count === 2 ? [a, b] : [a, b, parts[2] ?? a, parts[3] ?? b]
+}
+
+/** A shorthand's sides as CSS writes them, no part it can leave out. */
+function shorthandOf(sides) {
+  const parts = [...sides]
+  if (parts.length === 4 && parts[3] === parts[1]) parts.pop()
+  if (parts.length === 3 && parts[2] === parts[0] && sides.length === 4) parts.pop()
+  if (parts.length === 2 && parts[1] === parts[0]) parts.pop()
+  return parts.join(' ')
+}
+
+/**
+ * Writes the sides of one style that changed, and those alone: a shorthand that gives several is read
+ * side by side (`padding: 16px` with its left and right at 8 becomes `16px 8px`). False when the
+ * drawing does not state a side that changed as the old tree did, or states it with others that did not.
+ */
+function patchSides(style, sided, was, is, tokens) {
+  const colour = sided.family === 'borderColor'
+  // No padding, gap, width or radius is 0; a border with no colour of its own takes the text's.
+  const read = (values) => (colour ? values : values.map((value) => value ?? 0))
+  const [before, after] = [read(sideValues(was, sided)), read(sideValues(is, sided))]
+  const changed = sided.own.flatMap((_, side) => (ptSame(before[side] ?? null, after[side] ?? null) ? [] : [side]))
+  if (changed.length === 0) return true
+  if (style.list.some(([property]) => /^(?:padding|margin|border)-(?:inline|block|start|end)/.test(property))) return false
+  const every = changed.length === sided.own.length && changed.every((side) => ptSame(before[side] ?? null, before[0] ?? null) && ptSame(after[side] ?? null, after[0] ?? null))
+  const edge = (side) => (sided.family.startsWith('border') && sided.family !== 'borderRadius' ? `border-${PT_EDGES[side] ?? ''}` : '')
+  const next = new InlineStyle('')
+  next.list = style.list.map(([property, value]) => [property, value])
+  const wholes = new Set()
+  for (const side of changed) {
+    const [old, now] = [before[side], after[side]]
+    if (now === undefined) {
+      // The border went with its colour, or its colour is no longer said.
+      const width = sideValues(is, PT_SIDED.find((other) => other.family === 'borderWidth'))[side]
+      if (width === undefined || width === 0) continue
+      return false
+    }
+    if (typeof now !== 'number' && typeof now !== 'string') return false
+    const own = sided.own[side]
+    const at = next.list.findLastIndex(([property]) => property === own || property === sided.shorthand || (edge(side) !== '' && (property === edge(side) || property === 'border')))
+    const [property, value] = next.list[at] ?? [null, '']
+    const written = (part) => (states(part, sided.family, now, tokens) ? part : old !== undefined && (typeof old === 'number' || typeof old === 'string') && states(part, sided.family, old, tokens) ? writtenAs(part, sided.family, now, tokens) : null)
+    if (property === null) {
+      // Stated nowhere: nothing to say otherwise when the side had none.
+      if (old !== undefined && old !== 0) return false
+      const css = writtenAs('', sided.family, now, tokens)
+      if (css === null) return false
+      next.set(every ? sided.shorthand : own, css)
+      // CSS draws no border without a style, and the tree gives a width alone.
+      const line = every ? 'border-style' : `${edge(side)}-style`
+      if (sided.family === 'borderWidth' && next.get('border-style') === undefined && next.get(line) === undefined) next.set(line, 'solid')
+      if (every) break
+    } else if (property === own) {
+      const css = written(value)
+      if (css === null) return false
+      next.set(own, css)
+    } else if (property === sided.shorthand) {
+      const sides = shorthandSides(value, sided.own.length)
+      const css = sides === null ? null : written(sides[side] ?? '')
+      if (sides === null || css === null) return false
+      sides[side] = css
+      next.list[at] = [property, shorthandOf(sides)]
+    } else {
+      // `border: 1px solid …` says all four sides at once: only a change of all four fits it.
+      if (property === 'border' && !every) return false
+      if (wholes.has(property)) continue
+      const atoms = [...value.matchAll(PT_ATOM)]
+      const stating = atoms.filter(([atom]) => old !== undefined && (typeof old === 'number' || typeof old === 'string') && states(atom, sided.family, old, tokens))
+      const [atom] = stating
+      if (atom === undefined ? atoms.filter(([part]) => states(part, sided.family, now, tokens)).length !== 1 : stating.length > 1) return false
+      if (atom !== undefined) {
+        const css = writtenAs(atom[0], sided.family, now, tokens)
+        if (css === null) return false
+        next.list[at] = [property, `${value.slice(0, atom.index)}${css}${value.slice(atom.index + atom[0].length)}`]
+      }
+      wholes.add(property)
+    }
+  }
+  if (next.text() !== style.text()) {
+    style.list = next.list
+    style.edited = true
+  }
+  return true
+}
+
+/** The layout styles that place an element's own text in it: its box stays where it was when they change. */
+const PT_INSIDE = /^(?:padding\w*|align(?:Items|Content)|justifyContent|flexDirection|textAlignVertical|whiteSpace|display|gap|rowGap|columnGap)$/
+
 // ── an icon ──
 
-/** What each paint of an svg's elements was and is, `currentColor` read, for one of `fill` and `stroke`; null when one old colour became two. */
+/** What each paint of an svg's elements was and is, `currentColor` read, for one of `fill`, `stroke` and a gradient's `stop`; null when one old colour became two. */
 function iconColours(was, is, use) {
   const colours = new Map()
   const read = (node, current) => (node.svg?.[use] === 'currentColor' ? (current ?? 'currentColor') : node.svg?.[use])
@@ -14728,6 +14895,9 @@ function pairsOf(was, is, refOf) {
   if (was.children.length !== is.children.length) throw new NotPatchable(`${refOf(was)} holds ${is.children.length} elements, and held ${was.children.length}`)
   return [{ was, is }, ...was.children.flatMap((child, index) => pairsOf(child, is.children[index], refOf))]
 }
+
+/** A file's path as an address, in an attribute or in `url(…)` with quotes or none. */
+const ptAddress = (file) => encodeURI(file).replace(/['()]/g, (char) => `%${char.charCodeAt(0).toString(16)}`)
 
 const ptWords = (text) => text.replace(/\s+/g, ' ').trim()
 
@@ -14839,10 +15009,20 @@ function correctFrame({ drawn, was, is, tokens }) {
     boxes[refNow] = { from: ref, was: ptWithin(pair.was.box, was.frame), is: ptWithin(pair.is.box, is.frame) }
     if (content) touched.add(refNow)
 
+    const holdsText = (pair.was.text ?? pair.is.text) !== null
+    const sides = new Map()
     for (const key of keys) {
-      if (patchStyle(styleOf(element), key, pair.was.style[key], pair.is.style[key], tokens)) continue
-      // A layout stated another way is the boxes' to check; a paint the drawing does not state is a guess.
-      if (!PT_LAYOUT.test(key)) throw new NotPatchable(`${ref}: the drawing does not state its ${key} (${JSON.stringify(pair.was.style[key])}) as the captured tree did`)
+      const sided = PT_SIDED.find((style) => style.sidesOf(key) !== null)
+      if (sided === undefined) {
+        if (patchStyle(styleOf(element), key, pair.was.style[key], pair.is.style[key], tokens)) continue
+      } else {
+        const known = sides.get(sided.family) ?? patchSides(styleOf(element), sided, pair.was.style, pair.is.style, tokens)
+        sides.set(sided.family, known)
+        if (known) continue
+      }
+      // A layout stated another way is the boxes' to check, but where it places the element's own text: no box says that.
+      // A paint the drawing does not state is a guess.
+      if (!PT_LAYOUT.test(key) || (holdsText && PT_INSIDE.test(key))) throw new NotPatchable(`${ref}: the drawing does not state its ${key} (${JSON.stringify(pair.was.style[key])}) as the captured tree did`)
     }
 
     if (textChanged) {
@@ -14874,19 +15054,22 @@ function correctFrame({ drawn, was, is, tokens }) {
         if (old === undefined || next === undefined || old.resizeMode !== next.resizeMode) throw new NotPatchable(`${ref} draws its image another way`)
         files.push([was.asset(old.file), is.asset(next.file)])
       }
+      if (files.some(([, next], index) => next !== null && files.some(([old], other) => other !== index && old === next))) throw new NotPatchable(`${ref}: its images changed places`)
       for (const [old, next] of files) {
         if (old === next && old !== null) continue
         if (old === null || next === null) throw new NotPatchable(`${ref}: an image of it has no copy in the system`)
-        const names = [...new Set([old, encodeURI(old), canvasEscape(old)])]
+        const names = [...new Set([old, encodeURI(old), ptAddress(old), canvasEscape(old)])]
         let swapped = 0
         for (const part of ownParts(element)) {
           for (const name of names) {
             for (let at = drawn.indexOf(name, part.start); at >= 0 && at + name.length <= part.end; at = drawn.indexOf(name, at + name.length)) {
-              const inStyle = element.style !== null && at >= element.style.start && at < element.style.end
-              if (inStyle) {
-                const style = styleOf(element)
-                for (const [property, value] of style.list) if (value.includes(old)) style.set(property, value.replaceAll(old, next))
-              } else edits.push({ start: at, end: at + name.length, text: encodeURI(next) })
+              const styled = read.elements.find((other) => other.style !== null && at >= other.style.start && at < other.style.end)
+              if (styled === undefined) edits.push({ start: at, end: at + name.length, text: ptAddress(next) })
+              else {
+                // Read with its entities: the name is there as the drawing wrote it, or as an address.
+                const style = styleOf(styled)
+                for (const [property, value] of style.list) for (const form of new Set([old, encodeURI(old), ptAddress(old)])) if (value.includes(form)) style.set(property, value.replaceAll(form, ptAddress(next)))
+              }
               swapped += 1
             }
           }
@@ -14943,7 +15126,8 @@ function correctFrame({ drawn, was, is, tokens }) {
       const [before, after] = [ptUnder(pair.was), ptUnder(pair.is)]
       if (before.some((node, index) => node.svg?.shape !== after[index]?.svg?.shape)) throw new NotPatchable(`${ref}: its icon's outline changed`)
       const within = read.elements.filter((other) => other.open >= element.open && other.end <= element.end)
-      for (const use of ['fill', 'stroke']) {
+      for (const use of ['fill', 'stroke', 'stop']) {
+        const property = use === 'stop' ? 'stop-color' : use
         const colours = iconColours(pair.was, pair.is, use)
         if (colours === null) throw new NotPatchable(`${ref}: its icon's ${use} changed in more than one way`)
         const changed = [...colours].filter(([old, next]) => old !== next)
@@ -14957,12 +15141,12 @@ function correctFrame({ drawn, was, is, tokens }) {
           return writtenAs(value.trim(), 'color', match[1], tokens)
         }
         for (const other of within) {
-          const attribute = new RegExp(`(\\s${use}\\s*=\\s*)(?:"([^"]*)"|'([^']*)')`, 'i').exec(drawn.slice(other.open, other.inner))
+          const attribute = new RegExp(`(\\s${property}\\s*=\\s*)(?:"([^"]*)"|'([^']*)')`, 'i').exec(drawn.slice(other.open, other.inner))
           const stated = attribute === null ? null : next(ptDecoded(attribute[2] ?? attribute[3] ?? ''))
           if (attribute !== null && stated !== null) edits.push({ start: other.open + attribute.index + (attribute[1] ?? '').length, end: other.open + attribute.index + attribute[0].length, text: `"${canvasEscape(stated)}"` })
-          const held = other.style === null ? undefined : styleOf(other).get(use)
+          const held = other.style === null ? undefined : styleOf(other).get(property)
           const styled = held === undefined ? null : next(held)
-          if (styled !== null) styleOf(other).set(use, styled)
+          if (styled !== null) styleOf(other).set(property, styled)
         }
         const missed = changed.find(([old]) => !seen.has(old))
         if (missed !== undefined) throw new NotPatchable(`${ref}: the drawing does not state its icon's ${use} ${missed[0]}`)
@@ -23453,4 +23637,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 f1c42c4e24cf076978490a90416e9877020701f974e943ce139d9a13dce33a1d · body 7fb9c0845bf9e64883dde815c84fdeeac788dc5fda1adc2bb412bc9e57af945b · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 c89f7586c767fed9851a9fc83286aa77d68b8dcfd8120b372a2c86c3ea2c6929 · body b1f299b05706b70da6e09bf608060e0554ee510bc41a011111eaed8714d58f10 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build

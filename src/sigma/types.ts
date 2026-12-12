@@ -45,10 +45,10 @@ export type BundledAsset = {
   resizeMode: string
 }
 
-/** One host element of the rendered story. */
-/** What an element inside an svg draws: its colours, what `currentColor` is there, and a digest of its outline. */
-export type SvgMarks = { fill?: string; stroke?: string; color?: string; shape?: string }
+/** What an element inside an svg draws: its colours, what `currentColor` is there, the colour of a gradient's stop (the web's: a React Native icon's gradients are in `gradients`), and a digest of its outline. */
+export type SvgMarks = { fill?: string; stroke?: string; color?: string; stop?: string; shape?: string }
 
+/** One host element of the rendered story. */
 export type TreeNode = {
   /** Host component name as React sees it (e.g. `View`, `RCTText`). */
   type: string

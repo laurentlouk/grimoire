@@ -227,6 +227,14 @@ test('webTreeNode says what an svg element paints with and a digest of its outli
   assert.notEqual(icon('rgb(0, 0, 0)', 'M0 0h24').children[0].svg.shape, black.children[0].svg.shape, 'another path, another outline')
   assert.equal(icon('url("#r1:gradient") rgb(0, 0, 0)').children[0].svg.fill, 'url', "a gradient's id, drawn anew at each load, is no change")
   assert.equal('svg' in webTreeNode(raw({ tag: 'p' }), OPTIONS), false)
+  // A gradient's stop says its colour, its opacity and place in the digest; a stroke's width counts where a stroke is.
+  const marks = (tag, outline, css) => webTreeNode(raw({ tag, outline }, css), OPTIONS).svg
+  const stop = marks('stop', 'offset=0', { fill: 'rgb(0, 0, 0)', stroke: 'none', 'stop-color': 'rgb(255, 0, 0)', 'stop-opacity': '1' })
+  assert.deepEqual([Object.keys(stop), stop.stop], [['stop', 'shape'], 'rgb(255, 0, 0)'])
+  assert.notEqual(marks('stop', 'offset=0', { 'stop-color': 'rgb(255, 0, 0)', 'stop-opacity': '0.5' }).shape, stop.shape)
+  const line = (stroke, width) => marks('path', 'd=M0 0h24', { fill: 'none', stroke, 'stroke-width': width })
+  assert.notEqual(line('rgb(0, 0, 0)', '2px').shape, line('rgb(0, 0, 0)', '1px').shape)
+  assert.deepEqual(line('none', '2px'), line('none', '1px'))
 })
 
 test("webTreeNode gives a text element its text style and colour, and a box without text neither", () => {
@@ -273,7 +281,32 @@ test("a radius that is a share of the box, or an ellipse's, is kept as CSS write
   assert.deepEqual(styleOf('50%'), { borderRadius: '50%' })
   assert.deepEqual(styleOf('40px 20px'), { borderRadius: '40px / 20px' })
   assert.deepEqual(styleOf('50% 20%', '8px', '0px', '0%'), { borderTopLeftRadius: '50% 20%', borderTopRightRadius: 8 })
+  assert.deepEqual(styleOf('calc(2% + 10px)'), { borderRadius: 'calc(2% + 10px)' })
+  assert.deepEqual(styleOf('calc(2% + 10px) 20px'), { borderRadius: 'calc(2% + 10px) / 20px' })
   assert.deepEqual(styleOf('0px'), {})
+})
+
+test('webTreeNode says what else an element paints with, and nothing of a default or of a plain move', () => {
+  const styleOf = (css, extra = {}) => webTreeNode(raw({ tag: 'a', ...extra }, css), OPTIONS).style
+  assert.deepEqual(styleOf({ 'text-decoration-line': 'underline', rotate: '45deg', scale: '1.1', filter: 'blur(4px)', 'backdrop-filter': 'blur(8px)', 'mix-blend-mode': 'multiply', 'clip-path': 'circle(50%)', 'object-fit': 'cover', transform: 'matrix(0.7, 0.7, -0.7, 0.7, 0, 0)' }), {
+    textDecorationLine: 'underline',
+    rotate: '45deg',
+    scale: '1.1',
+    filter: 'blur(4px)',
+    backdropFilter: 'blur(8px)',
+    mixBlendMode: 'multiply',
+    clipPath: 'circle(50%)',
+    objectFit: 'cover',
+    transform: 'matrix(0.7, 0.7, -0.7, 0.7, 0, 0)',
+  })
+  assert.deepEqual(styleOf({ 'text-decoration-line': 'none', rotate: 'none', scale: 'none', filter: 'none', 'backdrop-filter': 'none', 'mix-blend-mode': 'normal', 'clip-path': 'none', 'object-fit': 'fill', transform: 'matrix(1, 0, 0, 1, -50, 0)', 'background-size': 'auto' }), {})
+  const border = (line, width = '2px') => ({ [`border-bottom-style`]: line, 'border-bottom-width': width, 'border-bottom-color': 'rgb(0, 0, 0)' })
+  assert.deepEqual([styleOf(border('dashed')), styleOf(border('solid'))], [{ borderBottomWidth: 2, borderBottomColor: 'rgb(0, 0, 0)', borderBottomStyle: 'dashed' }, { borderBottomWidth: 2, borderBottomColor: 'rgb(0, 0, 0)' }])
+  assert.deepEqual(styleOf({ 'background-image': 'url("http://localhost:4123/a.png")', 'background-size': 'cover' }), { backgroundSize: 'cover' })
+  const aligned = { 'text-align': 'center', 'text-transform': 'uppercase', 'text-shadow': 'rgb(0, 0, 0) 1px 1px 2px' }
+  const { textAlign, textTransform, textShadow } = styleOf(aligned, { text: 'Save' })
+  assert.deepEqual([textAlign, textTransform, textShadow], ['center', 'uppercase', 'rgb(0, 0, 0) 1px 1px 2px'])
+  assert.deepEqual(styleOf(aligned), {}, 'every element computes them: kept where there is a text')
 })
 
 test('webTreeNode keeps sides that differ apart, and names images and gradients, same-origin addresses as paths', () => {

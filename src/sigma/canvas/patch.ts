@@ -161,22 +161,11 @@ const PT_NATIVE = /^(?:shadow(?:Color|Offset|Opacity|Radius)|elevation|tintColor
 
 const ptKebab = (name: string): string => name.replace(/([A-Z])/g, '-$1').toLowerCase()
 
-const PT_SIDES: Record<string, readonly string[]> = { Horizontal: ['left', 'right'], Vertical: ['top', 'bottom'], Top: ['top'], Right: ['right'], Bottom: ['bottom'], Left: ['left'], Start: ['left'], End: ['right'] }
-
 /** The CSS properties a drawing may state a style in: its own first, then the shorthands that hold it. */
 function statedIn(key: string): { own: string[]; within: string[] } {
-  const spacing = /^(padding|margin)(Horizontal|Vertical|Top|Right|Bottom|Left|Start|End)$/.exec(key)
-  if (spacing !== null) return { own: (PT_SIDES[spacing[2] ?? ''] ?? []).map((side) => `${spacing[1]}-${side}`), within: [spacing[1] ?? ''] }
-  const border = /^border(Top|Right|Bottom|Left)?(Color|Width|Style)$/.exec(key)
-  if (border !== null) {
-    const side = border[1] === undefined ? '' : `-${border[1].toLowerCase()}`
-    const part = (border[2] ?? '').toLowerCase()
-    return { own: [`border${side}-${part}`], within: side === '' ? ['border'] : [`border${side}`, `border-${part}`, 'border'] }
-  }
+  if (key === 'borderStyle') return { own: ['border-style'], within: ['border'] }
   if (key === 'backgroundColor') return { own: ['background-color'], within: ['background'] }
   if (key === 'fontSize' || key === 'fontWeight' || key === 'lineHeight' || key === 'fontFamily' || key === 'fontStyle') return { own: [ptKebab(key)], within: ['font'] }
-  if (key === 'rowGap' || key === 'columnGap') return { own: [ptKebab(key)], within: ['gap'] }
-  if (/^border(?:Top|Bottom)(?:Left|Right)Radius$/.test(key)) return { own: [ptKebab(key)], within: ['border-radius'] }
   if (key === 'flexGrow' || key === 'flexShrink' || key === 'flexBasis') return { own: [ptKebab(key)], within: ['flex'] }
   if (key === 'textDecorationLine') return { own: ['text-decoration-line'], within: ['text-decoration'] }
   return { own: [ptKebab(key)], within: [] }
@@ -228,8 +217,9 @@ function writtenAs(atom: string, key: string, value: string | number, tokens: To
     const named = [...tokens].find(([name, held]) => name.startsWith(family) && held === css)
     if (named !== undefined) return `var(--${ptEscaped(named[0])})`
   }
-  const unit = ptNumber(atom)?.unit
-  return typeof value === 'number' && unit === '' ? css.replace(/px$/, '') : css
+  // Written with no unit, so is the new one; but a `0` needs none, and what takes its place does.
+  const number = ptNumber(atom)
+  return typeof value === 'number' && number !== null && number.unit === '' && number.value !== 0 ? css.replace(/px$/, '') : css
 }
 
 // ── the changes of one element ──
@@ -302,8 +292,9 @@ function patchStyle(style: InlineStyle, key: string, was: unknown, is: unknown, 
     if (is === undefined || is === null) return true
     const css = typeof is === 'number' || typeof is === 'string' ? writtenAs('', key, is, tokens) : null
     if (css === null || PT_NATIVE.test(key)) return false
+    // Stated already, by its own property or in a shorthand, as a drawing made from the screenshot may; else a value of its own is another.
     const declared = [...own, ...within].flatMap((property) => (style.get(property) === undefined ? [] : [style.get(property) ?? '']))
-    if (declared.length > 0) return own.every((property) => states(style.get(property) ?? '', key, is as string | number, tokens))
+    if (declared.length > 0) return declared.some((value) => states(value, key, is as string | number, tokens) || [...value.matchAll(PT_ATOM)].some(([atom]) => states(atom, key, is as string | number, tokens)))
     for (const property of own) style.set(property, css)
     return true
   }
@@ -351,10 +342,139 @@ function patchStyle(style: InlineStyle, key: string, was: unknown, is: unknown, 
   return true
 }
 
+// ── a style given side by side ──
+
+/** A style the tree gives by side and CSS by one shorthand: its shorthand, and each side's own property, in the order the shorthand lists them. */
+type SidedStyle = { family: string; shorthand: string; own: readonly string[]; sidesOf: (key: string) => readonly number[] | null }
+
+const PT_EDGES = ['top', 'right', 'bottom', 'left'] as const
+const PT_EDGE_KEYS: Record<string, readonly number[]> = { '': [0, 1, 2, 3], Vertical: [0, 2], Horizontal: [1, 3], Top: [0], Right: [1], Bottom: [2], Left: [3], End: [1], Start: [3] }
+const PT_CORNER_KEYS: Record<string, readonly number[]> = { '': [0, 1, 2, 3], TopLeft: [0], TopRight: [1], BottomRight: [2], BottomLeft: [3] }
+const PT_GAP_KEYS: Record<string, readonly number[]> = { gap: [0, 1], rowGap: [0], columnGap: [1] }
+
+/** A key's sides, by the words `pattern` finds between its first and its last. */
+const ptSides = (pattern: RegExp, sides: Record<string, readonly number[]>) => (key: string): readonly number[] | null => {
+  const match = pattern.exec(key)
+  return match === null ? null : (sides[match[1] ?? ''] ?? null)
+}
+
+const PT_SIDED: readonly SidedStyle[] = [
+  ...['padding', 'margin'].map((family): SidedStyle => ({ family, shorthand: family, own: PT_EDGES.map((edge) => `${family}-${edge}`), sidesOf: ptSides(new RegExp(`^${family}(Vertical|Horizontal|Top|Right|Bottom|Left|Start|End)?$`), PT_EDGE_KEYS) })),
+  { family: 'borderRadius', shorthand: 'border-radius', own: ['top-left', 'top-right', 'bottom-right', 'bottom-left'].map((corner) => `border-${corner}-radius`), sidesOf: ptSides(/^border(TopLeft|TopRight|BottomRight|BottomLeft)?Radius$/, PT_CORNER_KEYS) },
+  ...['Width', 'Color'].map((part): SidedStyle => ({ family: `border${part}`, shorthand: `border-${part.toLowerCase()}`, own: PT_EDGES.map((edge) => `border-${edge}-${part.toLowerCase()}`), sidesOf: ptSides(new RegExp(`^border(Top|Right|Bottom|Left|Start|End)?${part}$`), PT_EDGE_KEYS) })),
+  { family: 'gap', shorthand: 'gap', own: ['row-gap', 'column-gap'], sidesOf: (key) => PT_GAP_KEYS[key] ?? null },
+]
+
+/** What a tree's style gives each side: the key that names the fewest sides wins, as React Native reads them; undefined for a side none gives. */
+function sideValues(style: Readonly<Record<string, unknown>>, sided: SidedStyle): unknown[] {
+  const values: unknown[] = sided.own.map(() => undefined)
+  const given = Object.entries(style).flatMap(([key, value]) => {
+    const sides = value === undefined || value === null ? null : sided.sidesOf(key)
+    return sides === null ? [] : [{ sides, value }]
+  })
+  for (const { sides, value } of given.sort((a, b) => b.sides.length - a.sides.length)) for (const side of sides) values[side] = value
+  return values
+}
+
+/** The parts of a shorthand, at its spaces; null for a second axis (`8px / 4px`) or more parts than sides. */
+function shorthandSides(value: string, count: number): string[] | null {
+  const parts = value.match(/(?:[^\s(]+(?:\((?:[^()]|\([^()]*\))*\))?)+/g) ?? []
+  const [a] = parts
+  if (a === undefined || parts.length > count || parts.some((part) => part.includes('/') && !part.includes('('))) return null
+  const b = parts[1] ?? a
+  return count === 2 ? [a, b] : [a, b, parts[2] ?? a, parts[3] ?? b]
+}
+
+/** A shorthand's sides as CSS writes them, no part it can leave out. */
+function shorthandOf(sides: readonly string[]): string {
+  const parts = [...sides]
+  if (parts.length === 4 && parts[3] === parts[1]) parts.pop()
+  if (parts.length === 3 && parts[2] === parts[0] && sides.length === 4) parts.pop()
+  if (parts.length === 2 && parts[1] === parts[0]) parts.pop()
+  return parts.join(' ')
+}
+
+/**
+ * Writes the sides of one style that changed, and those alone: a shorthand that gives several is read
+ * side by side (`padding: 16px` with its left and right at 8 becomes `16px 8px`). False when the
+ * drawing does not state a side that changed as the old tree did, or states it with others that did not.
+ */
+function patchSides(style: InlineStyle, sided: SidedStyle, was: Readonly<Record<string, unknown>>, is: Readonly<Record<string, unknown>>, tokens: TokenValues): boolean {
+  const colour = sided.family === 'borderColor'
+  // No padding, gap, width or radius is 0; a border with no colour of its own takes the text's.
+  const read = (values: unknown[]): unknown[] => (colour ? values : values.map((value) => value ?? 0))
+  const [before, after] = [read(sideValues(was, sided)), read(sideValues(is, sided))]
+  const changed = sided.own.flatMap((_, side) => (ptSame(before[side] ?? null, after[side] ?? null) ? [] : [side]))
+  if (changed.length === 0) return true
+  if (style.list.some(([property]) => /^(?:padding|margin|border)-(?:inline|block|start|end)/.test(property))) return false
+  const every = changed.length === sided.own.length && changed.every((side) => ptSame(before[side] ?? null, before[0] ?? null) && ptSame(after[side] ?? null, after[0] ?? null))
+  const edge = (side: number): string => (sided.family.startsWith('border') && sided.family !== 'borderRadius' ? `border-${PT_EDGES[side] ?? ''}` : '')
+  const next = new InlineStyle('')
+  next.list = style.list.map(([property, value]) => [property, value])
+  const wholes = new Set<string>()
+  for (const side of changed) {
+    const [old, now] = [before[side], after[side]]
+    if (now === undefined) {
+      // The border went with its colour, or its colour is no longer said.
+      const width = sideValues(is, PT_SIDED.find((other) => other.family === 'borderWidth') as SidedStyle)[side]
+      if (width === undefined || width === 0) continue
+      return false
+    }
+    if (typeof now !== 'number' && typeof now !== 'string') return false
+    const own = sided.own[side] as string
+    const at = next.list.findLastIndex(([property]) => property === own || property === sided.shorthand || (edge(side) !== '' && (property === edge(side) || property === 'border')))
+    const [property, value] = next.list[at] ?? [null, '']
+    const written = (part: string): string | null => (states(part, sided.family, now, tokens) ? part : old !== undefined && (typeof old === 'number' || typeof old === 'string') && states(part, sided.family, old, tokens) ? writtenAs(part, sided.family, now, tokens) : null)
+    if (property === null) {
+      // Stated nowhere: nothing to say otherwise when the side had none.
+      if (old !== undefined && old !== 0) return false
+      const css = writtenAs('', sided.family, now, tokens)
+      if (css === null) return false
+      next.set(every ? sided.shorthand : own, css)
+      // CSS draws no border without a style, and the tree gives a width alone.
+      const line = every ? 'border-style' : `${edge(side)}-style`
+      if (sided.family === 'borderWidth' && next.get('border-style') === undefined && next.get(line) === undefined) next.set(line, 'solid')
+      if (every) break
+    } else if (property === own) {
+      const css = written(value)
+      if (css === null) return false
+      next.set(own, css)
+    } else if (property === sided.shorthand) {
+      const sides = shorthandSides(value, sided.own.length)
+      const css = sides === null ? null : written(sides[side] ?? '')
+      if (sides === null || css === null) return false
+      sides[side] = css
+      next.list[at] = [property, shorthandOf(sides)]
+    } else {
+      // `border: 1px solid …` says all four sides at once: only a change of all four fits it.
+      if (property === 'border' && !every) return false
+      if (wholes.has(property)) continue
+      const atoms = [...value.matchAll(PT_ATOM)]
+      const stating = atoms.filter(([atom]) => old !== undefined && (typeof old === 'number' || typeof old === 'string') && states(atom, sided.family, old, tokens))
+      const [atom] = stating
+      if (atom === undefined ? atoms.filter(([part]) => states(part, sided.family, now, tokens)).length !== 1 : stating.length > 1) return false
+      if (atom !== undefined) {
+        const css = writtenAs(atom[0], sided.family, now, tokens)
+        if (css === null) return false
+        next.list[at] = [property, `${value.slice(0, atom.index)}${css}${value.slice(atom.index + atom[0].length)}`]
+      }
+      wholes.add(property)
+    }
+  }
+  if (next.text() !== style.text()) {
+    style.list = next.list
+    style.edited = true
+  }
+  return true
+}
+
+/** The layout styles that place an element's own text in it: its box stays where it was when they change. */
+const PT_INSIDE = /^(?:padding\w*|align(?:Items|Content)|justifyContent|flexDirection|textAlignVertical|whiteSpace|display|gap|rowGap|columnGap)$/
+
 // ── an icon ──
 
-/** What each paint of an svg's elements was and is, `currentColor` read, for one of `fill` and `stroke`; null when one old colour became two. */
-function iconColours(was: TreeNode, is: TreeNode, use: 'fill' | 'stroke'): Map<string, string> | null {
+/** What each paint of an svg's elements was and is, `currentColor` read, for one of `fill`, `stroke` and a gradient's `stop`; null when one old colour became two. */
+function iconColours(was: TreeNode, is: TreeNode, use: 'fill' | 'stroke' | 'stop'): Map<string, string> | null {
   const colours = new Map<string, string>()
   const read = (node: TreeNode, current: string | undefined): string | undefined => (node.svg?.[use] === 'currentColor' ? (current ?? 'currentColor') : node.svg?.[use])
   const visit = (before: TreeNode, after: TreeNode, currentThen: string | undefined, currentNow: string | undefined): boolean => {
@@ -386,6 +506,9 @@ function pairsOf(was: TreeNode, is: TreeNode, refOf: (node: TreeNode) => string)
   if (was.children.length !== is.children.length) throw new NotPatchable(`${refOf(was)} holds ${is.children.length} elements, and held ${was.children.length}`)
   return [{ was, is }, ...was.children.flatMap((child, index) => pairsOf(child, is.children[index] as TreeNode, refOf))]
 }
+
+/** A file's path as an address, in an attribute or in `url(…)` with quotes or none. */
+const ptAddress = (file: string): string => encodeURI(file).replace(/['()]/g, (char) => `%${char.charCodeAt(0).toString(16)}`)
 
 const ptWords = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
@@ -497,10 +620,20 @@ function correctFrame({ drawn, was, is, tokens }: { drawn: string; was: PatchSid
     boxes[refNow] = { from: ref, was: ptWithin(pair.was.box, was.frame), is: ptWithin(pair.is.box, is.frame) }
     if (content) touched.add(refNow)
 
+    const holdsText = (pair.was.text ?? pair.is.text) !== null
+    const sides = new Map<string, boolean>()
     for (const key of keys) {
-      if (patchStyle(styleOf(element), key, pair.was.style[key], pair.is.style[key], tokens)) continue
-      // A layout stated another way is the boxes' to check; a paint the drawing does not state is a guess.
-      if (!PT_LAYOUT.test(key)) throw new NotPatchable(`${ref}: the drawing does not state its ${key} (${JSON.stringify(pair.was.style[key])}) as the captured tree did`)
+      const sided = PT_SIDED.find((style) => style.sidesOf(key) !== null)
+      if (sided === undefined) {
+        if (patchStyle(styleOf(element), key, pair.was.style[key], pair.is.style[key], tokens)) continue
+      } else {
+        const known = sides.get(sided.family) ?? patchSides(styleOf(element), sided, pair.was.style, pair.is.style, tokens)
+        sides.set(sided.family, known)
+        if (known) continue
+      }
+      // A layout stated another way is the boxes' to check, but where it places the element's own text: no box says that.
+      // A paint the drawing does not state is a guess.
+      if (!PT_LAYOUT.test(key) || (holdsText && PT_INSIDE.test(key))) throw new NotPatchable(`${ref}: the drawing does not state its ${key} (${JSON.stringify(pair.was.style[key])}) as the captured tree did`)
     }
 
     if (textChanged) {
@@ -532,19 +665,22 @@ function correctFrame({ drawn, was, is, tokens }: { drawn: string; was: PatchSid
         if (old === undefined || next === undefined || old.resizeMode !== next.resizeMode) throw new NotPatchable(`${ref} draws its image another way`)
         files.push([was.asset(old.file), is.asset(next.file)])
       }
+      if (files.some(([, next], index) => next !== null && files.some(([old], other) => other !== index && old === next))) throw new NotPatchable(`${ref}: its images changed places`)
       for (const [old, next] of files) {
         if (old === next && old !== null) continue
         if (old === null || next === null) throw new NotPatchable(`${ref}: an image of it has no copy in the system`)
-        const names = [...new Set([old, encodeURI(old), canvasEscape(old)])]
+        const names = [...new Set([old, encodeURI(old), ptAddress(old), canvasEscape(old)])]
         let swapped = 0
         for (const part of ownParts(element)) {
           for (const name of names) {
             for (let at = drawn.indexOf(name, part.start); at >= 0 && at + name.length <= part.end; at = drawn.indexOf(name, at + name.length)) {
-              const inStyle = element.style !== null && at >= element.style.start && at < element.style.end
-              if (inStyle) {
-                const style = styleOf(element)
-                for (const [property, value] of style.list) if (value.includes(old)) style.set(property, value.replaceAll(old, next))
-              } else edits.push({ start: at, end: at + name.length, text: encodeURI(next) })
+              const styled = read.elements.find((other) => other.style !== null && at >= other.style.start && at < other.style.end)
+              if (styled === undefined) edits.push({ start: at, end: at + name.length, text: ptAddress(next) })
+              else {
+                // Read with its entities: the name is there as the drawing wrote it, or as an address.
+                const style = styleOf(styled)
+                for (const [property, value] of style.list) for (const form of new Set([old, encodeURI(old), ptAddress(old)])) if (value.includes(form)) style.set(property, value.replaceAll(form, ptAddress(next)))
+              }
               swapped += 1
             }
           }
@@ -601,7 +737,8 @@ function correctFrame({ drawn, was, is, tokens }: { drawn: string; was: PatchSid
       const [before, after] = [ptUnder(pair.was), ptUnder(pair.is)]
       if (before.some((node, index) => node.svg?.shape !== after[index]?.svg?.shape)) throw new NotPatchable(`${ref}: its icon's outline changed`)
       const within = read.elements.filter((other) => other.open >= element.open && other.end <= element.end)
-      for (const use of ['fill', 'stroke'] as const) {
+      for (const use of ['fill', 'stroke', 'stop'] as const) {
+        const property = use === 'stop' ? 'stop-color' : use
         const colours = iconColours(pair.was, pair.is, use)
         if (colours === null) throw new NotPatchable(`${ref}: its icon's ${use} changed in more than one way`)
         const changed = [...colours].filter(([old, next]) => old !== next)
@@ -615,12 +752,12 @@ function correctFrame({ drawn, was, is, tokens }: { drawn: string; was: PatchSid
           return writtenAs(value.trim(), 'color', match[1], tokens)
         }
         for (const other of within) {
-          const attribute = new RegExp(`(\\s${use}\\s*=\\s*)(?:"([^"]*)"|'([^']*)')`, 'i').exec(drawn.slice(other.open, other.inner))
+          const attribute = new RegExp(`(\\s${property}\\s*=\\s*)(?:"([^"]*)"|'([^']*)')`, 'i').exec(drawn.slice(other.open, other.inner))
           const stated = attribute === null ? null : next(ptDecoded(attribute[2] ?? attribute[3] ?? ''))
           if (attribute !== null && stated !== null) edits.push({ start: other.open + attribute.index + (attribute[1] ?? '').length, end: other.open + attribute.index + attribute[0].length, text: `"${canvasEscape(stated)}"` })
-          const held = other.style === null ? undefined : styleOf(other).get(use)
+          const held = other.style === null ? undefined : styleOf(other).get(property)
           const styled = held === undefined ? null : next(held)
-          if (styled !== null) styleOf(other).set(use, styled)
+          if (styled !== null) styleOf(other).set(property, styled)
         }
         const missed = changed.find(([old]) => !seen.has(old))
         if (missed !== undefined) throw new NotPatchable(`${ref}: the drawing does not state its icon's ${use} ${missed[0]}`)

@@ -36,6 +36,23 @@ const pixels = (text: string | undefined): number | null => {
 /** What Tailwind writes as `rounded-full` (`calc(infinity * 1px)`), held to the 9999 the React Native side uses. */
 const FULL_RADIUS = 9999
 
+/** The items of a CSS value at the top level, split at its commas, or at `separator`: one inside parentheses is kept. */
+const topLevelItems = (text: string, separator = ','): string[] => {
+  const items: string[] = []
+  let depth = 0
+  let current = ''
+  for (const char of text) {
+    if (char === '(') depth += 1
+    if (char === ')') depth -= 1
+    if (char === separator && depth === 0) {
+      if (separator === ',' || current !== '') items.push(current.trim())
+      current = ''
+    } else current += char
+  }
+  if (current.trim() !== '') items.push(current.trim())
+  return items
+}
+
 /** A corner's radius: its pixels, else as CSS writes it (`50%`, an ellipse's `40px 20px`); null for none. */
 const radiusOf = (text: string): number | string | null => {
   const radius = pixels(text)
@@ -76,6 +93,19 @@ const firstFamily = (stack: string): string | null => {
   return first === '' ? null : first
 }
 
+/** The computed styles kept as the browser writes them: the property, its key in the tree, and the value that paints nothing. */
+const WEB_PAINTS: readonly [string, string, string][] = [
+  ['box-shadow', 'boxShadow', 'none'],
+  ['text-decoration-line', 'textDecorationLine', 'none'],
+  ['rotate', 'rotate', 'none'],
+  ['scale', 'scale', 'none'],
+  ['filter', 'filter', 'none'],
+  ['backdrop-filter', 'backdropFilter', 'none'],
+  ['mix-blend-mode', 'mixBlendMode', 'normal'],
+  ['clip-path', 'clipPath', 'none'],
+  ['object-fit', 'objectFit', 'fill'],
+]
+
 /** The style of an element, React Native's keys, defaults left out. */
 const styleOf = (css: Record<string, string>, hasText: boolean): Record<string, unknown> => {
   const style: Record<string, unknown> = {}
@@ -91,10 +121,13 @@ const styleOf = (css: Record<string, string>, hasText: boolean): Record<string, 
   const colors = widths.map(([side, width]): [string, string | null] => [side, width === null ? null : css$(`border-${side.toLowerCase()}-color`)])
   setSides(style, 'borderColor', (side) => `border${side}Color`, colors)
 
+  // A border is solid unless it says otherwise, as React Native's is.
+  setSides(style, 'borderStyle', (side) => `border${side}Style`, widths.map(([side, width]): [string, string | null] => [side, width === null || ['', 'solid'].includes(css$(`border-${side.toLowerCase()}-style`)) ? null : css$(`border-${side.toLowerCase()}-style`)]))
+
   const radii = CORNERS.map(([corner, name]): [string, number | string | null] => [corner, radiusOf(css$(`border-${name}-radius`))])
   setSides(style, 'borderRadius', (corner) => `border${corner}Radius`, radii)
   // Four equal ellipses in one value: `border-radius` writes the second axis after a slash.
-  if (typeof style['borderRadius'] === 'string') style['borderRadius'] = style['borderRadius'].replace(/\s+/, ' / ')
+  if (typeof style['borderRadius'] === 'string') style['borderRadius'] = topLevelItems(style['borderRadius'], ' ').join(' / ')
 
   for (const box of ['padding', 'margin']) {
     const values = SIDES.map((side): [string, number | null] => {
@@ -127,31 +160,22 @@ const styleOf = (css: Record<string, string>, hasText: boolean): Record<string, 
     // How the page smooths its type (macOS draws it heavier without antialiased): the browser's default left out.
     const smoothing = css$('-webkit-font-smoothing')
     if (smoothing !== '' && smoothing !== 'auto') style['fontSmoothing'] = smoothing
+    if (!['', 'start', 'left', '-webkit-auto'].includes(css$('text-align'))) style['textAlign'] = css$('text-align')
+    if (!['', 'none'].includes(css$('text-transform'))) style['textTransform'] = css$('text-transform')
+    if (!['', 'none'].includes(css$('text-shadow'))) style['textShadow'] = css$('text-shadow')
   }
 
   const opacity = Number(css$('opacity'))
   if (css$('opacity') !== '' && Number.isFinite(opacity) && opacity !== 1) style['opacity'] = opacity
   if (['hidden', 'clip'].includes(css$('overflow-x')) && ['hidden', 'clip'].includes(css$('overflow-y'))) style['overflow'] = 'hidden'
   if (css$('visibility') === 'hidden' || css$('visibility') === 'collapse') style['visibility'] = 'hidden'
-  if (css$('box-shadow') !== '' && css$('box-shadow') !== 'none') style['boxShadow'] = css$('box-shadow')
+  // What else a page paints with, by its key here: a change of one alone is a change of the drawing.
+  for (const [property, key, none] of WEB_PAINTS) if (!['', none].includes(css$(property))) style[key] = css$(property)
+  // Moved and nothing else, an element's box says it.
+  const transform = css$('transform')
+  if (!['', 'none'].includes(transform) && !/^matrix\(1, 0, 0, 1, [^)]*\)$/.test(transform)) style['transform'] = transform
+  if (!['', 'none', 'auto'].includes(css$('background-size')) && css$('background-image').includes('url(')) style['backgroundSize'] = css$('background-size')
   return style
-}
-
-/** The comma-separated items of a CSS value at the top level (commas inside parentheses kept). */
-const topLevelItems = (text: string): string[] => {
-  const items: string[] = []
-  let depth = 0
-  let current = ''
-  for (const char of text) {
-    if (char === '(') depth += 1
-    if (char === ')') depth -= 1
-    if (char === ',' && depth === 0) {
-      items.push(current.trim())
-      current = ''
-    } else current += char
-  }
-  if (current.trim() !== '') items.push(current.trim())
-  return items
 }
 
 /** The function call an item is: its name and its arguments; null for a keyword. */
@@ -242,6 +266,13 @@ const imagesOf = (raw: RawWebNode, origin: string): string[] => {
 /** The svg elements that paint: the others (a group, the svg itself) only hand their colours down. */
 const SVG_PAINTS = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'use'])
 
+/** What else a fill, a stroke and a gradient's stop are painted with: part of the outline's digest, where each is used. */
+const SVG_PAINTED_WITH: Record<'fill' | 'stroke' | 'stop', readonly string[]> = {
+  fill: ['fill-rule', 'fill-opacity'],
+  stroke: ['stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-opacity'],
+  stop: ['stop-opacity'],
+}
+
 /** What an svg element draws: its computed colours, where it paints, and its outline's digest; null for any other element. */
 const svgMarksIn = (raw: RawWebNode): SvgMarks | null => {
   if (raw.outline === undefined) return null
@@ -251,7 +282,10 @@ const svgMarksIn = (raw: RawWebNode): SvgMarks | null => {
     // A gradient's address holds an id a page may draw anew at each load.
     if (SVG_PAINTS.has(raw.tag) && value !== '' && value !== 'none') marks[use] = value.startsWith('url(') ? 'url' : value
   }
-  if (raw.outline !== '') marks.shape = createHash('sha256').update(raw.outline).digest('hex').slice(0, 16)
+  if (raw.tag === 'stop' && (raw.css['stop-color'] ?? '') !== '') marks.stop = raw.css['stop-color'] ?? ''
+  const painted = (['fill', 'stroke', 'stop'] as const).flatMap((use) => (marks[use] === undefined ? [] : SVG_PAINTED_WITH[use]))
+  const outline = [raw.outline, ...painted.flatMap((property) => (raw.css[property] === undefined ? [] : [`${property}=${raw.css[property]}`]))].filter((part) => part !== '').join(' ')
+  if (outline !== '') marks.shape = createHash('sha256').update(outline).digest('hex').slice(0, 16)
   return Object.keys(marks).length === 0 ? null : marks
 }
 

@@ -70,6 +70,8 @@ A canvas written before has no kept trees. The status sends it to `update`, whic
 
 - A colour written by name in an icon (`white`), or drawn through `currentColor`, is left to a model.
 - A shadow is left to a model: the two platforms and CSS state it in different units.
+- One side of a border written for all four (`border: 1px solid …`), and an ellipse's radius, are left to a model.
+- On the web, what a page draws with `::before`, `::after`, a `<canvas>` or a video is in no tree: a change of it alone changes no drawing.
 - A state that shows the app's version keeps the old one until its own code changes.
 - The colour a web page draws behind a component is in the component's frame, and in no tree of its own: a page whose background alone changes leaves the component's frame with the old one behind it, until the component changes.
 - An update needs a browser to correct in. With none, each changed state is left to the model pass.

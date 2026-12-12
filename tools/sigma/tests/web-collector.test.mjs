@@ -122,7 +122,7 @@ test('the collector reads the whitelisted computed styles of each element', { sk
   assert.deepEqual(Object.keys(card.css).sort(), [...sigma.WEB_CSS_PROPERTIES].sort())
 })
 
-test("the collector reads an svg element's computed fill and stroke, and its outline as its attributes write it", { skip: NEEDS_DEPS }, () => {
+test("the collector reads an svg element's computed paints, and its outline as its attributes write it", { skip: NEEDS_DEPS }, () => {
   const window = pageWithCollector('<!doctype html><html><head></head><body><svg viewBox="0 0 24 24"><path d="M18 6 6 18" stroke-width="2" class="line"></path></svg><p>text</p></body></html>')
   const { document } = window
   const hook = window.__REACT_DEVTOOLS_GLOBAL_HOOK__
@@ -131,8 +131,8 @@ test("the collector reads an svg element's computed fill and stroke, and its out
   const html = link(fiber(27, 'html', document.documentElement), link(fiber(27, 'body', document.body), svg, fiber(5, 'p', document.querySelector('p'))))
   hook.onCommitFiberRoot(rendererId, { containerInfo: document, current: link(fiber(3, null), html) })
   const [icon, text] = collected(window).root.children[0].children
-  assert.deepEqual([icon.outline, icon.children[0].outline, 'outline' in text], ['viewBox=0 0 24 24', 'd=M18 6 6 18 stroke-width=2', false])
-  assert.deepEqual(Object.keys(icon.children[0].css).filter((property) => !sigma.WEB_CSS_PROPERTIES.includes(property)), ['fill', 'stroke'], 'an svg element says what it paints with')
+  assert.deepEqual([icon.outline, icon.children[0].outline, 'outline' in text], ['viewBox=0 0 24 24', 'd=M18 6 6 18', false])
+  assert.deepEqual(Object.keys(icon.children[0].css).filter((property) => !sigma.WEB_CSS_PROPERTIES.includes(property)), ['fill', 'stroke', 'fill-rule', 'fill-opacity', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stop-color', 'stop-opacity'], 'an svg element says what it paints with')
   assert.deepEqual(Object.keys(text.css).sort(), [...sigma.WEB_CSS_PROPERTIES].sort(), 'no other element does')
 })
 
