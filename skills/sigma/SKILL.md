@@ -54,6 +54,7 @@ When the owner asks for init, the session runs every step, in this order, until 
    - `recapture`: the app's code moved on since its capture. `sigma recapture --app <name> --since <captured>` captures only what changed; the canvas is rewritten there.
    - `draw`: the draw workflow (below).
    - `twins`: `sigma twins --app <name>`.
+   - `views`: the app's screens at its device views (below): each view captured, then all written. Their frames then go back to `draw`.
    - `publish`: send the Design System, then the screens canvas (see "Publish to Claude Design", below).
    - `cleanup`: `sigma init --app <name> --cleanup`.
    - `done`: nothing is left. Commit the design folder with its `published.json`, and give the owner both links.
@@ -178,11 +179,48 @@ The draw workflow runs it (above), after init and after each rewrite that leaves
    - `--force` deletes them anyway and names the frames left to draw with no brief. Init or a recapture writes their briefs again.
    - Until then, the capture folder keeps each frame's screenshot, its brief and its last overlay.
 
+### Device views: each screen at more than one size
+
+A canvas draws each screen at the pinned simulator's size. A **view** is one more size of it: a foldable iPhone closed, the same one open. Its spec is `docs/specs/2026-12-12-sigma-device-views-design.md` in the plugin. The capture config names them:
+
+```json
+"views": [
+  { "name": "duo-closed", "label": "iPhone Duo · closed", "device": "iPhone Duo", "screen": { "width": 466, "height": 678 } },
+  { "name": "duo-open", "label": "iPhone Duo · open", "device": "iPhone Duo", "screen": { "width": 951, "height": 669 } }
+]
+```
+
+- `screen` is the window in points: `xcrun devicectl device info displays --device <udid>` gives each display's pixels and scale, and which one is lit.
+- `statusBar`, optional, is the box in points where the device draws its time and network over the app, when that is not a band at the top (`{ "x", "y", "width", "height" }`). Measure it on the first screenshot. The compare leaves it out.
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] [--json]                  # per view, the screens to capture, to write, and failed; nothing is written
+node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --capture <view> [--only <state>[,<state>…]] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --write                   # the captured ones written into the canvas, each beside its screen
+```
+
+1. **Draw the screens first.** A view's brief starts from its screen's drawing (`seed.html`), so the sizes stay one design.
+2. **Set the posture, then capture that view.** No command of Xcode folds a simulator. Use the desktop app's simulator tool (`set_posture`) when the session has it. Else ask the owner to fold it in the Simulator. A capture whose lit screen is not the view's is refused before it starts, with both sizes.
+3. **Do the same for each other view,** one at a time: they share the simulator and Metro.
+4. **Write them:** `sigma views --write`. It refuses when the app's own screens would change too: run `sigma recapture` first.
+5. **Draw their frames** with the draw workflow, as any other.
+
+- **Only the screens have views,** on iOS: the component stories stay at the pinned size, and the gate captures the pinned device alone.
+- **A view's state is `<state>--<view>`,** and its references are its own. It has its own capture folder, `<capture folder>--<view>`.
+- **The app must be at the canvas's commit, with a clean tree:** a screen and its views show the same code.
+- **A capture that stopped goes on** with the same command. A screen that failed on a view is named with why on its page, and is asked again only when it changes or when `--only` names it. A frame it already had is kept.
+- **A view is stale when its screen changed since,** or when the config gives the view another window. Its frame stays as it is, and `sigma views` counts it to capture.
+- **With no capture of a view at hand** (a fresh clone, another machine), every write keeps its frames as they are.
+- **A view taken out of the config** leaves the canvas at the next write, and `--write` names it. A view written wrong in the config never does: every write of the canvas is refused until it is fixed.
+
+### The compare
+
 `compare-artboard` draws the frame offline in Sigma's Chromium (else the machine's Chrome), at the device's size and density:
 
 - **A web page** is compared whole: it has no status bar or home indicator, so no `--insets` hint is given.
 - **A screen** is compared with its screenshot, less the status bar and the home indicator. Their rows are the insets of a safe area view that covers the window: its children's edges, less their own margins and its own padding. Else `--insets`.
 - **A component's story** is compared in the box its story shows it in: the screenshot is cut to it.
+- **A device view's frame** is compared with its view's screenshot, less the view's `statusBar` box.
 - **The share:** a pixel differs when a channel is more than 16 of 255 apart. The target is 1.5%.
 - **The texts:** each text of the tree must be live text in the drawing, in order, its glyphs within its captured box grown by 8 points. Each one missing or out of place is named by its reference.
   - On the web, an element's text is its own: a paragraph and the link inside it are two texts.
@@ -223,7 +261,7 @@ node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --
 - **A state settles once `settle.identical` screenshots in a row match.** On a slow device the timeout also waits for 2 screenshots more than that. It stops at 6 times `settle.timeoutMs`, however few it took, even mid-screenshot: a hung `simctl` or `adb` is killed. A screenshot command that fails is tried again, up to 3 times in a row, before the capture stops. The `did not settle` message names the time that elapsed, not `settle.timeoutMs`: `did not settle: 5 screenshots in 30600 ms without 3 identical in a row`.
 - **Metro's cache is cleared only when it must be.** That is when one of these changed since the last start: Sigma's generated config, the app's lockfile, its `metro.config.js` or Babel config (with the local files each requires), or the environment the bundle inlines (the capture config's `metro.env`, any `EXPO_PUBLIC_` variable). A route run's fixture server keeps its port from run to run, so its seams' URLs do not change. The run says which. `SIGMA_METRO_CLEAR=1` clears it anyway, for a cache you suspect.
 - **Never start a capture while another one uses the simulators or Metro.**
-- **The pinned simulator** is the capture config's `devices.ios`: its name, or its UDID when two simulators share a name.
+- **The pinned simulator** is the capture config's `devices.ios`: its name, or its UDID when two simulators share a name. `--view <name>` captures on a device view's simulator instead, as stills, in the view's own folder: `sigma views --capture` runs it.
 - **A fresh simulator asks whether to open the app** ("Open in …?") the first time a deep link opens it. Accept it once, by hand, before the first capture.
 - **A `STORYBOOK_WS_PORT` other than the default** makes Metro rewrite the tracked `.storybook/storybook.requires.ts`. Restore that file after the capture (`git checkout -- .storybook/storybook.requires.ts`), or set the port in the Storybook config instead.
 

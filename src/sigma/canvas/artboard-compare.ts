@@ -44,11 +44,13 @@ import { hubApp, readHub } from '../hub.ts'
 import { parseCssColor } from '../css-color.ts'
 import { decodePng, encodePng, type Raster } from '../png.ts'
 import { elementRefs } from '../refs.ts'
-import type { Box, Platform, TreeNode, WindowMetrics } from '../types.ts'
+import type { Box, ManifestStory, Platform, TreeNode, WindowMetrics } from '../types.ts'
+import { capturedAt } from '../views.ts'
 import { overlayFileOf, readBrief, readBriefTree, safeAreaInsetsOf, type BriefLine, type LeftOut } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
 import { screenshotsOf } from './input.ts'
 import { designDirOf, readCanvasRecord } from './rewrite.ts'
+import { heldOnView } from './view-folder.ts'
 import { DESIGN_RUNTIME } from '../../design/runtime.ts'
 
 /** A pixel differs when one of its channels differs by more than this, of 255. */
@@ -164,6 +166,8 @@ export type ArtboardCompare = {
   frame: Box
   sizes: { drawn: { width: number; height: number }; shot: { width: number; height: number } }
   leftOut: LeftOut | null
+  /** On a device view: the box its status is drawn in, left out too. */
+  statusBar?: Box
   compared: number
   differing: number
   share: number
@@ -275,12 +279,14 @@ const insideBoxes = (boxes: readonly Box[], scale: number) => {
  * text in place) or `slots` (a picture the system holds no file for) counts in the share, never in a
  * region nor an element. `shown`: the
  * texts of `faded` the screenshot shows where the drawing does not (`ARTBOARD_FADED_LIMIT`), or whose
- * box it cannot measure.
+ * box it cannot measure. `without`: a box the device draws its status in, on a device view, left out
+ * like those rows.
  */
-export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number; leftOut: LeftOut | null; tolerance?: number; quiet?: readonly Box[]; slots?: readonly Box[]; elements?: readonly PaintedElement[]; faded?: readonly { ref: string; box: Box }[] }): ArtboardDiff {
+export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number; leftOut: LeftOut | null; tolerance?: number; quiet?: readonly Box[]; slots?: readonly Box[]; elements?: readonly PaintedElement[]; faded?: readonly { ref: string; box: Box }[]; without?: Box }): ArtboardDiff {
   const { drawn, shot, scale, leftOut } = input
   const quiet = insideBoxes(input.quiet ?? [], scale)
   const slot = insideBoxes(input.slots ?? [], scale)
+  const without = insideBoxes(input.without === undefined ? [] : [input.without], scale)
   const tolerance = input.tolerance ?? ARTBOARD_TOLERANCE
   const { width, height } = shot
   const top = leftOut === null ? 0 : Math.min(height, Math.ceil(leftOut.top * scale))
@@ -303,7 +309,7 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
       const g = shot.rgba[at + 1] ?? 0
       const b = shot.rgba[at + 2] ?? 0
       overlay[at + 3] = 255
-      if (y < top || y >= bottom || x < left || x >= right) {
+      if (y < top || y >= bottom || x < left || x >= right || without(x, y)) {
         // Left out: the screenshot, tinted.
         overlay[at] = Math.round(r * 0.5 + 120 * 0.5)
         overlay[at + 1] = Math.round(g * 0.5 + 140 * 0.5)
@@ -488,8 +494,8 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
       missing.push({ ref: entry.ref, text: entry.text, box: entry.box })
       continue
     }
-    cursor = at + words.length
-    const covering = spans.filter((span) => span.start < cursor && span.end > at).map((span) => span.run)
+    const end = at + words.length
+    const covering = spans.filter((span) => span.start < end && span.end > at).map((span) => span.run)
     const x0 = Math.min(...covering.map((run) => run.x))
     const y0 = Math.min(...covering.map((run) => run.y))
     const x1 = Math.max(...covering.map((run) => run.x + run.width))
@@ -499,8 +505,11 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
     const { box } = entry
     if (cx < box.x - slack || cx > box.x + box.width + slack || cy < box.y - slack || cy > box.y + box.height + slack) {
       misplaced.push({ ref: entry.ref, text: entry.text, box, drawn: { x: acRound(x0), y: acRound(y0), width: acRound(x1 - x0), height: acRound(y1 - y0) } })
+      // A faded text out of its box found another's words (the next box's, the same): they stay that one's.
+      if (entry.faded !== true) cursor = end
       continue
     }
+    cursor = end
     placed.push(entry)
     // In place, in the tree's colour: one of its runs is (a nested run may have its own), unless none could be read.
     const colours = covering.map((run) => (run.color === undefined ? null : parseCssColor(run.color)))
@@ -801,6 +810,9 @@ function acTextTree(node: TreeNode, refs: ReadonlyMap<TreeNode, string>, slots: 
   return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), opacity: acOpacityOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
 }
 
+/** The states an app's capture folder holds; none when it was never captured. */
+const capturedIn = (dir: string): ManifestStory[] => (existsSync(path.join(dir, 'manifest.json')) ? readCaptureManifest(dir).stories : [])
+
 /** Compares one state's frame with its screenshot, and writes the overlay. */
 export async function compareArtboard(options: { hub: string; app: string; state: string; insets: LeftOut | null; render: ArtboardRender }): Promise<ArtboardCompare> {
   const hub = readHub(options.hub)
@@ -812,16 +824,17 @@ export async function compareArtboard(options: { hub: string; app: string; state
   const design = designDirOf(hub.design, app.name)
   const artboard = path.join(design, artboardOfState(entry))
   if (!existsSync(artboard)) throw new Error(`${artboard}: listed in sigma.json and missing: run sigma init again`)
-  const manifest = existsSync(path.join(app.captureDir, 'manifest.json')) ? readCaptureManifest(app.captureDir) : null
-  const story = manifest?.stories.find((candidate) => candidate.id === options.state && candidate.platform === record.platform && candidate.status === 'captured')
+  // A device view's state is its view's capture of its screen (views.ts).
+  const at = capturedAt(app, options.state)
+  const story = (at.view === null ? capturedIn(at.dir) : heldOnView(at.view).map((held) => held.story)).find((candidate) => candidate.id === at.story && candidate.platform === record.platform && candidate.status === 'captured')
   const brief = readBrief(app.captureDir, options.state)
-  const tree = story === undefined ? null : readTreeOf(app.captureDir)(story)
+  const tree = story === undefined ? null : readTreeOf(at.dir)(story)
   const window = tree?.window ?? (brief === null ? null : { width: brief.frame.width, height: brief.frame.height, scale: brief.frame.scale, fontScale: 1 })
   if (window === null) throw new Error(`the capture folder holds no tree of ${options.state}, and no brief names its frame: capture it first`)
   // A screen's frame is its window; a component's, the box its story shows it in, which its brief names.
   if (entry.kind === 'component' && brief === null) throw new Error(`${options.state} is a component's story, compared in the box its brief names, and it has no brief: run sigma init again, or capture the state`)
   const frame: Box = entry.kind === 'component' && brief !== null ? { x: brief.frame.x, y: brief.frame.y, width: brief.frame.width, height: brief.frame.height } : { x: 0, y: 0, width: window.width, height: window.height }
-  const screenshot = (story === undefined ? undefined : screenshotsOf(app.captureDir, [story]).get(options.state)) ?? (brief?.screenshot !== null && brief?.screenshot !== undefined && existsSync(brief.screenshot) ? brief.screenshot : null)
+  const screenshot = (story === undefined ? undefined : screenshotsOf(at.dir, [story]).get(at.story)) ?? (brief?.screenshot !== null && brief?.screenshot !== undefined && existsSync(brief.screenshot) ? brief.screenshot : null)
   if (screenshot === null) throw new Error(`no screenshot of ${options.state} in the capture folder: sigma init --cleanup deleted it, a capture on another branch did, or it was never captured. Capture the state again to compare it`)
   // A web page has no status bar or home indicator: nothing is left out unless --insets says so (spec W6).
   const leftOut = entry.kind === 'component' ? null : (options.insets ?? (record.platform === 'web' ? null : tree === null ? (brief?.leftOut ?? null) : safeAreaInsetsOf(tree)))
@@ -846,7 +859,8 @@ export async function compareArtboard(options: { hub: string; app: string; state
   const faded = [...checked.missing, ...checked.misplaced].filter((finding) => fadedRefs.has(finding.ref))
   // Where the same words are in place in the same box, the faded one is the copy that sizes it.
   const isCopy = ({ text, box }: TextFinding): boolean => checked.placed.some((entry) => acWords(entry.text) === acWords(text) && acHolds({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }, box))
-  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, slots: painted.slots, elements: painted.elements, faded: faded.filter((finding) => !isCopy(finding)) })
+  const statusBar = at.view?.statusBar ?? null
+  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, slots: painted.slots, elements: painted.elements, faded: faded.filter((finding) => !isCopy(finding)), ...(statusBar === null ? {} : { without: statusBar }) })
   const unseen = faded.filter((finding) => !diff.shown.includes(finding.ref)).map(({ ref, text, box }) => ({ ref, text, box }))
   const isUnseen = (finding: TextFinding): boolean => unseen.some((entry) => entry.ref === finding.ref)
   const texts = { checked: expected.length - unseen.length, unseen, missing: checked.missing.filter((finding) => !isUnseen(finding)), misplaced: checked.misplaced.filter((finding) => !isUnseen(finding)), recoloured: checked.recoloured }
@@ -872,6 +886,7 @@ export async function compareArtboard(options: { hub: string; app: string; state
     frame,
     sizes: { drawn: { width: drawn.width, height: drawn.height }, shot: { width: shot.width, height: shot.height } },
     leftOut,
+    ...(statusBar === null ? {} : { statusBar }),
     compared: diff.compared,
     differing: diff.differing,
     share: Math.round(share * 1e6) / 1e6,
@@ -919,8 +934,10 @@ export function formatArtboardCompare(result: ArtboardCompare): string {
         : leftOut === null
           ? result.platform === 'web'
             ? 'nothing left out: a web page has no status bar or home indicator'
-            : 'nothing left out: no safe area view says where the status bar and the home indicator are (give --insets)'
-          : `left out: ${leftOut.top} pt at the top, ${leftOut.bottom} pt at the bottom${leftOut.left + leftOut.right > 0 ? `, ${leftOut.left} pt left, ${leftOut.right} pt right` : ''} (${leftOut.from === 'given' ? 'given' : "a safe area view's insets"})`
+            : result.statusBar !== undefined
+              ? "left out: the view's status bar"
+              : 'nothing left out: no safe area view says where the status bar and the home indicator are (give --insets)'
+          : `left out: ${leftOut.top} pt at the top, ${leftOut.bottom} pt at the bottom${leftOut.left + leftOut.right > 0 ? `, ${leftOut.left} pt left, ${leftOut.right} pt right` : ''} (${leftOut.from === 'given' ? 'given' : "a safe area view's insets"})${result.statusBar === undefined ? '' : ", and the view's status bar"}`
     }`,
   )
   const { drawn, shot } = result.sizes

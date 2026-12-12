@@ -17,14 +17,15 @@
 //    ds/<folder>/     the system installed: its tokens, stylesheet, bundle, fonts and images
 //  A page is a section of the app: its route files' folder. Past 40 pages, sections merge into
 //  their parent folder, the most at once first, until they fit. Past 512 files, a page's states
-//  share one artboard, side by side, the largest page first, until they fit.
+//  share one artboard, side by side, the largest page first, until they fit. A row holds six
+//  artboards; a screen's device views (views.ts) follow it in its row, never split from it.
 
 import { frameToDraw, toDrawFrame } from './frames.ts'
 import { canvasEscape, inlineCss } from './style.ts'
 import type { CanvasLimits } from './types.ts'
 
-/** A captured screen state: its title, its section (the route file's folder) and its window. */
-export type ScreenState = { id: string; title: string; folder: string; width: number; height: number }
+/** A captured screen state: its title, its section (the route file's folder) and its window; `of`, for a device view's state, the screen it follows. */
+export type ScreenState = { id: string; title: string; folder: string; width: number; height: number; of?: string }
 
 export type ScreensInput = {
   title: string
@@ -210,12 +211,19 @@ export function screensFiles(input: ScreensInput): ScreensOutput {
     let x = 0
     let y = 0
     let rowHeight = 0
+    let inRow = 0
+    const followsScreen = (index: number): boolean => drawn[index]?.states[0]?.of !== undefined
     drawn.forEach((board, index) => {
-      if (index > 0 && index % PER_ROW === 0) {
+      // A screen and its views after it take one row.
+      let group = 1
+      if (!followsScreen(index)) while (followsScreen(index + group)) group += 1
+      if (inRow > 0 && inRow + Math.min(group, PER_ROW) > PER_ROW) {
         x = 0
         y += rowHeight + GAP_Y
         rowHeight = 0
+        inRow = 0
       }
+      inRow += 1
       const ids = board.states.map((state) => state.id)
       // The size of the frames it holds, whatever is kept; the frames written again only when it is not kept whole.
       const { width, height } = artboardSize(board.states)

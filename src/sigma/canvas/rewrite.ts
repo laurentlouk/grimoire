@@ -33,6 +33,9 @@
 //     live holder is waited for up to `wait` ms, then this run is refused, naming it; a stopped one's
 //     lock is broken, and what stopped runs left of it is cleared first. Without writing, it takes no
 //     lock. The model pass that draws frames edits artboards with the agent's own tools: outside it.
+//  6. A device view's frame (views.ts) follows its screen's: drawn from the view's capture of the
+//     screen as it is now, else kept as the canvas holds it. `viewsOnly` (`sigma views --write`)
+//     writes nothing, saying so, when any other state would change: that is a recapture's.
 //  The files are written into the hub's working tree; committing them is canvas/commit.ts's, after
 //  `land`'s question or `sigma baseline --refresh` (spec D6). The capture folder it draws from is the
 //  app's (a recapture, a PR's gate) or main's baseline (the refresh): both hold a manifest, a journal
@@ -49,12 +52,12 @@ import { byCodePoint, type Platform } from '../types.ts'
 import type { CdnFetch } from './cdn.ts'
 import { writeBriefs } from './brief.ts'
 import { artboardOfState, isFramePath } from './frames.ts'
-import { canvasInputOf, screenshotsOf } from './input.ts'
-import { CANVAS_LIMITS, PUBLISHED_FILE, type CanvasDrawing, type CanvasInput, type CanvasLimits, type CanvasState } from './types.ts'
+import { canvasInputOf, canvasScreenshotsOf, viewsGuard } from './input.ts'
+import { CANVAS_LIMITS, PUBLISHED_FILE, type CanvasDrawing, type CanvasLimits, type CanvasState, type CdnMissing } from './types.ts'
 import { writeCanvas } from './writer.ts'
 
 /** What `sigma.json` says of the files it sits beside: which code and when, on which platform, and each state. */
-export type CanvasRecord = { version: number; app: string; platform: Platform; commit: string; at: string; states: CanvasState[] }
+export type CanvasRecord = { version: number; app: string; platform: Platform; commit: string; at: string; states: CanvasState[]; uncaptured?: { id: string; why: string }[]; missingImages?: CdnMissing[] }
 
 /**
  * What a rewrite did: the states whose tree changed, the files it wrote and removed (relative to the
@@ -75,14 +78,35 @@ export function readCanvasRecord(design: string, app: string): CanvasRecord | nu
   }
 }
 
-/** Each state of a record with its tree hash and the file its frame is in. */
-const drawnStatesOf = (record: CanvasRecord): CanvasDrawing['states'] => new Map(record.states.map((state) => [state.id, { treeHash: state.treeHash, artboard: artboardOfState(state) }]))
+/**
+ * Each state of a record with its tree hash and the file its frame is in; a device view's with its
+ * screen's hash and its window too. A twin (twins.ts), listed twice, has its screen's artboard and its
+ * component's preview: each holds a drawing of its own, whose links are that file's.
+ */
+function drawnStatesOf(record: CanvasRecord): CanvasDrawing['states'] {
+  const previews = new Map(record.states.flatMap((state) => (state.kind === 'component' ? [[state.id, artboardOfState(state)] as const] : [])))
+  const drawn = new Map<string, { treeHash: string; artboard: string; preview?: string; base?: string; window?: { width: number; height: number } }>()
+  for (const state of record.states) {
+    const preview = previews.get(state.id)
+    if (state.kind === 'component' && drawn.has(state.id)) continue
+    drawn.set(state.id, {
+      treeHash: state.treeHash,
+      artboard: artboardOfState(state),
+      ...(preview === undefined ? {} : { preview }),
+      ...(state.kind === 'screen' && state.base !== undefined ? { base: state.base, ...(state.window === undefined ? {} : { window: state.window }) } : {}),
+    })
+  }
+  return drawn
+}
+
+/** Whether a path names an image the writer copied into the system. */
+const isSystemImage = (file: string): boolean => /^system\/project\/assets\/(?:cdn|Images)\/[^./\\][^/\\]*$/.test(file)
 
 /**
  * What the app's design folder holds, for a writer that draws it again on `platform`: each state's
  * tree hash and the file its frame is in, and that file's bytes. Null when it holds no canvas of that platform.
  */
-export function previousCanvasOf(design: string, app: string, platform: Platform): NonNullable<CanvasInput['previous']> | null {
+export function previousCanvasOf(design: string, app: string, platform: Platform): CanvasDrawing | null {
   const record = readCanvasRecord(design, app)
   if (record === null || record.version !== 1 || record.platform !== platform) return null
   const dir = designDirOf(design, app)
@@ -90,6 +114,9 @@ export function previousCanvasOf(design: string, app: string, platform: Platform
     states: drawnStatesOf(record),
     // Only an artboard or a preview, as the writer names them.
     file: (file) => (isFramePath(file) && existsSync(path.join(dir, file)) ? readFileSync(path.join(dir, file)) : null),
+    uncaptured: new Map((record.uncaptured ?? []).map(({ id, why }) => [id, why])),
+    missingImages: record.missingImages ?? [],
+    image: (file) => (isSystemImage(file) && existsSync(path.join(dir, file)) ? readFileSync(path.join(dir, file)) : null),
   }
 }
 
@@ -165,8 +192,11 @@ export type CanvasChanges = { rewrite: CanvasRewrite; kinds: ReadonlyMap<string,
 /** How long a writer waits for another run's hold on the app's design folder, as sigma init's swap does. */
 export const DESIGN_FOLDER_WAIT_MS = 60_000
 
-/** What a rewrite is given: the CDN's reader, the limits, whether it writes, how it waits for the design folder's lock, and whether its caller already holds that lock. */
-export type CanvasChangesOptions = { fetch: CdnFetch; limits?: CanvasLimits; write?: boolean; wait?: number; check?: RunCheck; held?: boolean }
+/**
+ * What a rewrite is given: the CDN's reader, the limits, whether it writes, how it waits for the design
+ * folder's lock, whether its caller already holds that lock, and whether only the device views may change.
+ */
+export type CanvasChangesOptions = { fetch: CdnFetch; limits?: CanvasLimits; write?: boolean; wait?: number; check?: RunCheck; held?: boolean; viewsOnly?: boolean }
 
 /**
  * Takes the app's design folder lock (step 5), after clearing what stopped runs left of it; the
@@ -213,15 +243,25 @@ async function drawChanges(app: HubApp, design: string, options: CanvasChangesOp
     .list(record.platform)
     .filter((result) => drawnBefore.has(result.id) && !onBoard.has(result.id))
     .map(({ versionKey: _version, ...story }) => story)
-  const input = await canvasInputOf(app, { platform: record.platform, commit: record.commit, at: record.at, fetch: options.fetch, limits: options.limits ?? CANVAS_LIMITS, also })
   const previous = previousCanvasOf(design, app.name, record.platform)
+  const guarded = viewsGuard(app, record.platform, previous)
+  if (guarded !== null) return { rewrite: { skipped: guarded }, kinds: new Map() }
+  const input = await canvasInputOf(app, { platform: record.platform, commit: record.commit, at: record.at, fetch: options.fetch, limits: options.limits ?? CANVAS_LIMITS, also, previous })
   const earlier = earlierCanvasesOf(design, app.name, record.platform)
-  const output = writeCanvas(previous === null ? { ...input, earlier } : { ...input, previous, earlier })
+  const output = writeCanvas({ ...input, earlier })
   const sidecar = output.files.find((file) => file.path === 'sigma.json')
   const drawn = sidecar === undefined ? [] : (JSON.parse(sidecar.bytes.toString('utf8')) as CanvasRecord).states
   const was = new Map(record.states.map((state) => [state.id, state.treeHash]))
   const is = new Map(drawn.map((state) => [state.id, state.treeHash]))
   const changed = [...new Set([...was.keys(), ...is.keys()])].filter((id) => was.get(id) !== is.get(id)).sort(byCodePoint)
+
+  if (options.viewsOnly === true) {
+    const onView = new Set([...record.states, ...drawn].flatMap((state) => (state.kind === 'screen' && state.view !== undefined ? [state.id] : [])))
+    const others = changed.filter((id) => !onView.has(id))
+    if (others.length > 0) {
+      return { rewrite: { skipped: `the capture folder holds other trees than the canvas: ${others.length} ${others.length === 1 ? 'state' : 'states'} of the app itself would change (${others.slice(0, 5).join(', ')}${others.length > 5 ? ', …' : ''}). Run sigma recapture first` }, kinds: new Map() }
+    }
+  }
 
   const kinds = new Map<string, CanvasState['kind']>([...record.states, ...drawn].map((state) => [state.id, state.kind]))
 
@@ -243,6 +283,6 @@ async function drawChanges(app: HubApp, design: string, options: CanvasChangesOp
     for (let folder = path.dirname(path.join(dir, file)); folder.startsWith(`${dir}${path.sep}`) && readdirSync(folder).length === 0; folder = path.dirname(folder)) rmSync(folder, { recursive: true })
   }
   // The briefs of the frames still to draw, with the screenshots this capture folder holds.
-  if (write) writeBriefs(app, dir, output.briefs, screenshotsOf(app.captureDir, input.stories))
+  if (write) writeBriefs(app, dir, output.briefs, canvasScreenshotsOf(app, input))
   return { rewrite: { changed, written: written.sort(byCodePoint), removed, toDraw: output.report.toDraw }, kinds }
 }

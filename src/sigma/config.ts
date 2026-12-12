@@ -14,6 +14,7 @@
 
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { VIEW_NAME, type DeviceView } from './views.ts'
 
 /** The files that declare the project's tokens, each relative to the app root; null for one the project does not have. */
 export type TokenFiles = {
@@ -75,7 +76,7 @@ type Shape = 'string' | 'number' | 'string[]' | 'string{}' | 'string[]{}' | 'obj
 
 const nullable = (shape: Shape): Shape => ['nullable', shape]
 /** A key that may be left out (a setting only one kind of app has). */
-const optional = (shape: Shape): Shape => ['optional', shape]
+const optional = (shape: Shape | Shape[]): Shape => ['optional', shape as Shape]
 const isOptional = (shape: Shape | Shape[]): boolean => Array.isArray(shape) && shape[0] === 'optional'
 
 const CONFIG_SHAPE: Shape = {
@@ -194,6 +195,8 @@ export type SigmaCaptureConfig = {
   assets: { bucket: string; region: string; host: string; snapshot: string } | null
   /** A capture of the app's own routes, without Storybook (spec D3, D7). Absent: stories only. */
   routes?: SigmaRoutesConfig
+  /** The extra iOS screens the canvas also draws each screen at (views.ts), in the order it shows them. Absent: none. */
+  views?: DeviceView[]
 }
 
 /** How Sigma captures the app's own routes: each opened by deep link, once per route scenario naming it (drivers/rn/route-states.ts). */
@@ -210,6 +213,8 @@ export type SigmaRoutesConfig = {
   /** Each scenario: the routes it opens, the values of their dynamic segments, and its project module's values. */
   scenarios: { name: string; pages: { route: string; params: Record<string, string[]> }[]; prepare: Record<string, unknown> | null }[]
 }
+
+const VIEW_SHAPES: Shape[] = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]
 
 const CAPTURE_SHAPE: Shape = {
   devices: { ios: 'string', android: 'string' },
@@ -229,14 +234,17 @@ const CAPTURE_SHAPE: Shape = {
     exclude: optional('string[]'),
     scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }], prepare: nullable('object') }],
   }),
+  views: optional(VIEW_SHAPES),
 }
+
+/** The problem of a number under `min`, or not whole. */
+const atLeast = (at: string, number: unknown, min: number): string[] =>
+  typeof number === 'number' && !(Number.isInteger(number) && number >= min) ? [`${at} must be a whole number of ${min} or more`] : []
 
 /** Problems a well-shaped capture config can still have: counts and timings out of range, a control URL that is not one. */
 function captureValueProblems(value: unknown): string[] {
   const record = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
   const settleValues = (typeof record['settle'] === 'object' && record['settle'] !== null ? record['settle'] : {}) as Record<string, unknown>
-  const atLeast = (at: string, number: unknown, min: number): string[] =>
-    typeof number === 'number' && !(Number.isInteger(number) && number >= min) ? [`${at} must be a whole number of ${min} or more`] : []
   const url = record['controlUrl']
   return [
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
@@ -247,7 +255,32 @@ function captureValueProblems(value: unknown): string[] {
     ...(typeof url === 'string' && !/^https?:\/\/[^/]/.test(url) ? ['controlUrl must be an http:// or https:// address'] : []),
     ...folderProblems(recordOf(record['routes'])['exclude'], 'routes.exclude'),
     ...scenarioProblems(recordOf(record['routes'])['scenarios'], 'routes.scenarios', 'route'),
+    ...viewProblems(record['views']),
   ]
+}
+
+/** Problems well-shaped views can still have: a bad or repeated name, no label or device, a size that is none. */
+function viewProblems(views: unknown): string[] {
+  const seen = new Set<string>()
+  return (Array.isArray(views) ? views : []).flatMap((view: unknown, index) => {
+    const at = `views[${index}]`
+    const { name, label, device, screen } = recordOf(view)
+    const named = typeof name !== 'string' ? [] : !VIEW_NAME.test(name) ? [`${at}.name must be letters and digits, with single - or _ between them`] : seen.has(name) ? [`${at}.name ${name} is named twice`] : []
+    if (typeof name === 'string') seen.add(name)
+    return [
+      ...named,
+      ...(label === '' ? [`${at}.label must not be empty`] : []),
+      ...(device === '' ? [`${at}.device must not be empty`] : []),
+      ...atLeast(`${at}.screen.width`, recordOf(screen)['width'], 1),
+      ...atLeast(`${at}.screen.height`, recordOf(screen)['height'], 1),
+    ]
+  })
+}
+
+/** Every problem in the views the capture config at `file` names, whatever else it holds; none when it names none. It throws when the file cannot be read as JSON. */
+export function viewsProblemsOf(file: string): string[] {
+  const views = recordOf(readConfigJson(file))['views']
+  return views === undefined ? [] : [...shapeProblems(views, VIEW_SHAPES, 'views'), ...viewProblems(views)]
 }
 
 /** Each listed folder that is not one of the app's, relative to its root. */

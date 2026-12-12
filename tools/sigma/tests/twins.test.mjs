@@ -2,14 +2,16 @@
 // component's story has one tree, so `sigma to-draw` lists it once, in the component's preview;
 // once a model drew it there, `sigma twins` copies the drawing into the screen's artboard.
 //   Run:  node tools/sigma/tests/twins.test.mjs
-// The design folder is written by hand, as `sigma init` writes it: no capture runs.
+// The design folder is written by hand, as `sigma init` writes it: no capture runs. The last test
+// writes it with `sigma init` over a fake capture, then rewrites it.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
-import { appRepo, hubOver } from './gate-support.mjs'
+import { appRepo, git, hubOver } from './gate-support.mjs'
+import { CDN, TITLES, TREES, WINDOW, bytesUnder, cdnFetch, drawAll, init, initApp, initCapture, initHub, node, text } from './canvas-support.mjs'
 
 const PAYWALL = 'screens-paywall--monthly'
 const SHEET = 'organisms-sheet--flow'
@@ -202,4 +204,38 @@ test('sigma twins never writes over a screen frame a model drew, and says why it
   assert.equal(readFileSync(paywallScreen, 'utf8'), kept)
   assert.deepEqual(cli('twins', '--hub', hub), [0, `mobile: copied nothing: 1 twin cannot be copied: its component is drawn in a box that is not its screen, and no brief places it: ${SHEET}: draw its screen\n`, ''])
   assert.deepEqual(cli('twins'), [2, '', 'usage: sigma twins --hub <dir> [--app <name>] [--json]\n'])
+})
+
+test("a rewrite keeps each of a twin's two drawings in its own file: the component's in its preview, its copy in the screen", { skip: NEEDS_DEPS }, async () => {
+  const STATS = 'screens-stats--default'
+  const app = initApp()
+  write(path.join(app, 'app', 'stats.tsx'), 'export default function Stats() {\n  return null;\n}\n')
+  write(path.join(app, '.storybook', 'stories', 'screens', 'stats.stories.tsx'), 'import { Pill } from "../../../components/atoms/pill";\n\nexport default { title: "Screens/Stats", component: Pill };\nexport const Default = { args: {} };\n')
+  git(app, 'add', '.')
+  git(app, 'commit', '-qm', 'stats')
+  const { hub, dir } = initHub(app)
+  const stats = node('RCTView', ['Pill'], { flex: 1, backgroundColor: '#ffffff' }, { box: { x: 0, y: 0, width: WINDOW.width, height: WINDOW.height }, children: [text(['Pill', 'Text'], 'stats', { x: 0, y: 200, width: 80, height: 20 })] })
+  const { report, text: said } = await init(hub, initCapture(dir, app, [], { trees: { ...TREES, [STATS]: stats }, titles: { ...TITLES, [STATS]: ['Screens/Stats', 'Default'] } }), { fetch: cdnFetch(CDN) })
+  assert.equal(report.status, 'done', said)
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const kinds = JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).states.filter((state) => state.id === STATS).map((state) => state.kind)
+  assert.deepEqual(kinds.sort(), ['component', 'screen'])
+  drawAll(hub)
+  const preview = path.join(design, 'system/project/components/Pill/preview.html')
+  const screen = path.join(design, `screens/project/${STATS}.dc.html`)
+  const drawn = (folder) => `<div data-sigma-state="${STATS}" style="width: 390px; height: 844px; position: relative"><img src="${folder}assets/Images/noise.png" alt="">stats</div>`
+  draw(preview, STATS, drawn('../../'))
+  const [hubApp] = sigma.readHub(hub).apps
+  const rewrite = async () => (await sigma.rewriteCanvas(hubApp, path.join(hub, 'sigma', 'design'), { fetch: cdnFetch(CDN) })).written
+
+  // The component drawn, its screen still to draw: the drawing stays, and the screen waits for its copy.
+  let before = bytesUnder(design)
+  assert.deepEqual(await rewrite(), [])
+  assert.deepEqual(bytesUnder(design), before)
+
+  assert.deepEqual(cli('twins', '--hub', hub), [0, `mobile: copied 1 drawing into its screen: ${STATS}\n`, ''])
+  assert.deepEqual([sigma.frameOf(readFileSync(preview, 'utf8'), STATS), sigma.frameOf(readFileSync(screen, 'utf8'), STATS)], [drawn('../../'), drawn('ds/mobile/')])
+  before = bytesUnder(design)
+  assert.deepEqual(await rewrite(), [])
+  assert.deepEqual(bytesUnder(design), before)
 })

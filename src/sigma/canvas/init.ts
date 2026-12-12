@@ -41,14 +41,16 @@ import { hubApp, readHub, type HubApp } from '../hub.ts'
 import type { NativePlatform, Platform } from '../types.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { onlyPattern } from '../reach.ts'
+import { viewStateId } from '../views.ts'
 import type { CdnFetch } from './cdn.ts'
-import { canvasInputOf, screenshotsOf } from './input.ts'
+import { canvasInputOf, canvasScreenshotsOf } from './input.ts'
 import { baselineDirOf } from '../gate/baseline.ts'
 import { drawDirOf, inCaptureImages, keptPicturesFileOf, writeBriefs } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
 import { withPublished } from './publish.ts'
 import { designDirOf, earlierCanvasesOf, previousCanvasOf, readCanvasRecord } from './rewrite.ts'
 import { CANVAS_LIMITS, type CanvasLimits, type CanvasReport } from './types.ts'
+import { viewWorkOf } from './views.ts'
 import { canvasPlatformOf, writeCanvas } from './writer.ts'
 
 /** What `sigma init` did for one app: written, with its size report; skipped, with why; or failed. */
@@ -256,7 +258,8 @@ const capturedOn = (app: HubApp, options: InitOptions): NativePlatform | null =>
  * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
  * with its tree, as `sigma canvas` carries them through; and the states it cannot carry (no captured
  * result, or its tree gone), which `--only` would drop. On the web, a component's variant is drawn
- * from the page it is seen on, never captured itself: it is carried with the pages.
+ * from the page it is seen on, never captured itself: it is carried with the pages. A device view's
+ * state is its view's (views.ts): no capture of the app takes it, and the writer keeps it.
  */
 function carriedThrough(app: HubApp, design: string, only: readonly string[]): { platform: Platform | null; carried: StoryResult[]; dropped: string[] } {
   const record = readCanvasRecord(design, app.name)
@@ -265,7 +268,7 @@ function carriedThrough(app: HubApp, design: string, only: readonly string[]): {
   const carried: StoryResult[] = []
   const dropped: string[] = []
   for (const state of record.states) {
-    if (only.includes(state.id) || (record.platform === 'web' && state.kind === 'component')) continue
+    if (only.includes(state.id) || (record.platform === 'web' && state.kind === 'component') || (state.kind === 'screen' && state.view !== undefined)) continue
     const result = journal.get(state.id)
     if (result !== undefined && result.status === 'captured' && typeof result.tree === 'string' && existsSync(path.join(app.captureDir, result.tree))) carried.push(result)
     else dropped.push(state.id)
@@ -322,15 +325,15 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
     }
   }
   const also = carried === null ? [] : carried.carried.filter((result) => !onBoard.has(result.id)).map(({ versionKey: _version, ...story }) => story)
-  const input = await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS, also })
   // What a model already drew from these same trees stays drawn, or comes back from the hub's history.
   const previous = previousCanvasOf(hub.design, app.name, platform)
+  const input = await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS, also, previous })
   const earlier = earlierCanvasesOf(hub.design, app.name, platform)
-  const output = writeCanvas(previous === null ? { ...input, earlier } : { ...input, previous, earlier })
+  const output = writeCanvas({ ...input, earlier })
   const target = path.join(hub.design, app.name)
   // The record of what was published is no writer's: it is carried through (publish.ts).
   initWriteWhole(target, withPublished(target, output.files), options.pid, options.swapWait ?? 60_000, check)
-  const briefs = writeBriefs(app, target, output.briefs, screenshotsOf(app.captureDir, input.stories))
+  const briefs = writeBriefs(app, target, output.briefs, canvasScreenshotsOf(app, input))
 
   // The pictures the capture took: measured, then deleted (spec D1), but the screenshots the briefs name.
   const keep = new Set(briefs.flatMap((brief) => (brief.screenshot === null ? [] : [brief.screenshot])))
@@ -442,7 +445,7 @@ export function formatInitReport(report: InitReport): string {
  * What `sigma init --cleanup` did for one app: what it deleted; or that it deleted nothing, as frames
  * are still to draw (`refused`); or why it skipped the app.
  */
-export type CleanupApp = { name: string; pictures: number; files: number; toDraw: string[]; refused: boolean } | { name: string; skipped: string }
+export type CleanupApp = { name: string; pictures: number; files: number; toDraw: string[]; toWrite?: string[]; refused: boolean } | { name: string; skipped: string }
 
 /**
  * The frames of an app's canvas still to draw: each state whose frame's opening tag carries the
@@ -463,17 +466,20 @@ export function framesToDraw(design: string, app: string): string[] {
  * `sigma init --cleanup`: once the model pass drew every frame, each app's screenshots kept for it
  * (listed in its capture folder's `draw/pictures.json`: `sigma init`'s, a recapture's and `sigma
  * canvas --pr`'s) are deleted, and its `draw/` folder: the briefs and the overlays (spec D1: no
- * picture is kept). The baseline's `draw/` goes too, its pictures kept: they are the gate's. While a
+ * picture is kept). A device view's pictures are for the model pass alone: its whole `images/` goes.
+ * The baseline's `draw/` goes too, its pictures kept: they are the gate's. While a
  * frame is still to draw it deletes nothing and names the frames, unless `force`: then a frame
  * still to draw keeps no brief, and the next `sigma init` or canvas rewrite with its screenshot
- * writes one again.
+ * writes one again. A device view's captures not written into the canvas yet (`toWrite`) are kept
+ * the same way: their screenshots are what their frames will be drawn from.
  */
 export function runInitCleanup(options: { hub: string; app: string | null; force?: boolean }): CleanupApp[] {
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   return apps.map((app): CleanupApp => {
     const toDraw = framesToDraw(hub.design, app.name)
-    if (toDraw.length > 0 && options.force !== true) return { name: app.name, pictures: 0, files: 0, toDraw, refused: true }
+    const toWrite = viewWorkOf(hub, app).flatMap((work) => work.toWrite.map((state) => viewStateId(state, work.view)))
+    if (toDraw.length + toWrite.length > 0 && options.force !== true) return { name: app.name, pictures: 0, files: 0, toDraw, ...(toWrite.length === 0 ? {} : { toWrite }), refused: true }
     const dir = drawDirOf(app.captureDir)
     let pictures = 0
     try {
@@ -490,6 +496,10 @@ export function runInitCleanup(options: { hub: string; app: string | null; force
     } catch {
       // No list: nothing kept a picture.
     }
+    for (const view of app.views ?? []) {
+      pictures += initSizeOf(path.join(view.dir, 'images')).files
+      rmSync(path.join(view.dir, 'images'), { recursive: true, force: true })
+    }
     const baselineDraw = drawDirOf(baselineDirOf(hub.out, app.name))
     const files = initSizeOf(dir).files + initSizeOf(baselineDraw).files
     rmSync(dir, { recursive: true, force: true })
@@ -503,6 +513,7 @@ export function formatInitCleanup(apps: readonly CleanupApp[]): string {
   return apps
     .map((app) => {
       if ('skipped' in app) return `${app.name}: skipped: ${app.skipped}\n`
+      if (app.refused && app.toDraw.length === 0) return `${app.name}: deleted nothing: ${app.toWrite?.length ?? 0} captured on a device view, not written into the canvas yet: ${(app.toWrite ?? []).join(', ')}. Run sigma views --write, or run with --force to delete their screenshots anyway\n`
       if (app.refused) return `${app.name}: deleted nothing: ${app.toDraw.length} ${app.toDraw.length === 1 ? 'frame is' : 'frames are'} still to draw, and their briefs and screenshots are what draws them: ${app.toDraw.join(', ')}. Draw them, or run with --force to delete them anyway\n`
       return `${app.name}: deleted ${app.pictures} ${app.pictures === 1 ? 'screenshot' : 'screenshots'} kept for the model pass, and ${app.files} ${app.files === 1 ? 'file' : 'files'} of briefs and overlays${app.toDraw.length === 0 ? '' : `; still to draw, with no brief now: ${app.toDraw.join(', ')}`}\n`
     })

@@ -11,7 +11,7 @@
 
 import type { Catalog } from '../catalog/types.ts'
 import type { DrawBrief } from './brief.ts'
-import type { CollectedTree, ManifestStory, Platform } from '../types.ts'
+import type { Box, CollectedTree, ManifestStory, Platform } from '../types.ts'
 
 /** The caps of the two types (spec D8): a canvas holds 40 pages and 512 files, a Design System 4,080 files. */
 export type CanvasLimits = { pages: number; canvasFiles: number; systemFiles: number }
@@ -65,6 +65,8 @@ export type CanvasInput = {
    * state's tree did not change keeps what a model drew in it.
    */
   previous?: CanvasDrawing
+  /** The app's device views (views.ts), in the order their frames follow each screen's; absent when it has none. */
+  views?: CanvasView[]
   /**
    * What the folder held in the hub's history, newest first, read once, and only when `previous`
    * cannot keep a frame: a tree that comes back (a PR closed unmerged) gets back what a model drew of it.
@@ -74,17 +76,38 @@ export type CanvasInput = {
 }
 
 /**
- * A canvas as written once: each state's tree hash and the file its frame is in (relative to the
- * app's design folder: an artboard, or a component's preview), and a file's bytes by that path.
+ * A device view to draw each screen at: its name, its label and its window, and what its folder
+ * holds of the screens as they are now, by the screen's id: each state's result, captured or not,
+ * and the tree of each captured one. A state captured beside another version of its screen is not
+ * in it (input.ts): the canvas keeps what it holds of it.
  */
-export type CanvasDrawing = { states: ReadonlyMap<string, { treeHash: string; artboard: string }>; file: (file: string) => Buffer | null }
+export type CanvasView = { name: string; label: string; width: number; height: number; statusBar?: Box; stories: ManifestStory[]; trees: ReadonlyMap<string, CollectedTree> }
+
+/**
+ * A canvas as written once: each state's tree hash and the file its frame is in (relative to the
+ * app's design folder: an artboard, or a component's preview; `base`, for a device view's state, its
+ * screen's hash when it was captured), and a file's bytes by that path. A state that is a screen and a
+ * component's story is in two files: its artboard, and its component's `preview`. Of the canvas as it is now,
+ * also why each state is not drawn, its images not copied, and the system's copied images by path.
+ */
+export type CanvasDrawing = {
+  states: ReadonlyMap<string, { treeHash: string; artboard: string; preview?: string; base?: string; window?: { width: number; height: number } }>
+  file: (file: string) => Buffer | null
+  uncaptured?: ReadonlyMap<string, string>
+  missingImages?: readonly CdnMissing[]
+  image?: (file: string) => Buffer | null
+}
 
 /** One file to write, its path relative to the app's design folder (`system/project/tokens.json`). */
 export type CanvasFile = { path: string; bytes: Buffer }
 
-/** A state of `sigma.json`: its artboard (a screen) or its component and variant, its tree hash, its source. */
+/**
+ * A state of `sigma.json`: its artboard (a screen) or its component and variant, its tree hash, its
+ * source. A screen at a device view (views.ts) names the view, the screen it is of, and that screen's
+ * tree hash when the view captured it: another hash now, and the view is stale.
+ */
 export type CanvasState =
-  | { id: string; kind: 'screen'; artboard: string; source: string | null; treeHash: string }
+  | { id: string; kind: 'screen'; artboard: string; source: string | null; treeHash: string; view?: string; of?: string; base?: string; window?: { width: number; height: number } }
   | { id: string; kind: 'component'; component: string; variant: string; source: string | null; treeHash: string }
 
 export type CanvasReport = {

@@ -12,19 +12,24 @@
 //                code changed since is captured again (`sigma recapture --since <captured>`);
 //  3. draw       a frame a model can draw (a brief, not a copy);
 //  4. twins      a screen story whose component is drawn and its screen not yet;
-//  5. publish    a document to create, or changed since its publish;
-//  6. cleanup    a screenshot or a brief still kept;
-//  7. done.
+//  5. views      a device view (views.ts) has screens to capture or to write (`sigma views`): after
+//                the screens are drawn, since each drawing is where its views' briefs start from.
+//                Their frames then go back to draw;
+//  6. publish    a document to create, or changed since its publish;
+//  7. cleanup    a screenshot or a brief still kept;
+//  8. done.
 //
 //  It writes nothing: the screens' index is not staged (publish.ts).
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 import { repoState } from '../gate/repo.ts'
 import { hubApp, readHub } from '../hub.ts'
 import { drawDirOf, keptPicturesFileOf } from './brief.ts'
 import { planPublish, type PublishDoc } from './publish.ts'
 import { readCanvasRecord } from './rewrite.ts'
 import { toDrawOf } from './to-draw.ts'
+import { viewWorkOf } from './views.ts'
 
 /** A document's publish state: to create, changed since its publish, current, or refused as it is. */
 export type PublishState = 'create' | 'changed' | 'current' | 'refused'
@@ -39,7 +44,7 @@ export const DRAW_STATES_PER_AGENT = 6
 export const DRAW_TOKENS_PER_AGENT = 210_000
 
 /** The next step of the chain. */
-export type InitStep = 'init' | 'recapture' | 'draw' | 'twins' | 'publish' | 'cleanup' | 'done'
+export type InitStep = 'init' | 'recapture' | 'draw' | 'twins' | 'views' | 'publish' | 'cleanup' | 'done'
 
 /** Where one app stands. `captured`: the commit `sigma.json` was written from; `head`: the app's. */
 export type InitStatus = {
@@ -52,6 +57,8 @@ export type InitStatus = {
   tokens: number
   copies: number
   noBrief: string[]
+  /** Each device view's screens to capture, to write and failed; absent when the app has no view. */
+  views?: { view: string; toCapture: number; toWrite: number; failed: number }[]
   publish: Record<PublishDoc, PublishState> | null
   kept: number
   next: InitStep
@@ -67,6 +74,9 @@ function keptPictures(captureDir: string): number {
   }
 }
 
+/** A device view's pictures: all kept for the model pass, all deleted by the cleanup. */
+const viewPictures = (dir: string): number => (existsSync(path.join(dir, 'images')) ? readdirSync(path.join(dir, 'images')).length : 0)
+
 /** `sigma init --status`: each app's place in the chain, and its next step. */
 export function initStatusOf(options: { hub: string; app: string | null }): InitStatus[] {
   const hub = readHub(options.hub)
@@ -78,7 +88,7 @@ export function initStatusOf(options: { hub: string; app: string | null }): Init
     } catch {
       head = null
     }
-    const kept = keptPictures(app.captureDir)
+    const kept = keptPictures(app.captureDir) + (app.views ?? []).reduce((sum, view) => sum + viewPictures(view.dir), 0)
     const record = readCanvasRecord(hub.design, app.name)
     if (record === null) return { name: app.name, captured: null, head, toDraw: 0, agents: 0, tokens: 0, copies: 0, noBrief: [], publish: null, kept, next: 'init' }
     const frames = toDrawOf(hub.hub, app.name)
@@ -89,6 +99,8 @@ export function initStatusOf(options: { hub: string; app: string | null }): Init
     const agents = [...perFile.values()].reduce((sum, n) => sum + Math.ceil(n / DRAW_STATES_PER_AGENT), 0)
     const copies = frames.filter((frame) => frame.copyOf !== undefined).length
     const noBrief = frames.filter((frame) => frame.copyOf === undefined && frame.brief === null).map((frame) => frame.state)
+    const work = viewWorkOf(hub, app)
+    const onView = new Set(record.states.flatMap((state) => (state.kind === 'screen' && state.view !== undefined ? [state.id] : [])))
     const planned = planPublish({ hub: hub.hub, app: app.name, stage: false })[0]
     const docs = planned === undefined || 'skipped' in planned ? [] : planned.docs
     const publish = Object.fromEntries(
@@ -101,14 +113,16 @@ export function initStatusOf(options: { hub: string; app: string | null }): Init
           ? 'draw'
           : copies > 0
             ? 'twins'
-            : noBrief.length > 0
+            : work.some((view) => view.toCapture.length > 0 || view.toWrite.length > 0)
+              ? 'views'
+              : noBrief.some((state) => !onView.has(state))
               ? 'init'
               : Object.values(publish).some((state) => state !== 'current')
                 ? 'publish'
                 : kept > 0 || existsSync(drawDirOf(app.captureDir))
                   ? 'cleanup'
                   : 'done'
-    return { name: app.name, captured: record.commit, head, toDraw, agents, tokens: agents * DRAW_TOKENS_PER_AGENT, copies, noBrief, publish, kept, next }
+    return { name: app.name, captured: record.commit, head, toDraw, agents, tokens: agents * DRAW_TOKENS_PER_AGENT, copies, noBrief, ...(work.length === 0 ? {} : { views: work.map((view) => ({ view: view.view, toCapture: view.toCapture.length, toWrite: view.toWrite.length, failed: view.failed.length })) }), publish, kept, next }
   })
 }
 
@@ -123,7 +137,8 @@ export function formatInitStatus(apps: readonly InitStatus[]): string {
       const cost = app.agents === 0 ? '' : ` (${statusCount(app.agents, 'agent', 'agents')}, about ${(app.tokens / 1_000_000).toFixed(1)} M tokens)`
       const frames = `${statusCount(app.toDraw, 'frame', 'frames')} to draw${cost}, ${statusCount(app.copies, 'copy', 'copies')}${app.noBrief.length === 0 ? '' : `, ${app.noBrief.length} with no brief: ${app.noBrief.join(', ')}`}`
       const publish = app.publish === null ? 'not published' : Object.entries(app.publish).map(([doc, state]) => `${doc}: ${state}`).join(', ')
-      return `${app.name}: ${where}: ${frames}; ${publish}; ${statusCount(app.kept, 'picture', 'pictures')} kept: next: ${app.next}\n`
+      const views = (app.views ?? []).map((view) => `; ${view.view}: ${view.toCapture} to capture, ${view.toWrite} to write${view.failed === 0 ? '' : `, ${view.failed} failed`}`).join('')
+      return `${app.name}: ${where}: ${frames}${views}; ${publish}; ${statusCount(app.kept, 'picture', 'pictures')} kept: next: ${app.next}\n`
     })
     .join('')
 }

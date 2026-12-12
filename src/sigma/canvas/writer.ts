@@ -13,6 +13,9 @@
 //  change (now, or in one of the hub's last commits of the folder), else written to draw, with the
 //  brief a model draws it from returned beside the files (brief.ts). A model's drawing carries the
 //  `sigma://` reference of each tree element it draws (refs.ts).
+//  A screen is drawn at its own size, then at each of the app's device views (views.ts), beside it:
+//  from the view's capture of the screen as it is now, its brief seeded by the screen's drawing; with
+//  no such capture, what the canvas holds of it is kept, with the images it shows.
 //  The system's READMEs carry the code-improvement report (improve.ts): flags, never a code change.
 //  A state's tree hash covers its tree and the content of each bundled image, asset CDN image and
 //  font it names: one replaced under the same name or address changes it (spec, edge cases).
@@ -24,13 +27,14 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
-import { elementRefs, resolveElementPath } from '../refs.ts'
+import { elementRefs, formatRef, resolveElementPath } from '../refs.ts'
 import { PLATFORMS, byCodePoint, type Box, type CollectedTree, type ManifestStory, type Platform, type TreeNode } from '../types.ts'
+import { viewStateId } from '../views.ts'
 import { briefOf, type DrawBrief } from './brief.ts'
 import { frameOf, frameToDraw, toDrawFrame } from './frames.ts'
 import { codeImprovements, instancesIn, renderedLookOf, styledBoxOf, type LookContext } from './improve.ts'
 import { screensFiles, type ScreenState } from './screens.ts'
-import { canvasFaceOf, type CanvasFontFace } from './style.ts'
+import { canvasEscape, canvasFaceOf, type CanvasFontFace } from './style.ts'
 import { systemFiles, type SystemComponent } from './system.ts'
 import { COVER_FOLDER, type CanvasDrawing, type CanvasFile, type CanvasInput, type CanvasOutput, type CanvasState, type CdnMissing } from './types.ts'
 
@@ -59,6 +63,15 @@ const dcWhyMissing = (story: ManifestStory | undefined, platform: string): strin
 }
 
 const dcSha256 = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex')
+
+/** A file's name as a drawing's address writes it, decoded; as written when it does not decode. */
+const dcDecoded = (name: string): string => {
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    return name
+  }
+}
 
 /** Every node of a tree. */
 const dcNodesOf = (node: TreeNode): TreeNode[] => [node, ...node.children.flatMap(dcNodesOf)]
@@ -185,7 +198,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       }),
     ),
   ]
-  const images = [...input.assets].flatMap(([name, held]) => (held === null ? [] : [{ name, ...held }])).sort((a, b) => byCodePoint(a.name, b.name))
+  const imageFiles = new Map([...input.assets].flatMap(([name, held]) => (held === null ? [] : [[name, held.bytes] as const])))
   // The asset CDN's images: one file per content, named by its hash; the rest are named with why.
   const cdnFiles = new Map<string, Buffer>()
   const cdnPaths = new Map<string, string>()
@@ -199,19 +212,21 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     cdnFiles.set(name, held.bytes)
     cdnPaths.set(address, `assets/cdn/${name}`)
   }
-  const cdn = [...cdnFiles].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => byCodePoint(a.name, b.name))
   const storyOf = (id: string): ManifestStory | undefined => input.stories.find((story) => story.id === id)
   const states: CanvasState[] = []
   // A web variant's state: the tree its hash reads (its instance, in its own frame's points), and the
   // one its brief draws (its instance, in the page's points). A state of the capture has one tree.
   const variantHashed = new Map<string, CollectedTree>()
   const variantTrees = new Map<string, CollectedTree>()
-  const treeOfState = (id: string): CollectedTree => variantTrees.get(id) ?? (input.trees.get(id) as CollectedTree)
+  // A device view's state: its tree, when the view captured the screen as it is now.
+  const viewTrees = new Map<string, CollectedTree>()
+  /** A state's tree; null for a view's state carried from the canvas, whose capture is not at hand. */
+  const treeOfState = (id: string): CollectedTree | null => variantTrees.get(id) ?? viewTrees.get(id) ?? input.trees.get(id) ?? null
   const hashes = new Map<string, string>()
   const hashOf = (id: string): string => {
     const known = hashes.get(id)
     if (known !== undefined) return known
-    const hash = treeHashOf(variantHashed.get(id) ?? (input.trees.get(id) as CollectedTree), input, fonts)
+    const hash = treeHashOf(variantHashed.get(id) ?? viewTrees.get(id) ?? (input.trees.get(id) as CollectedTree), input, fonts)
     hashes.set(id, hash)
     return hash
   }
@@ -232,30 +247,80 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     if (!read.has(file)) read.set(file, drawing.file(file)?.toString('utf8') ?? null)
     return read.get(file) ?? null
   }
-  /** The frame a drawing holds of a state, when a model drew it; with `same`, only from the same tree. */
-  const drawnIn = (drawing: CanvasDrawing, id: string, same: boolean): string | null => {
+  /**
+   * The frame a drawing holds of a state, when a model drew it; with `same`, only from the same tree.
+   * A component's is the one in its preview, a screen's the one in its artboard: each links the system
+   * from where it is, so neither is ever written in the other's file (`sigma twins` makes that copy).
+   */
+  const drawnIn = (drawing: CanvasDrawing, id: string, kind: CanvasState['kind'], same: boolean): string | null => {
     const was = drawing.states.get(id)
     if (was === undefined || (same && was.treeHash !== hashOf(id))) return null
-    const html = fileOf(drawing, was.artboard)
+    const file = kind === 'component' ? was.preview : was.artboard === was.preview ? undefined : was.artboard
+    const html = file === undefined ? null : fileOf(drawing, file)
     const frame = html === null ? null : frameOf(html, id)
     return frame === null || frameToDraw(frame, id) ? null : frame
   }
   /** A state's frame as a model drew it from this same tree, now or in the hub's history; null when none did. */
-  const keptFrame = (id: string): string | null => {
+  const keptFrame = (id: string, kind: CanvasState['kind']): string | null => {
     for (const drawing of drawings()) {
-      const frame = drawnIn(drawing, id, true)
+      const frame = drawnIn(drawing, id, kind, true)
       if (frame !== null) return frame
     }
     return null
   }
   /** The last frame a model drew of a state whose tree has since changed: the seed of its brief. */
-  const seedOf = (id: string): string | null => {
+  const seedOf = (id: string, kind: CanvasState['kind']): string | null => {
     for (const drawing of drawings()) {
-      const frame = drawnIn(drawing, id, false)
+      const frame = drawnIn(drawing, id, kind, false) ?? drawnIn(drawing, id, kind === 'component' ? 'screen' : 'component', false)
       if (frame !== null) return frame
     }
     return null
   }
+
+  // Each screen at each device view: drawn from the view's capture of it, else carried as the canvas
+  // holds it, its hash and its screen's as they were recorded, with the images its frame shows.
+  type Viewed = { id: string; view: string; of: string; title: string; base: string; width: number; height: number; statusBar: Box | null }
+  const missingScreens: { title: string; folder: string; why: string }[] = []
+  const missingViews: { id: string; why: string }[] = []
+  const notCapturedOn = new Map<string, number>()
+  /** The system's images a carried frame shows, from the canvas as it is, when no tree names them now. */
+  const carryImages = (html: string, id: string): void => {
+    for (const [, kind = '', written = ''] of (frameOf(html, id) ?? '').matchAll(/\bassets\/(cdn|Images)\/([^"'()&?#<>/]+)/g)) {
+      const name = dcDecoded(written)
+      const files = kind === 'cdn' ? cdnFiles : imageFiles
+      const bytes = files.has(name) ? null : (input.previous?.image?.(`system/project/assets/${kind}/${name}`) ?? null)
+      if (bytes !== null) files.set(name, bytes)
+    }
+  }
+  const viewedOf = (of: string, title: string, folder: string): Viewed[] =>
+    (input.views ?? []).flatMap((view): Viewed[] => {
+      const id = viewStateId(of, view.name)
+      if (input.trees.has(id) || storyOf(id) !== undefined) throw new Error(`${id} is the view ${view.name} of ${of}, and a state of the app too: name the view otherwise`)
+      const at = { id, view: view.name, of, title: `${title} · ${view.label}`, width: view.width, height: view.height, statusBar: view.statusBar ?? null }
+      const failed = view.stories.find((entry) => entry.id === of && entry.status !== 'captured')
+      const tree = view.trees.get(of)
+      if (tree !== undefined) {
+        viewTrees.set(id, tree)
+        return [{ ...at, base: hashOf(of) }]
+      }
+      const was = input.previous?.states.get(id)
+      if (input.previous !== undefined && was?.base !== undefined) {
+        hashes.set(id, was.treeHash)
+        carryImages(fileOf(input.previous, was.artboard) ?? '', id)
+        // A capture that failed takes no drawing away.
+        if (failed !== undefined) notes.push(`${id}: ${dcWhyMissing(failed, platform)}: its frame is kept as it is`)
+        return [{ ...at, ...(was.window ?? {}), base: was.base }]
+      }
+      // Why it was not captured holds while its screen is the one it failed beside.
+      const same = input.previous?.states.get(of)?.treeHash === hashOf(of)
+      const why = failed !== undefined ? dcWhyMissing(failed, platform) : same ? input.previous?.uncaptured?.get(id) : undefined
+      if (why === undefined) notCapturedOn.set(view.name, (notCapturedOn.get(view.name) ?? 0) + 1)
+      else {
+        missingScreens.push({ title: at.title, folder, why })
+        missingViews.push({ id, why })
+      }
+      return []
+    })
 
   // The system's components: each captured story a frame of its preview, the size the story shows it at.
   type Framed = { id: string; title: string; artboard: string; tree: CollectedTree; box: Box; base: string; refs?: ReadonlyMap<TreeNode, string>; capturedIn?: string }
@@ -316,7 +381,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
         look = renderedLookOf(first, lookContext)
         fromDefault = isDefault
       }
-      const frame = keptFrame(id) ?? toDrawFrame(id, `${name} · ${variant.name}`, box.width, box.height)
+      const frame = keptFrame(id, 'component') ?? toDrawFrame(id, `${name} · ${variant.name}`, box.width, box.height)
       variants.push({ name: variant.name, storyId: id, frame, width: box.width, height: box.height })
       states.push({ id, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(id) })
       componentFrames.push({ id, title: `${name} · ${variant.name}`, artboard, tree, box, base: '../../', ...(refs === undefined ? {} : { refs, capturedIn: variant.storyId }) })
@@ -324,9 +389,9 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, styled, look, missing, source: input.sources.get(entry.id) ?? null }
   })
 
-  // The screens: one state per captured screen story or route state.
+  // The screens: one state per captured screen story or route state, then its device views.
   const screenStates: ScreenState[] = []
-  const missingScreens: { title: string; folder: string; why: string }[] = []
+  const viewed = new Map<string, Viewed>()
   for (const screen of catalog.screens.screens) {
     const section = path.posix.dirname(screen.file)
     for (const variant of screen.variants) {
@@ -337,8 +402,15 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
         continue
       }
       screenStates.push({ id: variant.storyId, title, folder: section, width: tree.window.width, height: tree.window.height })
+      for (const at of viewedOf(variant.storyId, title, section)) {
+        viewed.set(at.id, at)
+        screenStates.push({ id: at.id, title: at.title, folder: section, width: at.width, height: at.height, of: at.of })
+      }
     }
   }
+  for (const [view, count] of notCapturedOn) notes.push(`${count} ${count === 1 ? 'screen is' : 'screens are'} not captured on the view ${view} yet: sigma views --capture ${view}`)
+  const images = [...imageFiles].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => byCodePoint(a.name, b.name))
+  const cdn = [...cdnFiles].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => byCodePoint(a.name, b.name))
 
   // The code-improvement report: flags on the components, never a change to the code (spec D9).
   const improvements = codeImprovements(components, { levels: input.levels, routesDir: input.routesDir })
@@ -366,14 +438,35 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     }
     return null
   }
-  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep, frame: keptFrame })
+  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep, frame: (id) => keptFrame(id, 'screen') })
   const screenFrames: Framed[] = []
   for (const state of screenStates) {
-    const screen = catalog.screens.screens.find((entry) => entry.variants.some((variant) => variant.storyId === state.id))
+    const onView = viewed.get(state.id)
+    const screen = catalog.screens.screens.find((entry) => entry.variants.some((variant) => variant.storyId === (onView?.of ?? state.id)))
     const artboard = `screens/project/${screens.artboards.get(state.id) ?? ''}`
-    states.push({ id: state.id, kind: 'screen', artboard, source: screen === undefined ? null : input.sources.get(screen.file) ?? null, treeHash: hashOf(state.id) })
-    const tree = input.trees.get(state.id) as CollectedTree
+    states.push({
+      id: state.id,
+      kind: 'screen',
+      artboard,
+      source: screen === undefined ? null : input.sources.get(screen.file) ?? null,
+      treeHash: hashOf(state.id),
+      ...(onView === undefined ? {} : { view: onView.view, of: onView.of, base: onView.base, window: { width: onView.width, height: onView.height } }),
+    })
+    const tree = treeOfState(state.id)
+    // A carried state has no tree at hand: its frame stays as it is, with no brief.
+    if (tree === null) continue
     screenFrames.push({ id: state.id, title: state.title, artboard, tree, box: { x: 0, y: 0, width: tree.window.width, height: tree.window.height }, base: `ds/${folder}/` })
+  }
+
+  /** What a brief starts from: the state's own last drawing, else, on a device view, its screen's drawing with the state and the references made the view's. */
+  const seedsOf = (id: string, kind: CanvasState['kind']): { seed: string | null; seedOf?: string } => {
+    const own = seedOf(id, kind)
+    const of = viewed.get(id)?.of
+    const drawn = own !== null || of === undefined ? null : keptFrame(of, 'screen')
+    if (drawn === null || of === undefined) return { seed: own }
+    const refsOf = (state: string): string => formatRef({ app: input.app, platform, state, path: '' })
+    const named = (state: string): string => `data-sigma-state="${canvasEscape(state)}"`
+    return { seed: drawn.replaceAll(refsOf(of), refsOf(id)).replace(named(of), () => named(id)), seedOf: of }
   }
 
   // A brief for each frame to draw: its tree with references and sources, and the system as its artboard links it.
@@ -404,7 +497,8 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
           const held = input.assets.get(name)
           return held === null || held === undefined ? null : `assets/Images/${name}`
         },
-        seed: seedOf(framed.id),
+        ...seedsOf(framed.id, framed.base === '../../' ? 'component' : 'screen'),
+        statusBar: viewed.get(framed.id)?.statusBar ?? null,
         ...(framed.refs === undefined ? {} : { refs: framed.refs }),
         ...(framed.capturedIn === undefined ? {} : { capturedIn: framed.capturedIn }),
       }),
@@ -414,7 +508,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   const drawnIds = new Set(states.map((state) => state.id))
   const unplaced = input.stories.filter((story) => story.status === 'captured' && input.trees.has(story.id) && !drawnIds.has(story.id)).map((story) => story.id)
   if (unplaced.length > 0) notes.push(`captured, but tied to no component or screen, so drawn nowhere: ${unplaced.join(', ')}`)
-  const uncaptured = input.stories.filter((story) => story.status !== 'captured').map((story) => ({ id: story.id, why: dcWhyMissing(story, platform) }))
+  const uncaptured = [...input.stories.filter((story) => story.status !== 'captured').map((story) => ({ id: story.id, why: dcWhyMissing(story, platform) })), ...missingViews]
   // A bundled image the app does not hold: the briefs name it with no file.
   for (const [name, held] of [...input.assets].sort(([a], [b]) => byCodePoint(a, b))) {
     if (held === null) notes.push(`${name}: a bundled image the app does not hold: no copy in the system`)
@@ -426,10 +520,19 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   // Each image not copied: why, and the drawn states that show it.
   const missingImages: CdnMissing[] = []
   const shown = new Map<string, Set<string>>()
-  for (const state of states) for (const node of dcNodesOf(treeOfState(state.id).root)) for (const address of node.images ?? []) shown.set(address, (shown.get(address) ?? new Set<string>()).add(state.id))
+  const carriedWhy = new Map<string, string>()
+  for (const state of states) {
+    const tree = treeOfState(state.id)
+    for (const address of tree === null ? [] : dcNodesOf(tree.root).flatMap((node) => node.images ?? [])) shown.set(address, (shown.get(address) ?? new Set<string>()).add(state.id))
+    for (const missing of tree === null ? (input.previous?.missingImages ?? []) : []) {
+      if (!missing.states.includes(state.id)) continue
+      carriedWhy.set(missing.address, missing.why)
+      shown.set(missing.address, (shown.get(missing.address) ?? new Set<string>()).add(state.id))
+    }
+  }
   for (const [address, ids] of [...shown].sort(([a], [b]) => byCodePoint(a, b))) {
     if (cdnPaths.has(address)) continue
-    missingImages.push({ address, why: cdnWhy.get(address) ?? 'not read', states: [...ids].sort(byCodePoint) })
+    missingImages.push({ address, why: cdnWhy.get(address) ?? carriedWhy.get(address) ?? 'not read', states: [...ids].sort(byCodePoint) })
   }
   const sidecar = {
     version: 1,

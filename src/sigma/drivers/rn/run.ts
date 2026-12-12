@@ -38,9 +38,10 @@ import { createAndroidRecorder, createIosRecorder } from './record.ts'
 import { ROUTE_STATE_PREFIX } from './route-states.ts'
 import { spawnProcess } from './spawn.ts'
 import { type AppChannel, createWsTreeSource, type WebSocketCtor } from './tree-source.ts'
+import { treesInView, type ViewTarget } from './view.ts'
 
 export const CAPTURE_USAGE =
-  'usage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--source stories|routes|all] [--resume] [--again] [--only <regex>] [--out <dir>]\n'
+  'usage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--view <name>] [--source stories|routes|all] [--resume] [--again] [--only <regex>] [--out <dir>]\n'
 
 export type CaptureArgs = {
   hub: string
@@ -55,6 +56,8 @@ export type CaptureArgs = {
   out: string | null
   /** What is captured: the Storybook stories, the app's own routes (the config's `routes`), or both (routes only when the config has them). */
   source: 'stories' | 'routes' | 'all'
+  /** One of the config's device views (views.ts), captured on iOS alone into its own folder; absent: the pinned devices. */
+  view?: string
 }
 
 /** The command line of `sigma capture`, checked; throws naming what is wrong. */
@@ -70,6 +73,7 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
       source: { type: 'string', default: 'all' },
       out: { type: 'string' },
       only: { type: 'string' },
+      view: { type: 'string' },
       resume: { type: 'boolean', default: false },
       again: { type: 'boolean', default: false },
     },
@@ -80,8 +84,10 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
   if (hub === undefined) throw new Error('--hub is required')
   if (app === undefined) throw new Error('--app is required')
   if (config === undefined) throw new Error('--config is required')
+  const { view } = values
+  if (view !== undefined && values.platform === 'android') throw new Error('--view is captured on iOS: --platform cannot be android')
   const platforms: NativePlatform[] | null =
-    values.platform === 'both' ? [...BOTH_NATIVE] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
+    view !== undefined && values.platform === 'both' ? ['ios'] : values.platform === 'both' ? [...BOTH_NATIVE] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
   if (platforms === null) throw new Error('--platform must be ios, android or both')
   const only = values.only ?? null
   if (only !== null) {
@@ -93,7 +99,7 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
   }
   const source = values.source
   if (source !== 'stories' && source !== 'routes' && source !== 'all') throw new Error('--source must be stories, routes or all')
-  return { hub, app, config, platforms, resume: values.resume, again: values.again, only, out: values.out ?? null, source }
+  return { hub, app, config, platforms, resume: values.resume, again: values.again, only, out: values.out ?? null, source, ...(view === undefined ? {} : { view }) }
 }
 
 /** The quarantine file as git names it in the app's repository (relative to the app), or null when the app does not hold it. */
@@ -261,13 +267,14 @@ export const commandRunner =
 /** A pinned device, found running: its driver, its screen recorder, the launch commands, and how to prepare it (status bar, animations). */
 export type Target = { launchTarget: LaunchTarget; device: DeviceDriver; recorder: ScreenRecorder; commands: string[][]; prepare: () => Promise<Restore> }
 
-export const resolveTarget = async (platform: NativePlatform, metroPort: number, config: SigmaCaptureConfig, runIn: RunFn): Promise<Target> => {
+/** The pinned device of `platform`; on a device view (view.ts), its simulator and the screen of it that is lit. */
+export const resolveTarget = async (platform: NativePlatform, metroPort: number, config: SigmaCaptureConfig, runIn: RunFn, onView: ViewTarget | null = null): Promise<Target> => {
   if (platform === 'ios') {
     const label = config.devices.ios
-    const udid = findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
+    const udid = onView?.udid ?? findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
     return {
       launchTarget: { platform, udid },
-      device: createIosDevice({ udid, label }, runIn, scratchFile, settleLimitMs(config.settle.timeoutMs)),
+      device: createIosDevice({ udid, label, ...(onView === null ? {} : { display: onView.display }) }, runIn, scratchFile, settleLimitMs(config.settle.timeoutMs)),
       recorder: createIosRecorder({ udid }, spawnProcess, scratchFile),
       commands: launchCommands({ platform, udid }, metroPort, config.app),
       prepare: () => prepareIos(udid, runIn),
@@ -291,8 +298,9 @@ const tenths = (ms: number): number => Math.round(ms / 100) / 10
  * Captures every story of the app on the pinned devices. Returns the process exit code: 1 when
  * stories in a row show the same image (the app was probably stuck), else 0.
  */
-export const runCapture = async (options: { args: CaptureArgs; config: SigmaCaptureConfig; runtimeDir: string; cacheDir: string; log: (line: string) => void; warn: (line: string) => void; onTiming?: (timing: RunTiming) => void }): Promise<number> => {
+export const runCapture = async (options: { args: CaptureArgs; config: SigmaCaptureConfig; runtimeDir: string; cacheDir: string; log: (line: string) => void; warn: (line: string) => void; onTiming?: (timing: RunTiming) => void; onView?: ViewTarget | null }): Promise<number> => {
   const { args, config, log, warn } = options
+  const onView = options.onView ?? null
   // Where the run's time goes (spec D15): the whole run, Metro's start, the devices' preparation.
   const runStarted = Date.now()
   let prepareMs = 0
@@ -332,7 +340,7 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
     log(`${stories.length} stories, code version ${git.versionKey}`)
 
     for (const platform of args.platforms) {
-      const target = await resolveTarget(platform, metroPort, config, runIn)
+      const target = await resolveTarget(platform, metroPort, config, runIn, onView)
       const [terminate] = target.commands
       // Registered before the device changes, so a signal during the preparation still undoes it.
       const preparing = target.prepare()
@@ -363,7 +371,7 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
           ...(config.quarantineFile === null ? {} : { quarantineLabel: path.basename(config.quarantineFile) }),
           control,
           device: target.device,
-          trees: channel,
+          trees: onView === null ? channel : treesInView(channel, onView.view),
           clips: createClipRecording({
             recorder: target.recorder,
             trees: channel,

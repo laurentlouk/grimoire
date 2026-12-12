@@ -578,6 +578,20 @@ test('a text the tree fades out is looked for only when the screenshot shows it:
   assert.deepEqual(compare(), { status: 1, passes: false, checked: 2, unseen: ['Sizing copy'], missing: ['Faded in'], misplaced: [], over: [], regionsOver: [] })
 })
 
+test('a faded text takes no other text for its own: three boxes of the same words, each with the invisible copy that sizes it', () => {
+  const at = (x, y = 0) => ({ x, y, width: 72, height: 20 })
+  const run = (value, x, y = 0) => ({ text: value, ...at(x, y) })
+  const copy = (x) => ({ ref: `copy ${x}`, text: 'Loading', box: at(x, 24), faded: true })
+  const expected = [0, 100, 200].flatMap((x) => [{ ref: `label ${x}`, text: `label ${x}`, box: at(x) }, { ref: `value ${x}`, text: 'Loading', box: at(x, 24) }, copy(x)])
+  const drawn = [0, 100, 200].flatMap((x) => [run(`label ${x}`, x), run('Loading', x, 24)])
+  const { placed, missing, misplaced } = sigma.checkTexts(expected, drawn)
+  assert.deepEqual(placed.map(({ ref }) => ref), ['label 0', 'value 0', 'label 100', 'value 100', 'label 200', 'value 200'])
+  assert.deepEqual([misplaced.map(({ ref }) => ref), missing.map(({ ref }) => ref)], [['copy 0', 'copy 100'], ['copy 200']])
+  // Drawn in its box, it is in place, and the same words after it are looked for past it.
+  const both = sigma.checkTexts([copy(0), { ref: 'value 100', text: 'Loading', box: at(100, 24) }], [run('Loading', 0, 24), run('Loading', 100, 24)])
+  assert.deepEqual([both.placed.map(({ ref }) => ref), both.missing, both.misplaced], [['copy 0', 'value 100'], [], []])
+})
+
 test('a faded text the comparison cannot measure stays looked for: in the rows left out, on an image slot, or in a box too small to read; one under a text in place is measured', () => {
   const picture = (ink) => {
     const rgba = new Uint8Array(40 * 40 * 4).fill(255)
