@@ -94,6 +94,7 @@ node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> --app <name> --reco
 ```
 
 1. **The Design System first.** Save the plan: `sigma publish --app <name> --json > <scratch>/plan.json`. Its `system` document names the type by its title (`Design System`), the slug recorded, and its batches.
+   - A component no captured story draws is left out: its card would hold no drawing. `undrawn` counts them. Tell the owner the number.
    - **No slug recorded:** find the type's slug with `list_types` by that title, then `create_from_type` with it and the plan's title. The document is private.
    - **Send each batch** with `publish_files`, mode `patch`: each file's `as` and `path` as the plan gives them, `remove` the plan's `remove` with the first batch, and `base_version` the version the last call returned. The index is in the last batch, last: the type reads it when it lands.
    - **Record it:** `sigma publish --app <name> --record --doc system --slug <slug> --url <url> --version <the last version> --plan <scratch>/plan.json`.

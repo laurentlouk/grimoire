@@ -134,6 +134,7 @@ One line of status, then the numbers:
 
 ## Never
 
+- Never write a script or a picture of your own at the root of the scratch folder: every draw agent shares it, and one agent's script has run another's. Use a folder named after your state, such as `<scratch>/draw-<state>/`.
 - Edit the app's code, `sigma.json`, another frame, or any file but the artboard `index.json` names.
 - Run `sigma init`, a capture or a recapture.
 - Commit, push, or delete a file.
