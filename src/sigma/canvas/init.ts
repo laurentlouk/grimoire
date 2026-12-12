@@ -44,7 +44,7 @@ import { onlyPattern } from '../reach.ts'
 import type { CdnFetch } from './cdn.ts'
 import { canvasInputOf, screenshotsOf } from './input.ts'
 import { baselineDirOf } from '../gate/baseline.ts'
-import { drawDirOf, keptPicturesFileOf, writeBriefs } from './brief.ts'
+import { drawDirOf, inCaptureImages, keptPicturesFileOf, writeBriefs } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
 import { withPublished } from './publish.ts'
 import { designDirOf, earlierCanvasesOf, previousCanvasOf, readCanvasRecord } from './rewrite.ts'
@@ -479,9 +479,9 @@ export function runInitCleanup(options: { hub: string; app: string | null; force
     try {
       const listed = JSON.parse(readFileSync(keptPicturesFileOf(app.captureDir), 'utf8')) as { pictures?: unknown }
       // Only files of the capture folder's images/: the list is read, never trusted past it.
-      const images = path.join(path.resolve(app.captureDir), 'images') + path.sep
+      const images = path.join(app.captureDir, 'images')
       for (const file of Array.isArray(listed.pictures) ? listed.pictures : []) {
-        if (typeof file !== 'string' || !path.resolve(file).startsWith(images) || !existsSync(file)) continue
+        if (typeof file !== 'string' || !inCaptureImages(app.captureDir, file) || !existsSync(file)) continue
         rmSync(file, { force: true })
         pictures += 1
       }

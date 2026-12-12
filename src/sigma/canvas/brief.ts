@@ -21,7 +21,7 @@
 //  deletes them, and the folder. One subagent per frame reads its brief (skills/sigma/draw.md),
 //  draws the frame, and runs `sigma compare-artboard` until it passes or is out of rounds.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { SECRET_PATTERNS } from '../data/pii.ts'
 import { elementRefs } from '../refs.ts'
@@ -472,12 +472,26 @@ export function treeLinesOf(tree: BriefNode): BriefLine[] {
 
 const lineCount = (text: string): number => text.split('\n').length - 1
 
+/** A path with the links of its folders followed; as it is when it is not on disk. */
+function followedPath(file: string): string {
+  try {
+    return realpathSync(file)
+  } catch {
+    return path.resolve(file)
+  }
+}
+
+/**
+ * Whether a file is one of the capture folder's `images/`. Both are followed to where their folders'
+ * links lead: a second worktree may reach the folder another one captured in through a link.
+ */
+export const inCaptureImages = (captureDir: string, file: string): boolean => path.join(followedPath(path.dirname(path.resolve(file))), path.basename(file)).startsWith(followedPath(path.join(captureDir, 'images')) + path.sep)
+
 /**
  * Lists `files` in the draw folder's `pictures.json`, with what it lists already: each a screenshot of
  * the capture folder's `images/`, kept for the model pass until `sigma init --cleanup`.
  */
 export function listKeptPictures(captureDir: string, files: Iterable<string>): string[] {
-  const images = path.join(path.resolve(captureDir), 'images') + path.sep
   const listed = new Set<string>()
   try {
     const read = JSON.parse(readFileSync(keptPicturesFileOf(captureDir), 'utf8')) as { pictures?: unknown }
@@ -485,7 +499,7 @@ export function listKeptPictures(captureDir: string, files: Iterable<string>): s
   } catch {
     // None listed yet.
   }
-  for (const file of files) if (path.resolve(file).startsWith(images)) listed.add(file)
+  for (const file of files) if (inCaptureImages(captureDir, file)) listed.add(file)
   const pictures = [...listed].sort()
   if (pictures.length === 0) return []
   mkdirSync(drawDirOf(captureDir), { recursive: true })

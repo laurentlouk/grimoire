@@ -19,6 +19,7 @@
 - **The sigma skill's Init section is the chain:** read the status, show the owner the estimate, run the next step, until `done`. The draw workflow is copied into the hub's `.grimoire/` and run with the Workflow tool. The publish sends the Design System first, then the canvas that names it, with pictures and fonts as files.
 - **Each draw agent keeps its own files in a folder named after its state** (`skills/sigma/draw.md`). Agents share one scratch folder, and some ran a script another had written over theirs.
 - **`sigma to-draw --by-file`** counts, per app and file, the frames a model draws there, then the copies and the frames with no brief. **`--app <name> --file <artboard>`** lists one file's frames. The listing moved into `src/sigma/canvas/to-draw.ts`, shared by the CLI and the status.
+- **`sigma init --cleanup` deletes the screenshots of a capture folder reached through a link.** A second worktree that links to the folder another one captured in had its briefs deleted, its screenshots kept without a word, and the list naming them lost. A file outside the folder's `images/` is still never deleted.
 
 **Tests** (`tools/sigma/tests/twins.test.mjs`, new): a twin listed once, in its component, then its screen as a copy; the copy written with its links made the canvas's, a sheet placed in its window by its brief; a drawn screen kept; a twin with no brief whose sizes differ named, not copied.
 
@@ -28,7 +29,7 @@
 
 **Tests** (`tools/sigma/tests/init.test.mjs`), new: `published.json` survives a recapture and a second init, byte for byte.
 
-**Tests** (`tools/sigma/tests/model-canvas.test.mjs`), new: a text faded out by its own opacity or an ancestor's marked so; one the screenshot does not show not looked for, one it shows missing when left out, one that cannot be measured still looked for.
+**Tests** (`tools/sigma/tests/model-canvas.test.mjs`), new: a text faded out by its own opacity or an ancestor's marked so; one the screenshot does not show not looked for, one it shows missing when left out, one that cannot be measured still looked for; the cleanup through a linked capture folder.
 
 **Tests** (`workflows/tests/sigma-draw.test.mjs`, new): one agent per file, told to list its file's frames and draw the first few; a file of many frames drawn by agents in turn, a blocked frame left to no other, never past the concurrency, never one file twice at once; a dead agent named with its file; bad arguments refused.
 
