@@ -35,6 +35,16 @@
 
 **Tests** (`tools/sigma/tests/twins.test.mjs`), new: `to-draw --by-file` counts per file, apart from the copies and the frames with no brief; `--file` lists one file's frames.
 
+## 0.123.1 — A web page's fonts drawn at their weights, and smoothed as the page smooths them
+
+The model pass drew a Next site's first pages and components, and each one had to work around the system's fonts. Every frame passed in the end, but only with an inline `font-variation-settings` on each medium text and an `-webkit-font-smoothing` the brief never named.
+
+- **Each weight a page loads is its own face, a variable font's too.** Next's `next/font` serves Montserrat as one variable file with an `@font-face` per weight. Sigma kept one face per file, the first weight it met, so `tokens.css` declared the file at weight 400 alone and Chromium drew 500 and 600 at 400: a 2.3% share and every medium text in magenta (`webFontsOf`, `src/sigma/canvas/hash.ts`). Now each face the page loaded is a token, and the system declares an `@font-face` per weight, each naming the one file it copies once (`src/sigma/canvas/writer.ts`, `src/sigma/canvas/system.ts`).
+- **A text keeps the page's font smoothing.** The collector reads `-webkit-font-smoothing`, and a text whose page sets it carries `fontSmoothing` (`antialiased`) in its style; the browser's default `auto` is left out (`src/sigma/drivers/web/collector.ts`, `tree.ts`). Without it Chromium on a Mac draws every stroke heavier: a heading drawn right otherwise was 4.4% off. `skills/sigma/draw.md` tells the model to set it.
+- A web page's tree now names its smoothing, so its hash changes: the next `sigma init` or recapture draws each web frame again from its seed.
+
+**Tests:** `tools/sigma/tests/init-web.test.mjs`, new: a variable font loaded at 400 and 600 is one file in the system, with an `@font-face` per weight naming it, and the brief lists both faces. `tools/sigma/tests/web-tree.test.mjs`, new: a text keeps `antialiased`, and neither the default nor a box without text carries it.
+
 ## 0.123.0 — Sigma init on one platform; a relaunched app waited for, a failed screenshot tried again
 
 Since 0.114.0, a React Native capture of more than `restartEvery` stories (100 by default) stopped at the first restart: "The app rendered no story after 3 relaunches: each probe story timed out". On an app of 952 stories, `sigma init` stopped twice at story 100, and a capture with `restartEvery: 3` stopped at story 3.
