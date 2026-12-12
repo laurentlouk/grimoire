@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.125.0 — Sigma device views: a foldable's two screens on the canvas
+
+A canvas drew each screen at one size: the window of the one iPhone simulator the capture config pins. A foldable iPhone has two screens, closed and open, and an app lays out differently on each. Nothing in Sigma captured or showed them, and `simctl` refused to take a screenshot of such a device. A project can now name **device views**, and each of its screens is also captured and drawn at each of them, beside its own frame. The spec is `docs/specs/2026-12-12-sigma-device-views-design.md`.
+
+- **`views` in the capture config:** each a name, a label, a simulator and its window in points, with the box where the device draws its status when that is not a band at the top. A project with no view captures, writes and gates as before, byte for byte (`src/sigma/views.ts`, `src/sigma/config.ts`).
+- **`sigma capture --view <name>`** captures on the view's simulator, as stills, in its own folder. No command folds a simulator, so its posture is set first. Sigma reads which screen is lit: another posture is refused before Metro starts, with both sizes, and a state shown in another window fails (`src/sigma/drivers/rn/view.ts`).
+- **`sigma views`** says what each view still has to capture and to write. `--capture <view>` captures only that, under the gate's lock, and goes on where it stopped. `--write` writes the captured ones into the canvas, and refuses when the app's own screens would change too (`src/sigma/canvas/views.ts`).
+- **On the canvas, a screen and its views share a row,** in the config's order. A view's state is `<state>--<view>`, with its own references and its own brief. The brief starts from the screen's drawing, so the sizes stay one design (`src/sigma/canvas/writer.ts`, `screens.ts`, `brief.ts`).
+- **A view follows its screen:** it is stale once its screen's tree changed, and it leaves the canvas with its screen or its config entry. With no capture of it at hand, every write keeps its frame and its images as they are (`src/sigma/canvas/view-folder.ts`, `input.ts`, `rewrite.ts`).
+- **The chain has one more step, `views`,** after `twins`. `sigma init --status` counts each view's states, and `--cleanup` deletes the views' pictures too.
+- **`compare-artboard`, `sigma_resolve` and `sigma_find`** read a view's state in its own capture. The compare leaves out the view's status box.
+
+**Tests** (`tools/sigma/tests/rn-views.test.mjs`, new): the config's views and each problem in them; the lit screen read from `devicectl` in both postures; the other posture refused; the screenshot of one display; a state in another window failed.
+
+**Tests** (`tools/sigma/tests/views.test.mjs`, new): two views captured, written beside their screen and seeded by its drawing; frames kept with no capture at hand; a stale screen; a failed one; a stopped capture; the commit and the clean tree asked for; a reference resolved; the cleanup; the status box left out of the compare; no view, the same bytes.
+
 ## 0.124.0 — Sigma init runs to the end: drawn, published and cleaned
 
 `sigma init` left each screen and each component story as an empty box "to draw", and the model pass, the publish and the cleanup were left to the session. An owner who opened the published canvas saw only empty boxes, with no Design System. Init is now one chain that the sigma skill runs to the end: capture and write, draw, copy, publish, clean. Each step reads what is on disk and is skipped when done, so a stopped run resumes where it stopped, and nothing captured is captured again. The spec is `docs/specs/2026-12-11-sigma-init-to-the-end-design.md`.

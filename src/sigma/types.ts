@@ -132,6 +132,8 @@ export type FailureClass =
   | 'production'
   /** A page that asked its data for a request no recording answers (spec D7): the request is named. */
   | 'replay-miss'
+  /** On a device view (views.ts): shown in a window that is not the view's. */
+  | 'window'
 
 export type StoryStatus = 'captured' | 'failed' | 'quarantined'
 

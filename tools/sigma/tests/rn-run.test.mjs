@@ -53,7 +53,7 @@ describe('sigma capture, called wrong', () => {
       {
         status: 2,
         stdout: '',
-        stderr: 'sigma capture: --app is required\nusage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--source stories|routes|all] [--resume] [--again] [--only <regex>] [--out <dir>]\n',
+        stderr: 'sigma capture: --app is required\nusage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--view <name>] [--source stories|routes|all] [--resume] [--again] [--only <regex>] [--out <dir>]\n',
       },
     )
   })

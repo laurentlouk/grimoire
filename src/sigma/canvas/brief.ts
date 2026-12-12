@@ -15,7 +15,8 @@
 //    sources.json  the source of each of those components, one line a line: from its declaration
 //                  to its end, the JSX it returns kept past the cap. A line that looks like a secret
 //                  (a key, a token, a private key) is redacted
-//    seed.html     when the state's tree changed since a model drew it: that last drawing, to start from
+//    seed.html     when the state's tree changed since a model drew it: that last drawing, to start
+//                  from; for a screen at a device view (views.ts), its drawing at the screen's own size
 //    overlay.png   what the last compare of the state found (artboard-compare.ts), replaced each run
 //  `draw/pictures.json` lists the screenshots kept for the model pass: `sigma init --cleanup`
 //  deletes them, and the folder. One subagent per frame reads its brief (skills/sigma/draw.md),
@@ -74,6 +75,10 @@ export type DrawBrief = {
   sources: Record<string, string>
   /** The frame a model last drew of this state, from a tree that has since changed; null when none. */
   seed: string | null
+  /** The screen the seed is a drawing of, its references made this state's, when the state is that screen at a device view. */
+  seedOf?: string
+  /** On a device view: the box the device draws its time and network in, which the compare leaves out; null when it is a band across the top. */
+  statusBar?: Box | null
 }
 
 /** A brief's index as written: what to read, in order, and where everything is on this machine. */
@@ -89,6 +94,7 @@ export type BriefIndex = {
   appRoot: string
   frame: DrawBrief['frame']
   leftOut: LeftOut | null
+  statusBar?: Box
   viewport?: DrawBrief['viewport']
   overlay: string
   seed: string | null
@@ -202,6 +208,8 @@ export function briefOf(input: {
   /** A bundled image's copy in the system (`assets/Images/<name>`), null when the app holds none. */
   asset: (name: string) => string | null
   seed: string | null
+  seedOf?: string
+  statusBar?: Box | null
   /** Each element's reference, when not its place in `tree` under `state`: a web variant's elements are named in their page. */
   refs?: ReadonlyMap<TreeNode, string>
   /** The state whose screenshot shows the frame, when it is not `state`. */
@@ -245,6 +253,8 @@ export function briefOf(input: {
     tree,
     sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
     seed: input.seed,
+    ...(input.seedOf === undefined ? {} : { seedOf: input.seedOf }),
+    ...(input.statusBar === undefined || input.statusBar === null ? {} : { statusBar: input.statusBar }),
   }
 }
 
@@ -521,7 +531,11 @@ export function writeBriefs(app: { root: string; captureDir: string }, designDir
         text: linesJson(Object.entries(brief.sources).flatMap(([at, excerpt]) => [{ source: at }, ...excerpt.split('\n')])),
       },
     ]
-    if (brief.seed !== null) files.push({ name: 'seed.html', what: 'the frame a model last drew of this state, from a tree that has since changed: start from it', text: `${brief.seed}\n` })
+    const seeded =
+      brief.seedOf === undefined
+        ? 'the frame a model last drew of this state, from a tree that has since changed: start from it'
+        : `the same screen drawn at its own size (${brief.seedOf}), its references made this state's: start from it, and lay it out as this state's tree does`
+    if (brief.seed !== null) files.push({ name: 'seed.html', what: seeded, text: `${brief.seed}\n` })
     for (const file of files) writeFileSync(path.join(folder, file.name), file.text)
     const index: BriefIndex = {
       version: 2,
@@ -535,6 +549,7 @@ export function writeBriefs(app: { root: string; captureDir: string }, designDir
       appRoot: app.root,
       frame: brief.frame,
       leftOut: brief.leftOut,
+      ...(brief.statusBar === undefined || brief.statusBar === null ? {} : { statusBar: brief.statusBar }),
       ...(brief.viewport === undefined ? {} : { viewport: brief.viewport }),
       overlay: overlayFileOf(app.captureDir, brief.state),
       seed: brief.seed === null ? null : path.join(folder, 'seed.html'),

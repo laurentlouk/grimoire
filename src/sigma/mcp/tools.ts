@@ -15,12 +15,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { createFsStore } from '../capture/store.ts'
 import { readBuildConfig } from '../config.ts'
 import { hubApp, readHub, type Hub, type HubApp } from '../hub.ts'
 import { cropRaster, decodePng, encodePng } from '../png.ts'
 import { recaptureSelection, type ReachCatalog } from '../reach.ts'
 import { elementPaths, formatRef, parseRef, resolveElementPath } from '../refs.ts'
 import { findDeclarations } from '../sources.ts'
+import { capturedAt, viewStateId } from '../views.ts'
 import { PLATFORMS, type CollectedTree, type Manifest, type ManifestStory, type Platform, type TreeNode } from '../types.ts'
 
 export type ToolParam = { type: string; description: string; items?: { type: string } }
@@ -103,6 +105,9 @@ const readAppManifest = (app: HubApp): Manifest => {
   return readJsonAt<Manifest>(file)
 }
 
+/** The states captured in a folder of the app: its own, from its manifest; a device view's (views.ts), from its journal, which every capture of the view adds to. */
+const statesIn = (app: HubApp, dir: string): ManifestStory[] => (dir === app.captureDir ? readAppManifest(app).stories : createFsStore(dir).list('ios'))
+
 const unitOfPlatform = (platform: Platform): string => (platform === 'web' ? 'px' : 'pt')
 const roundTo2 = (n: number): number => Math.round(n * 100) / 100
 
@@ -170,10 +175,12 @@ function canvasOf(hub: Hub, app: HubApp, platform: Platform, stateId: string): {
 function resolveTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
   const ref = parseRef(typeof args['ref'] === 'string' ? args['ref'] : '')
   const app = hubApp(hub, ref.app)
-  const manifest = readAppManifest(app)
-  const story = manifest.stories.find((entry) => entry.id === ref.state && entry.platform === ref.platform && entry.tree !== null)
+  // A device view's state is its view's capture of its screen (views.ts).
+  const at = capturedAt(app, ref.state)
+  const taken = { ...app, captureDir: at.dir }
+  const story = statesIn(app, at.dir).find((entry) => entry.id === at.story && entry.platform === ref.platform && entry.tree !== null)
   if (story === undefined || story.tree === null) throw new Error(`${app.name} has no capture of ${ref.state} on ${ref.platform}`)
-  const tree = readJsonAt<CollectedTree>(captureFile(app, story.tree))
+  const tree = readJsonAt<CollectedTree>(captureFile(taken, story.tree))
   const node = resolveElementPath(tree, ref.path)
   if (node === null) throw new Error(`no element ${ref.path} in ${ref.state} on ${ref.platform}: the screen changed since it was copied? sigma_find finds it again`)
   const config = readBuildConfig(app.buildConfig)
@@ -195,12 +202,12 @@ function resolveTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
     const segment = own.slice(own.lastIndexOf('/') + 1).replace(/\[\d+\]$/, '')
     return `${decodeURIComponent(segment.startsWith('@') ? segment.slice(1) : segment)}${child.text === null ? '' : ` "${child.text.slice(0, 40)}"`}`
   }
-  const crop = args['crop'] === false ? null : elementCrop(app, story, tree, node)
+  const crop = args['crop'] === false ? null : elementCrop(taken, story, tree, node)
   const answer = {
     ref: formatRef(ref),
     app: app.name,
     platform: ref.platform,
-    state: { id: story.id, title: story.title, name: story.name },
+    state: { id: ref.state, title: story.title, name: story.name, ...(at.view === null ? {} : { view: at.view.label }) },
     component,
     owners,
     element: {
@@ -214,7 +221,7 @@ function resolveTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
       style: node.style,
       children: node.children.slice(0, 20).map(childName),
     },
-    ...canvasOf(hub, app, ref.platform, story.id),
+    ...canvasOf(hub, app, ref.platform, ref.state),
     crop: crop === null ? null : { file: crop.file, pixels: crop.pixels },
   }
   return { text: JSON.stringify(answer, null, 2), ...(crop === null ? {} : { image: { data: crop.png.toString('base64'), mimeType: 'image/png' as const } }) }
@@ -232,11 +239,13 @@ function findTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
     for (const component of readAppCatalog(app)?.components ?? []) {
       if (component.name.toLowerCase().includes(query)) components.push({ app: app.name, key: `${app.name}:${component.id}`, name: component.name, file: component.file, states: component.variants.map((variant) => variant.storyId) })
     }
-    if (!existsSync(path.join(app.captureDir, 'manifest.json'))) continue
-    for (const story of readAppManifest(app).stories) {
+    // The app's captures, then each device view's, its states under the view's name.
+    const taken = [{ dir: app.captureDir, idOf: (id: string) => id }, ...(app.views ?? []).map((view) => ({ dir: view.dir, idOf: (id: string) => viewStateId(id, view.name) }))]
+    const captured = taken.flatMap(({ dir, idOf }) => (existsSync(path.join(dir, 'manifest.json')) ? statesIn(app, dir).map((story) => ({ dir, id: idOf(story.id), story })) : []))
+    for (const { dir, id, story } of captured) {
       if (truncated) break
       if (story.status !== 'captured' || story.tree === null) continue
-      const tree = readJsonAt<CollectedTree>(captureFile(app, story.tree))
+      const tree = readJsonAt<CollectedTree>(captureFile({ ...app, captureDir: dir }, story.tree))
       for (const [node, elementPath] of elementPaths(tree)) {
         const owner = node.owners[node.owners.length - 1] ?? null
         const matched = node.testID?.toLowerCase().includes(query) ? 'testID' : node.text?.toLowerCase().includes(query) ? 'text' : owner?.toLowerCase().includes(query) ? 'owner' : null
@@ -245,7 +254,7 @@ function findTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
           truncated = true
           break
         }
-        elements.push({ ref: formatRef({ app: app.name, platform: story.platform, state: story.id, path: elementPath }), summary: elementSummary(node, story.platform, owner), matched })
+        elements.push({ ref: formatRef({ app: app.name, platform: story.platform, state: id, path: elementPath }), summary: elementSummary(node, story.platform, owner), matched })
       }
     }
   }

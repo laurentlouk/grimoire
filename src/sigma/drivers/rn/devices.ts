@@ -24,14 +24,15 @@ async function tried<T>(signal: AbortSignal | undefined, once: () => Promise<T>)
   }
 }
 
-export const createIosDevice = (simulator: { udid: string; label: string }, run: RunFn, scratch: () => ScratchFile, limitMs?: number): DeviceDriver => ({
+/** The simulator's screenshots; `display`: the one of its screens to take, for a simulator with two (view.ts). */
+export const createIosDevice = (simulator: { udid: string; label: string; display?: number }, run: RunFn, scratch: () => ScratchFile, limitMs?: number): DeviceDriver => ({
   platform: 'ios',
   label: simulator.label,
   screenshot: (signal) =>
     tried(signal, async () => {
       const file = scratch()
       try {
-        await run('xcrun', ['simctl', 'io', simulator.udid, 'screenshot', '--type=png', file.path], bounded(signal, limitMs))
+        await run('xcrun', ['simctl', 'io', simulator.udid, 'screenshot', '--type=png', ...(simulator.display === undefined ? [] : [`--display=${simulator.display}`]), file.path], bounded(signal, limitMs))
       } catch (error) {
         file.discard?.()
         throw error

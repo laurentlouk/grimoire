@@ -20,7 +20,7 @@ import { buildManifest } from '../../capture/manifest.ts'
 import type { RunTiming } from '../../types.ts'
 import { loadQuarantine } from '../../capture/quarantine.ts'
 import { createFsStore } from '../../capture/store.ts'
-import type { CaptureStory, QuarantineEntry } from '../../capture/types.ts'
+import type { CaptureStory, QuarantineEntry, TreeSource } from '../../capture/types.ts'
 import type { SigmaCaptureConfig } from '../../config.ts'
 import { type DataInput, replayedSources } from '../../data/data-config.ts'
 import { type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
@@ -30,6 +30,7 @@ import { type RouteChannel, startRouteChannel } from './route-channel.ts'
 import { createRouteSession } from './route-session.ts'
 import { ROUTE_STATE_PREFIX, routePlanOf } from './route-states.ts'
 import { type CaptureArgs, commandRunner, pause, quarantineExclusion, resolveTarget } from './run.ts'
+import { treesInView, type ViewTarget } from './view.ts'
 
 /** Who quarantines a route that is not captured, as the manifest says. */
 const ROUTE_SKIP_OWNER = 'sigma route capture'
@@ -54,8 +55,11 @@ export const runRouteCapture = async (options: {
   warn: (line: string) => void
   /** The story run's timing, when it ran first in this capture: the manifest holds both runs'. */
   earlier?: RunTiming | null
+  /** The device view captured, its screen checked (view.ts); null for the pinned devices. */
+  onView?: ViewTarget | null
 }): Promise<number> => {
   const { args, config, log, warn } = options
+  const onView = options.onView ?? null
   // Where the run's time goes (spec D15), added to the story run's.
   const runStarted = Date.now()
   let metroMs = 0
@@ -128,7 +132,7 @@ export const runRouteCapture = async (options: {
     const stories = [...states.map(toStory), ...journalled.map(toStory)]
     const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.filter((route) => route.journal).map((route) => route.id)]
     for (const platform of args.platforms) {
-      const target = await resolveTarget(platform, metroPort, config, runIn)
+      const target = await resolveTarget(platform, metroPort, config, runIn, onView)
       const [terminate] = target.commands
       // Registered before the device changes, so a signal during the preparation still undoes it.
       const preparing = target.prepare()
@@ -157,6 +161,7 @@ export const runRouteCapture = async (options: {
           sleep: pause,
           now: () => Date.now(),
         })
+        const trees: TreeSource = { collect: session.collect, parameters: async () => ({}), motion: () => Promise.reject(new Error('a route state records no clip')) }
         await captureAll({
           stories,
           indexIds,
@@ -164,7 +169,7 @@ export const runRouteCapture = async (options: {
           quarantineLabel: 'the route capture plan',
           control: { listStories: async () => [], selectStory: session.open },
           device: target.device,
-          trees: { collect: session.collect, parameters: async () => ({}), motion: () => Promise.reject(new Error('a route state records no clip')) },
+          trees: onView === null ? trees : treesInView(trees, onView.view),
           clips: { record: () => Promise.reject(new Error('a route state records no clip')) },
           store,
           versionKey: git.versionKey,

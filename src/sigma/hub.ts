@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { readHubConfig } from './setup/discover.ts'
 import type { AppKind, PublishTarget } from './setup/types.ts'
+import { viewFoldersOf, type ViewFolder } from './views.ts'
 
 /** A preview's settings (spec D12): at most `max` states, on `platform`. */
 export type PreviewSettings = { max: number; platform: 'ios' | 'android' }
@@ -30,6 +31,8 @@ export type HubApp = {
   /** Where its captures land: the capture config's `outDir`, else `<out>/<name>`. */
   captureDir: string
   exclude: string[]
+  /** The capture config's device views, each with its capture folder; absent when it names none. */
+  views?: ViewFolder[]
 }
 
 /** Where `sigma init` writes the apps' design files when the block names no folder (spec D3). */
@@ -40,11 +43,10 @@ export type Hub = { hub: string; out: string; design: string; apps: HubApp[]; pu
 
 const objectOf = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null)
 
-/** A capture config's `outDir`, read without checking the rest (the capture checks it). */
-const outDirOf = (file: string): string | null => {
+/** A capture config's settings, read without checking them (the capture does); null when it does not read. */
+const captureSettingsOf = (file: string): Record<string, unknown> | null => {
   try {
-    const outDir = objectOf(JSON.parse(readFileSync(file, 'utf8')))?.['outDir']
-    return typeof outDir === 'string' ? outDir : null
+    return objectOf(JSON.parse(readFileSync(file, 'utf8')))
   } catch {
     return null
   }
@@ -97,15 +99,19 @@ export function readHub(hubDir: string): Hub {
     const { name, repo, kind, build, capture } = entry
     if (typeof name !== 'string' || typeof repo !== 'string' || typeof kind !== 'string' || typeof build !== 'string') return invalid(`apps[${index}] needs a name, repo, kind and build`)
     const captureConfig = typeof capture === 'string' ? path.resolve(hub, capture) : null
-    const outDir = captureConfig === null ? null : outDirOf(captureConfig)
+    const settings = captureConfig === null ? null : captureSettingsOf(captureConfig)
+    const outDir = settings?.['outDir']
+    const captureDir = typeof outDir === 'string' ? path.resolve(hub, outDir) : path.join(out, name)
+    const views = viewFoldersOf(settings, captureDir)
     return {
       name,
       kind: kind as AppKind,
       root: repo === '.' ? hub : path.resolve(hub, repos.get(repo) ?? repo),
       buildConfig: path.resolve(hub, build),
       captureConfig,
-      captureDir: outDir === null ? path.join(out, name) : path.resolve(hub, outDir),
+      captureDir,
       exclude: Array.isArray(entry['exclude']) ? entry['exclude'].filter((folder): folder is string => typeof folder === 'string') : [],
+      ...(views.length === 0 ? {} : { views }),
     }
   })
   if (apps.length === 0) return invalid('it lists no app')

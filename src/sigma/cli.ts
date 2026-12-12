@@ -176,6 +176,7 @@ import { hasLivingMember, processRows, processTable, startDevServer } from './dr
 import { parseWebCaptureArgs, runWebCapture, WEB_CAPTURE_USAGE } from './drivers/web/run.ts'
 import { parseCssColor } from './css-color.ts'
 import { createWsTreeSource, missingHookMessage } from './drivers/rn/tree-source.ts'
+import { litDisplayOf, treesInView, viewCaptureOf, viewTargetOf } from './drivers/rn/view.ts'
 import { boardHtml, boardIndex, writeBoard } from './generator/board.ts'
 import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeSite } from './generator/site.ts'
 import { buildStoryIndex } from './generator/story-index.ts'
@@ -223,6 +224,10 @@ import { runBaselineRefresh, type RefreshReport } from './gate/refresh.ts'
 import { clearOtherPictures, featureOf, useFeaturePictures } from './capture/pictures.ts'
 import { runCanvasPr, type CanvasPrReport } from './canvas/pr.ts'
 import type { HubCommit } from './canvas/commit.ts'
+import { capturedAt, viewStateOf } from './views.ts'
+import { captureView, formatViews, viewsOf, viewWorkOf, writeViews } from './canvas/views.ts'
+import { rewriteCanvas } from './canvas/rewrite.ts'
+import { heldOnView, viewBasesOf, writeViewBases } from './canvas/view-folder.ts'
 import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers } from './gate/others.ts'
 import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
 
@@ -445,6 +450,8 @@ export { formatTwins, runTwins, twinsOf }
 export { formatInitStatus, initStatusOf }
 export { formatPublishPlan, planPublish, publishBatches, readPublished, recordPublish, withPublished }
 export { clearOtherPictures, featureOf, runCanvasPr, useFeaturePictures }
+// The device views (spec 2026-12-12): each screen also captured and drawn at the sizes the project names.
+export { capturedAt, captureView, formatViews, heldOnView, litDisplayOf, rewriteCanvas, treesInView, viewBasesOf, viewCaptureOf, viewsOf, viewStateOf, viewTargetOf, viewWorkOf, writeViewBases, writeViews }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
 export { clearFolderLock, folderLockOf, procStatStart, procStatState, takeFolderLock }
 
@@ -574,8 +581,14 @@ async function captureMain(args: string[]): Promise<number> {
     return 2
   }
   try {
-    const config = readCaptureConfig(parsed.config, resolve(parsed.hub))
+    const pinned = readCaptureConfig(parsed.config, resolve(parsed.hub))
+    // A device view is captured as the config says but on its device, into its own folder; its screen
+    // is checked before anything starts (drivers/rn/view.ts).
+    const viewed = parsed.view === undefined ? null : viewCaptureOf(pinned, parsed.view)
+    const onView = viewed === null ? null : await viewTargetOf(viewed.view, commandRunner(resolve(parsed.app)))
+    const config = viewed?.config ?? pinned
     const common = {
+      onView,
       args: parsed,
       config,
       runtimeDir: RUNTIME_DIR,
@@ -1226,6 +1239,47 @@ function twinsMain(args: string[]): number {
   }
 }
 
+const VIEWS_USAGE = 'usage: sigma views --hub <dir> [--app <name>] [--json]\n       sigma views --hub <dir> [--app <name>] --capture <view> [--only <state>[,<state>…]] [--lock-wait <seconds>]\n       sigma views --hub <dir> [--app <name>] --write\n'
+
+/** `sigma views`: the app's screens at its device views: what is left, one view captured, or the captured ones written into the canvas. */
+async function viewsMain(args: string[]): Promise<number> {
+  const flags = commandFlags(args, ['--hub', '--app', '--capture', '--only', '--lock-wait'], ['--write', '--json'])
+  const hub = flags?.given.get('--hub')
+  const app = flags?.given.get('--app') ?? null
+  const view = flags?.given.get('--capture')
+  const only = flags?.given.get('--only')?.split(',').map((id) => id.trim()) ?? null
+  const lockWait = Number(flags?.given.get('--lock-wait') ?? '0')
+  const acts = [view !== undefined, flags?.switches.has('--write') === true, flags?.switches.has('--json') === true].filter(Boolean).length
+  if (flags === null || hub === undefined || acts > 1 || (view === undefined && (only !== null || flags.given.has('--lock-wait'))) || only?.includes('') === true || !Number.isFinite(lockWait) || lockWait < 0) {
+    process.stderr.write(VIEWS_USAGE)
+    return 2
+  }
+  try {
+    if (view !== undefined) {
+      const report = await captureView({ hub, app, view, only, lockWait, lockDir: gateLockDir(process.env), pid: process.pid, capture: captureCommand, now: () => new Date(), log: (line) => process.stderr.write(`sigma views: ${line}\n`) })
+      if (report.captured.length + report.failed.length > 0) process.stdout.write(`${view}: ${report.captured.length} captured, ${report.failed.length} failed\n`)
+      for (const { state, why } of report.failed) process.stdout.write(`  failed: ${state}: ${why}\n`)
+      if (report.message !== '') (report.status === 'done' ? process.stdout : process.stderr).write(report.status === 'done' ? `${report.message}\n` : `sigma views: ${report.message}\n`)
+      return report.status === 'done' ? 0 : 1
+    }
+    if (flags.switches.has('--write')) {
+      const apps = await writeViews({ hub, app, fetch: (url, init) => fetch(url, init) })
+      if (apps.length === 0) process.stdout.write(formatViews([]))
+      for (const { app: name, rewrite } of apps) {
+        if ('skipped' in rewrite) process.stderr.write(`sigma views: ${name}: nothing written: ${rewrite.skipped}\n`)
+        else process.stdout.write(`${name}: ${rewrite.changed.length} ${rewrite.changed.length === 1 ? 'state' : 'states'} written or taken out, in ${rewrite.written.length} files written and ${rewrite.removed.length} removed; ${rewrite.toDraw.length} ${rewrite.toDraw.length === 1 ? 'frame' : 'frames'} to draw\n`)
+      }
+      return apps.some(({ rewrite }) => 'skipped' in rewrite) ? 1 : 0
+    }
+    const apps = viewsOf({ hub, app })
+    process.stdout.write(flags.switches.has('--json') ? `${JSON.stringify(apps, null, 2)}\n` : formatViews(apps))
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma views: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 const PUBLISH_USAGE =
   'usage: sigma publish --hub <dir> [--app <name>] [--json]\n       sigma publish --hub <dir> --app <name> --record --doc system|screens --slug <slug> --url <url> --version <id> [--plan <file>]\n'
 
@@ -1302,6 +1356,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'init') return initMain(rest)
   if (command === 'to-draw') return toDrawMain(rest)
   if (command === 'twins') return twinsMain(rest)
+  if (command === 'views') return viewsMain(rest)
   if (command === 'publish') return publishMain(rest)
   if (command === 'compare-artboard') return compareArtboardMain(rest)
   if (command === 'recapture') return recaptureMain(rest, false)
@@ -1311,7 +1366,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  publish          each app's Design System and screens canvas planned for Claude Design, and each publish recorded\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n  twins            each screen story's drawing copied from its component's preview into its screen\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  publish          each app's Design System and screens canvas planned for Claude Design, and each publish recorded\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n  twins            each screen story's drawing copied from its component's preview into its screen\n  views            each screen captured and drawn at the app's device views: what is left, one captured, the captured written\n`,
   )
   return 2
 }

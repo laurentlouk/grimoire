@@ -97,10 +97,10 @@ function webImagesOf(captureDir: string, trees: readonly CollectedTree[]): Map<s
 /**
  * The bytes the tree hashes of `trees` read: the bundled images they name (from `assetsDir` in the
  * app, else where its code loads them from), the fonts the catalog declares (`fonts`), and the asset
- * CDN images they load, fetched once each. Web trees name their own fonts and same-origin images,
+ * CDN images they load, fetched once each, but those `read` already holds. Web trees name their own fonts and same-origin images,
  * read from the capture folder.
  */
-export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fonts: readonly FontToken[]; trees: Iterable<CollectedTree>; fetch: CdnFetch }): Promise<TreeHashInputs> {
+export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fonts: readonly FontToken[]; trees: Iterable<CollectedTree>; fetch: CdnFetch; read?: ReadonlyMap<string, CdnImage | string> }): Promise<TreeHashInputs> {
   const trees = [...input.trees]
   const web = trees.some((tree) => tree.web !== undefined)
   const declared = web ? webFontsOf(trees) : input.fonts
@@ -117,7 +117,7 @@ export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fo
     }
   }
   const own = webImagesOf(app.captureDir, trees)
-  const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? [])).filter((address) => !own.has(address))
+  const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? [])).filter((address) => !own.has(address) && input.read?.has(address) !== true)
   const cdnImages = new Map([...own, ...(await readCdnImages(addresses, cdnHostsOf(app.captureConfig), input.fetch))])
   // A font's path is the app config's, from the app root, as the board copies it (generator/site.ts);
   // a web page's is the capture folder's.

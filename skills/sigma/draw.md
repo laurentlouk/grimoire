@@ -39,12 +39,13 @@ The brief is a folder, `draw/<state>/`, split so no file is too big to read:
 | `system.json` | The tokens stylesheet, the fonts and the images the frame may use, each as its artboard links it. |
 | `tree.json` | One element per line, in document order. |
 | `sources.json` | The code at each element's `source`, from the declaration to its end. |
-| `seed.html` | Only when the state's tree changed since a model drew it: that last drawing. |
+| `seed.html` | Only when there is a drawing to start from: the state's last one, from before its tree changed; or, on a device view, its screen's. |
 
 1. **Read `index.json` whole.** It names:
    - `artboard`: the file to write, and `screenshot`, `appRoot`, `overlay`;
    - `frame`: the frame's box in the window, in points, and the device's pixels per point;
    - `leftOut`: the rows of the status bar and the home indicator. For a component, a web page, and a screen whose capture cannot tell, it is null;
+   - `statusBar`: on a device view only, the box where the device draws its time and network over the app;
    - `viewport`: on a web page only, the browser window the page was laid out in;
    - `seed`: the seed's path, or null.
 2. **Read each file `read` lists, in its order, to its last line.** A file can be longer than one Read returns. Read it with `offset` and `limit`, a page at a time, until you have read every line its `lines` gives. Never draw from the first page alone.
@@ -82,11 +83,12 @@ Edit only the artboard `index.json` names, and only its frame: the element with 
 - **Images:** only the files `system.images` lists, by the path given. An image whose `file` is null is a grey box of its size, labelled with its name.
 - **A native view** (a map, a video, a picker, a switch): a labelled placeholder of its box.
 - **A seed** is where you start: the frame a model drew before the tree changed. Keep what still matches the tree and the screenshot; redraw the rest.
+- **On a device view, the seed is the same screen at another size** (a foldable phone closed or open). Keep its texts, colours, fonts and images. Lay it out again: the boxes are this tree's, not the seed's.
 - **Never:**
   - an `<x-import>`: the compare draws the artboard offline and cannot mount one;
   - an address outside the app's design folder: `http:`, `https:`, a socket, or a `file:` path elsewhere. The canvas blocks the network, and so does the compare;
   - a script of your own;
-  - the status bar or the home indicator: they are the device's, not the app's. Draw the screen's background under them.
+  - the status bar or the home indicator: they are the device's, not the app's. Draw the screen's background under them. The same goes for what a device view shows in its `statusBar` box.
 
 ## Compare, look, fix: up to 4 rounds
 
@@ -94,7 +96,7 @@ Edit only the artboard `index.json` names, and only its frame: the element with 
 node <plugin root>/tools/sigma/sigma.mjs compare-artboard --hub <hub> --app <app> --state <state>
 ```
 
-When `leftOut` is null on a screen, pass `--insets <top>,<bottom>`: the status bar's and the home indicator's heights in points, read off the screenshot. A component needs none, and neither does a web page.
+When `leftOut` and `statusBar` are both null on a screen, pass `--insets <top>,<bottom>`: the status bar's and the home indicator's heights in points, read off the screenshot. A component needs none, and neither does a web page.
 
 It draws your frame in Chromium at the device's size and density, and compares it with the screenshot:
 
