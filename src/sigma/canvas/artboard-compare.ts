@@ -127,6 +127,9 @@ export const ARTBOARD_ELEMENT_MIN = 16
  */
 export const ARTBOARD_ELEMENT_SLACK = 1
 
+/** The opacity, the element's own times each ancestor's, at or under which no one sees a text: in a drawing, and on a web page. */
+export const ARTBOARD_FAINT = 0.05
+
 /** A text of the captured tree the drawing does not hold in place: its reference, its text, its box in the frame, and where it was drawn when it was. */
 export type TextFinding = { ref: string; text: string; box: Box; drawn?: Box }
 
@@ -488,12 +491,15 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
 /**
  * A node of the captured tree, or one rebuilt from a brief's lines: what the text and element checks
  * read. `paints`: what it draws that shows when it is left out; `slot`: a picture the system holds no
- * file for, which the drawing shows as a labelled box.
+ * file for, which the drawing shows as a labelled box; `opacity`: its own, 1 when its style gives none.
  */
-type TextNode = { type: string; text: string | null; box: Box | null; ref: string; paints: Paint | null; slot: boolean; color: number | null; children: TextNode[] }
+type TextNode = { type: string; text: string | null; box: Box | null; ref: string; paints: Paint | null; slot: boolean; color: number | null; opacity: number; children: TextNode[] }
 
 /** A node's text colour, from its style: 0xRRGGBBAA, null when it gives none this reads. */
 const textColourOf = (style: Record<string, unknown> | undefined): number | null => (typeof style?.color === 'string' ? parseCssColor(style.color) : null)
+
+/** A node's own opacity, from its style: 1 when it gives none. */
+const acOpacityOf = (style: Record<string, unknown> | undefined): number => (typeof style?.opacity === 'number' ? style.opacity : 1)
 
 /** What a node paints: a CDN image, the app's own image, a gradient, else a background with some alpha. */
 function paintOf(node: { style: Record<string, unknown>; images?: readonly unknown[]; asset?: unknown; gradients?: readonly unknown[] }): Paint | null {
@@ -511,7 +517,7 @@ function nodesOfLines(lines: readonly BriefLine[]): TextNode | null {
   let root: TextNode | null = null
   for (const line of lines) {
     const slot = (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null
-    const node: TextNode = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, color: textColourOf(line.style), children: [] }
+    const node: TextNode = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, color: textColourOf(line.style), opacity: acOpacityOf(line.style), children: [] }
     while (stack.length > 0 && (stack[stack.length - 1] as { depth: number }).depth >= line.depth) stack.pop()
     const parent = stack[stack.length - 1]
     if (parent === undefined) root ??= node
@@ -526,10 +532,17 @@ function nodesOfLines(lines: readonly BriefLine[]): TextNode | null {
  * words and a measured box whose centre is in the frame, its box moved into the frame's points. On
  * the web (`web`) an element's text is its own text nodes only, so every element with text is one,
  * and the elements inside it hold their own (spec W9): a paragraph and the link in it are two.
+ *
+ * On the web a text the page fades out (`ARTBOARD_FAINT`: the hidden back of a card that flips) is not
+ * looked for: the tree holds the browser's computed opacity, so the screenshot does not show it
+ * either. A React Native tree's style is what the code asks for, which an animation may have moved on
+ * from: there every text is looked for.
  */
 export function expectedTextsOf(root: TextNode, frame: Box, web = false): ExpectedText[] {
   const found: ExpectedText[] = []
-  const visit = (node: TextNode): void => {
+  const visit = (node: TextNode, above: number): void => {
+    const opacity = above * node.opacity
+    if (web && opacity <= ARTBOARD_FAINT) return
     if (node.text !== null && (web || /Text$/.test(node.type) || node.children.length === 0)) {
       const { box } = node
       if (box !== null && box.width > 0 && box.height > 0 && acWords(node.text) !== '') {
@@ -540,9 +553,9 @@ export function expectedTextsOf(root: TextNode, frame: Box, web = false): Expect
       // A nested text is part of its paragraph, but on the web.
       if (!web) return
     }
-    node.children.forEach(visit)
+    for (const child of node.children) visit(child, opacity)
   }
-  visit(root)
+  visit(root, 1)
   return found
 }
 
@@ -615,13 +628,13 @@ export const ARTBOARD_SCRIPT = (state: string): string => `(async () => {
   }
   const visible = (element) => {
     const style = getComputedStyle(element)
-    if (style.visibility !== 'visible' || alphaOf(style.color) <= 0.05 || alphaOf(style.webkitTextFillColor || style.color) <= 0.05) return false
+    if (style.visibility !== 'visible' || alphaOf(style.color) <= ${ARTBOARD_FAINT} || alphaOf(style.webkitTextFillColor || style.color) <= ${ARTBOARD_FAINT}) return false
     let opacity = 1
     for (let at = element; at; at = at.parentElement) {
       opacity *= Number.parseFloat(getComputedStyle(at).opacity)
       if (at === frame) break
     }
-    return opacity > 0.05
+    return opacity > ${ARTBOARD_FAINT}
   }
   // The block a text sits in: its nearest ancestor that is not inline.
   const blockOf = (element) => {
@@ -763,7 +776,7 @@ function acCrop(shot: Raster, box: Box, scale: number): Raster {
  */
 function acTextTree(node: TreeNode, refs: ReadonlyMap<TreeNode, string>, slots: ReadonlySet<string>): TextNode {
   const ref = refs.get(node) ?? ''
-  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
+  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), opacity: acOpacityOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
 }
 
 /** Compares one state's frame with its screenshot, and writes the overlay. */

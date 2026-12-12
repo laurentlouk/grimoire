@@ -17360,6 +17360,9 @@ const ARTBOARD_ELEMENT_MIN = 16
  */
 const ARTBOARD_ELEMENT_SLACK = 1
 
+/** The opacity, the element's own times each ancestor's, at or under which no one sees a text: in a drawing, and on a web page. */
+const ARTBOARD_FAINT = 0.05
+
 /**
  * Connected cells of 4 points that hold a differing pixel, as regions in points, the most differing
  * first, at most `limit`. Cells that touch merge: two shapes whose edges differ make one region when
@@ -17644,6 +17647,9 @@ function checkTexts(expected, drawn, slack = ARTBOARD_TEXT_SLACK) {
 /** A node's text colour, from its style: 0xRRGGBBAA, null when it gives none this reads. */
 const textColourOf = (style) => (typeof style?.color === 'string' ? parseCssColor(style.color) : null)
 
+/** A node's own opacity, from its style: 1 when it gives none. */
+const acOpacityOf = (style) => (typeof style?.opacity === 'number' ? style.opacity : 1)
+
 /** What a node paints: a CDN image, the app's own image, a gradient, else a background with some alpha. */
 function paintOf(node) {
   if ((node.images?.length ?? 0) > 0) return 'image'
@@ -17660,7 +17666,7 @@ function nodesOfLines(lines) {
   let root = null
   for (const line of lines) {
     const slot = (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null
-    const node = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, color: textColourOf(line.style), children: [] }
+    const node = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, color: textColourOf(line.style), opacity: acOpacityOf(line.style), children: [] }
     while (stack.length > 0 && (stack[stack.length - 1]).depth >= line.depth) stack.pop()
     const parent = stack[stack.length - 1]
     if (parent === undefined) root ??= node
@@ -17675,10 +17681,17 @@ function nodesOfLines(lines) {
  * words and a measured box whose centre is in the frame, its box moved into the frame's points. On
  * the web (`web`) an element's text is its own text nodes only, so every element with text is one,
  * and the elements inside it hold their own (spec W9): a paragraph and the link in it are two.
+ *
+ * On the web a text the page fades out (`ARTBOARD_FAINT`: the hidden back of a card that flips) is not
+ * looked for: the tree holds the browser's computed opacity, so the screenshot does not show it
+ * either. A React Native tree's style is what the code asks for, which an animation may have moved on
+ * from: there every text is looked for.
  */
 function expectedTextsOf(root, frame, web = false) {
   const found = []
-  const visit = (node) => {
+  const visit = (node, above) => {
+    const opacity = above * node.opacity
+    if (web && opacity <= ARTBOARD_FAINT) return
     if (node.text !== null && (web || /Text$/.test(node.type) || node.children.length === 0)) {
       const { box } = node
       if (box !== null && box.width > 0 && box.height > 0 && acWords(node.text) !== '') {
@@ -17689,9 +17702,9 @@ function expectedTextsOf(root, frame, web = false) {
       // A nested text is part of its paragraph, but on the web.
       if (!web) return
     }
-    node.children.forEach(visit)
+    for (const child of node.children) visit(child, opacity)
   }
-  visit(root)
+  visit(root, 1)
   return found
 }
 
@@ -17764,13 +17777,13 @@ const ARTBOARD_SCRIPT = (state) => `(async () => {
   }
   const visible = (element) => {
     const style = getComputedStyle(element)
-    if (style.visibility !== 'visible' || alphaOf(style.color) <= 0.05 || alphaOf(style.webkitTextFillColor || style.color) <= 0.05) return false
+    if (style.visibility !== 'visible' || alphaOf(style.color) <= ${ARTBOARD_FAINT} || alphaOf(style.webkitTextFillColor || style.color) <= ${ARTBOARD_FAINT}) return false
     let opacity = 1
     for (let at = element; at; at = at.parentElement) {
       opacity *= Number.parseFloat(getComputedStyle(at).opacity)
       if (at === frame) break
     }
-    return opacity > 0.05
+    return opacity > ${ARTBOARD_FAINT}
   }
   // The block a text sits in: its nearest ancestor that is not inline.
   const blockOf = (element) => {
@@ -17903,7 +17916,7 @@ function acCrop(shot, box, scale) {
  */
 function acTextTree(node, refs, slots) {
   const ref = refs.get(node) ?? ''
-  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
+  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), opacity: acOpacityOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
 }
 
 /** Compares one state's frame with its screenshot, and writes the overlay. */
@@ -19775,7 +19788,7 @@ export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit,
 // The code-improvement report (spec D9): what the Design System flags.
 export { codeImprovements, renderedLookOf, styledBoxOf }
 // A model draws every frame (issue #283): its brief, the frames still to draw, the compare.
-export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
+export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, expectedTextsOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, TO_DRAW_MARK, toDrawFrame, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
 export { formatTwins, runTwins, twinsOf }
 export { formatInitStatus, initStatusOf }
 export { formatPublishPlan, planPublish, publishBatches, readPublished, recordPublish, withPublished }
@@ -20663,4 +20676,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 cf6ba35c52a21ebbd5193e14e50c003b11bd40b4df7fd4cac07139b75795ac2b · body 7c8b4d4a59e4be82d94330479054aed01dd96aaac94b46b2b6d3160b12ea7433 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 daecdf06be17a6e51597e129fcc96990adb2681d2483fa32a9b5445dfcf344a8 · body e70ee8b4729d5ed8cb035e5d566cbce01403279d66762b39f7c27efea80140b7 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

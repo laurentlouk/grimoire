@@ -99,7 +99,7 @@ When `leftOut` is null on a screen, pass `--insets <top>,<bottom>`: the status b
 It draws your frame in Chromium at the device's size and density, and compares it with the screenshot:
 
 - **The share** of pixels that differ, against the target, 1.5%.
-- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing. A text in place in another colour than the tree's `color` is named too, with both colours.
+- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing. On a web page, a text the tree itself gives an opacity near 0, its own or an ancestor's, is not looked for: draw it as the tree says. A text in place in another colour than the tree's `color` is named too, with both colours.
 - **The regions** that differ, in points, the largest first. A region past 2,000 square points of difference is a block you left out, whatever the share.
 - **The elements that paint:** each element of the tree with a fill, an image, an asset or a gradient. One with more than 25% of its own box differing is named with its `ref`, what it paints and its box: you left it out, or drew it wrong. An icon, a hairline or a divider is the usual one. Drawn a point off, it is not named. A neighbour of the same colour does not hide one you left out.
 - **The overlay** at `overlay`: the screenshot faded, what differs in magenta, the rows left out tinted.
