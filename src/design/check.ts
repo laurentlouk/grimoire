@@ -31,6 +31,7 @@ import {
 import type { CanvasIndex, Sidecar } from './canvas.ts'
 import { appCanvas, sigmaBlock } from './hub.ts'
 import type { AppCanvas } from './hub.ts'
+import { sameTreeHash } from '../sigma/canvas/tree-hash.ts'
 
 export type CheckResult = { folder: string; faults: string[]; warnings: string[] }
 
@@ -183,7 +184,7 @@ function hubWarnings(sidecar: Sidecar, hub: string): string[] {
       const now = canvas.states.find((candidate) => candidate.id === id)
       if (now === undefined) warnings.push(`${where} is not on the app canvas of ${app}`)
       else if (canvas.platform !== platform) warnings.push(`${where} is not captured on ${platform}`)
-      else if (source !== undefined && now.treeHash !== source.treeHash) warnings.push(`${where}: today is stale, the state's tree changed on the app canvas since the copy: run design.mjs today again`)
+      else if (source !== undefined && !sameTreeHash(now.treeHash, source.treeHash)) warnings.push(`${where}: today is stale, the state's tree changed on the app canvas since the copy: run design.mjs today again`)
       continue
     }
     if (source !== undefined) warnings.push(`${where}: ${canvas}`)

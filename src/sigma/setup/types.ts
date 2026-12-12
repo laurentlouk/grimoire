@@ -37,15 +37,17 @@ export type SigmaHook = {
 }
 
 export type DiscoveredRoutes = {
-  /** The router's folder: `app`, `src/app`. */
+  /** The router's folder: `app`, `src/app`; for Vite, the folder of the modules its html entries load. */
   dir: string
-  router: 'expo-router' | 'next-app'
+  router: 'expo-router' | 'next-app' | 'vite-html'
   /** Every screen's path, `[lng]`-style segments kept, groups dropped. Sorted, each once. */
   routes: string[]
   /** The dynamic segments those paths hold, sorted, each once. */
   dynamicSegments: string[]
   /** The routes a story renders (a story file imports the route's file), sorted: the others are the board's gaps, which route states fill. */
   withStory: string[]
+  /** The package that draws more paths from code, on a Vite app that has one: the capture config's `paths` names them. */
+  clientRouter?: string
 }
 
 export type DiscoveredTokens = {

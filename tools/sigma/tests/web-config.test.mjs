@@ -46,6 +46,13 @@ test('parseWebCaptureConfig takes a fixed port and no locales', () => {
   assert.deepEqual({ port: parsed.server.port, locales: parsed.locales }, { port: 4123, locales: null })
 })
 
+test("parseWebCaptureConfig takes a client router's paths, and refuses one that cannot be opened as written", () => {
+  assert.deepEqual(sigma.parseWebCaptureConfig({ ...CONFIG, paths: ['/about', '/post/1'] }, HUB).paths, ['/about', '/post/1'])
+  assert.throws(() => sigma.parseWebCaptureConfig({ ...CONFIG, paths: ['about', '/post/[id]', '/a?b=1'] }, HUB), {
+    message: ['the web capture config is not valid:', ...[0, 1, 2].map((index) => `  paths[${index}] must be a path to open, like '/about': no query, no [segment]`)].join('\n'),
+  })
+})
+
 test('parseWebCaptureConfig names every problem at once: missing, mistyped, unknown, out of range', () => {
   const { exclude: _exclude, ...withoutExclude } = CONFIG
   const broken = {

@@ -8,8 +8,9 @@
 //
 //  1. init       no canvas yet, or a frame left to draw has no brief and nothing else is left
 //                to draw (`--only` those states captures them alone);
-//  2. recapture  the app's HEAD is not the commit `sigma.json` was written from: only what the
-//                code changed since is captured again (`sigma recapture --since <captured>`);
+//  2. update     the app's HEAD is not the commit the canvas stands for, or the canvas does not keep
+//                its trees yet: `sigma update` captures only what the code changed since, corrects
+//                the drawings it can, and records the commit, changed or not;
 //  3. draw       a frame a model can draw (a brief, not a copy);
 //  4. twins      a screen story whose component is drawn and its screen not yet;
 //  5. views      a device view (views.ts) has screens to capture or to write (`sigma views`): after
@@ -27,8 +28,9 @@ import { repoState } from '../gate/repo.ts'
 import { hubApp, readHub } from '../hub.ts'
 import { drawDirOf, keptPicturesFileOf } from './brief.ts'
 import { planPublish, type PublishDoc } from './publish.ts'
-import { readCanvasRecord } from './rewrite.ts'
+import { canvasCommitOf, designDirOf, readCanvasRecord } from './record.ts'
 import { toDrawOf } from './to-draw.ts'
+import { keptIndexIn } from './trees.ts'
 import { viewWorkOf } from './views.ts'
 
 /** A document's publish state: to create, changed since its publish, current, or refused as it is. */
@@ -44,13 +46,14 @@ export const DRAW_STATES_PER_AGENT = 6
 export const DRAW_TOKENS_PER_AGENT = 210_000
 
 /** The next step of the chain. */
-export type InitStep = 'init' | 'recapture' | 'draw' | 'twins' | 'views' | 'publish' | 'cleanup' | 'done'
+export type InitStep = 'init' | 'update' | 'draw' | 'twins' | 'views' | 'publish' | 'cleanup' | 'done'
 
-/** Where one app stands. `captured`: the commit `sigma.json` was written from; `head`: the app's. */
+/** Where one app stands. `captured`: the commit its canvas stands for; `head`: the app's. `keepsTrees`: whether the canvas keeps the trees an update starts from. */
 export type InitStatus = {
   name: string
   captured: string | null
   head: string | null
+  keepsTrees: boolean
   toDraw: number
   /** The agents the draw workflow would run, and their estimated tokens. */
   agents: number
@@ -90,7 +93,9 @@ export function initStatusOf(options: { hub: string; app: string | null }): Init
     }
     const kept = keptPictures(app.captureDir) + (app.views ?? []).reduce((sum, view) => sum + viewPictures(view.dir), 0)
     const record = readCanvasRecord(hub.design, app.name)
-    if (record === null) return { name: app.name, captured: null, head, toDraw: 0, agents: 0, tokens: 0, copies: 0, noBrief: [], publish: null, kept, next: 'init' }
+    if (record === null) return { name: app.name, captured: null, head, keepsTrees: false, toDraw: 0, agents: 0, tokens: 0, copies: 0, noBrief: [], publish: null, kept, next: 'init' }
+    const captured = canvasCommitOf(record)
+    const keepsTrees = keptIndexIn(designDirOf(hub.design, app.name)) !== null
     const frames = toDrawOf(hub.hub, app.name)
     const drawable = frames.filter((frame) => frame.copyOf === undefined && frame.brief !== null)
     const toDraw = drawable.length
@@ -107,8 +112,8 @@ export function initStatusOf(options: { hub: string; app: string | null }): Init
       docs.map((doc): [PublishDoc, PublishState] => [doc.doc, doc.refused !== undefined ? 'refused' : doc.slug === null ? 'create' : doc.batches.length > 0 || doc.remove.length > 0 ? 'changed' : 'current']),
     ) as Record<PublishDoc, PublishState>
     const next: InitStep =
-      head !== record.commit
-        ? 'recapture'
+      head !== captured || !keepsTrees
+        ? 'update'
         : toDraw > 0
           ? 'draw'
           : copies > 0
@@ -116,13 +121,13 @@ export function initStatusOf(options: { hub: string; app: string | null }): Init
             : work.some((view) => view.toCapture.length > 0 || view.toWrite.length > 0)
               ? 'views'
               : noBrief.some((state) => !onView.has(state))
-              ? 'init'
-              : Object.values(publish).some((state) => state !== 'current')
-                ? 'publish'
-                : kept > 0 || existsSync(drawDirOf(app.captureDir))
-                  ? 'cleanup'
-                  : 'done'
-    return { name: app.name, captured: record.commit, head, toDraw, agents, tokens: agents * DRAW_TOKENS_PER_AGENT, copies, noBrief, ...(work.length === 0 ? {} : { views: work.map((view) => ({ view: view.view, toCapture: view.toCapture.length, toWrite: view.toWrite.length, failed: view.failed.length })) }), publish, kept, next }
+                ? 'init'
+                : Object.values(publish).some((state) => state !== 'current')
+                  ? 'publish'
+                  : kept > 0 || existsSync(drawDirOf(app.captureDir))
+                    ? 'cleanup'
+                    : 'done'
+    return { name: app.name, captured, head, keepsTrees, toDraw, agents, tokens: agents * DRAW_TOKENS_PER_AGENT, copies, noBrief, ...(work.length === 0 ? {} : { views: work.map((view) => ({ view: view.view, toCapture: view.toCapture.length, toWrite: view.toWrite.length, failed: view.failed.length })) }), publish, kept, next }
   })
 }
 
@@ -133,7 +138,8 @@ export function formatInitStatus(apps: readonly InitStatus[]): string {
   return apps
     .map((app) => {
       if (app.captured === null) return `${app.name}: no canvas yet: next: ${app.next}\n`
-      const where = app.head === app.captured ? `captured at ${app.captured.slice(0, 7)}, the app's HEAD` : `captured at ${app.captured.slice(0, 7)}, the app is at ${app.head === null ? 'no commit' : app.head.slice(0, 7)}`
+      const at = app.head === app.captured ? `up to ${app.captured.slice(0, 7)}, the app's HEAD` : `up to ${app.captured.slice(0, 7)}, the app is at ${app.head === null ? 'no commit' : app.head.slice(0, 7)}`
+      const where = app.keepsTrees ? at : `${at}, its trees not kept yet`
       const cost = app.agents === 0 ? '' : ` (${statusCount(app.agents, 'agent', 'agents')}, about ${(app.tokens / 1_000_000).toFixed(1)} M tokens)`
       const frames = `${statusCount(app.toDraw, 'frame', 'frames')} to draw${cost}, ${statusCount(app.copies, 'copy', 'copies')}${app.noBrief.length === 0 ? '' : `, ${app.noBrief.length} with no brief: ${app.noBrief.join(', ')}`}`
       const publish = app.publish === null ? 'not published' : Object.entries(app.publish).map(([doc, state]) => `${doc}: ${state}`).join(', ')

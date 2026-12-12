@@ -1,0 +1,5 @@
+{"tree":{"platform":"ios","storyId":"atoms-pill--time","window":{"fontScale":1,"height":844,"scale":3,"width":390}},"frame":{"height":20,"width":60,"x":0,"y":0},"elements":[
+[0,{"box":{"height":40,"width":390,"x":0,"y":0},"className":null,"owners":[0],"style":{},"testID":null,"text":null,"type":"RCTView"}],
+[1,{"box":{"height":20,"width":60,"x":0,"y":0},"className":null,"owners":[0,"Pill"],"style":{"backgroundColor":"#ffcc00","borderRadius":9999,"flexDirection":"row","paddingHorizontal":8},"testID":null,"text":null,"type":"RCTView"}],
+[2,{"box":{"height":20,"width":44,"x":8,"y":0},"className":null,"owners":[1,"Text"],"style":{"color":"#111111","fontFamily":"Inter","fontSize":14},"testID":null,"text":"18:00 14","type":"RCTText"}]
+]}

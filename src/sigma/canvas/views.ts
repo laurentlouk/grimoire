@@ -27,10 +27,13 @@ import { hubApp, readHub, type Hub, type HubApp } from '../hub.ts'
 import { onlyPattern } from '../reach.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { viewStateId, type ViewFolder } from '../views.ts'
+import type { ArtboardDrawer } from './artboard-compare.ts'
 import type { CdnFetch } from './cdn.ts'
 import { viewsGuard } from './input.ts'
-import { canvasChanges, previousCanvasOf, readCanvasRecord, type CanvasRecord, type CanvasRewrite } from './rewrite.ts'
+import { canvasCommitOf, readCanvasRecord, type CanvasRecord } from './record.ts'
+import { canvasChanges, previousCanvasOf, type CanvasRewrite } from './rewrite.ts'
 import { toDrawOf } from './to-draw.ts'
+import { sameTreeHash } from './tree-hash.ts'
 import { heldOnView, viewBasesOf, writeViewBases } from './view-folder.ts'
 
 /** What a view still needs, by the screen's state id. */
@@ -66,8 +69,8 @@ export function viewWorkOf(hub: Hub, app: HubApp): ViewWork[] {
       const taken = held.get(screen.id)
       const drawn = bases.get(id)
       // The canvas draws it beside the screen as it is now, at the view's window.
-      const current = drawn?.base === screen.treeHash && drawn.window?.width === view.screen.width && drawn.window.height === view.screen.height
-      if (taken !== undefined && taken.base === screen.treeHash) {
+      const current = sameTreeHash(drawn?.base ?? null, screen.treeHash) && drawn?.window?.width === view.screen.width && drawn.window.height === view.screen.height
+      if (taken !== undefined && sameTreeHash(taken.base, screen.treeHash)) {
         const { story } = taken
         const picture = story.image !== null && existsSync(path.join(view.dir, 'images', `${story.image.hash}.png`))
         if (story.status !== 'captured') {
@@ -106,7 +109,7 @@ function viewsRefusal(hub: Hub, app: HubApp): string | null {
   const guarded = viewsGuard(app, record.platform, previousCanvasOf(hub.design, app.name, record.platform))
   if (guarded !== null) return guarded
   const repo = repoState(app.root)
-  if (repo.commit !== record.commit) return `${app.name} is at ${repo.commit.slice(0, 7)}, and its canvas was written from ${record.commit.slice(0, 7)}: a screen and its views show the same code. Run sigma recapture, or check that commit out`
+  if (repo.commit !== canvasCommitOf(record)) return `${app.name} is at ${repo.commit.slice(0, 7)}, and its canvas stands for ${canvasCommitOf(record).slice(0, 7)}: a screen and its views show the same code. Run sigma update, or check that commit out`
   if (repo.dirty.length > 0) return `${app.name} has uncommitted changes: its views are captured from the code its canvas was written from. Commit them or set them aside first`
   return null
 }
@@ -209,7 +212,7 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
 export type WrittenViews = { app: string; rewrite: CanvasRewrite; takenOut: string[] }
 
 /** Writes the captured views into each app's canvas (or the one `app` names): nothing when the app's own screens would change too. */
-export async function writeViews(options: { hub: string; app: string | null; fetch: CdnFetch; wait?: number }): Promise<WrittenViews[]> {
+export async function writeViews(options: { hub: string; app: string | null; fetch: CdnFetch; wait?: number; drawer?: () => ArtboardDrawer }): Promise<WrittenViews[]> {
   const hub = readHub(options.hub)
   // An app whose config names no view any more, its canvas still drawing one, is written too: it leaves.
   const drawnViews = (app: HubApp): string[] => [...new Set((readCanvasRecord(hub.design, app.name)?.states ?? []).flatMap((state) => (state.kind === 'screen' && state.view !== undefined ? [state.view] : [])))]
@@ -218,7 +221,7 @@ export async function writeViews(options: { hub: string; app: string | null; fet
   for (const app of apps) {
     const refused = viewsRefusal(hub, app)
     const gone = drawnViews(app).filter((name) => app.views?.some((view) => view.name === name) !== true)
-    const rewrite = refused !== null ? { skipped: refused } : (await canvasChanges(app, hub.design, { fetch: options.fetch, viewsOnly: true, ...(options.wait === undefined ? {} : { wait: options.wait }) })).rewrite
+    const rewrite = refused !== null ? { skipped: refused } : (await canvasChanges(app, hub.design, { fetch: options.fetch, viewsOnly: true, ...(options.drawer === undefined ? {} : { drawer: options.drawer }), ...(options.wait === undefined ? {} : { wait: options.wait }) })).rewrite
     written.push({ app: app.name, rewrite, takenOut: 'skipped' in rewrite ? [] : gone })
   }
   return written

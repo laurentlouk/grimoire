@@ -46,6 +46,9 @@ export type BundledAsset = {
 }
 
 /** One host element of the rendered story. */
+/** What an element inside an svg draws: its colours, what `currentColor` is there, and a digest of its outline. */
+export type SvgMarks = { fill?: string; stroke?: string; color?: string; shape?: string }
+
 export type TreeNode = {
   /** Host component name as React sees it (e.g. `View`, `RCTText`). */
   type: string
@@ -60,6 +63,8 @@ export type TreeNode = {
   gradients?: CollectedGradient[]
   /** The app's own image the element draws (a texture). Absent when none. */
   asset?: BundledAsset
+  /** What an element inside an svg draws; absent on any other, and in a tree captured before Sigma recorded it. */
+  svg?: SvgMarks
   /** Concatenated text of the element's text children, when it has any. */
   text: string | null
   /** Composite components from the story root down to this element. */

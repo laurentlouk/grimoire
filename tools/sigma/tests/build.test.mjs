@@ -96,6 +96,7 @@ test('sigma with no command names every command', () => {
           '  states           the captured states a change reaches, per app',
           '  to-draw          the frames a model still has to draw, each with its brief',
           "  twins            each screen story's drawing copied from its component's preview into its screen",
+          "  update           each canvas brought to the app's code on main: only what changed captured, and corrected in place",
           "  views            each screen captured and drawn at the app's device views: what is left, one captured, the captured written",
           '',
         ].join('\n'),

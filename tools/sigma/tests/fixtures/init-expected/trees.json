@@ -1,0 +1,22 @@
+{"version":1,"app":"mobile","platform":"ios","device":"iPhone 18 Pro",
+"images":{
+"https://cdn.example.com/a.png":"assets/cdn/9c5419b6b3ab49e6.png"
+},
+"stories":[
+{"failure":null,"id":"atoms-pill--time","level":"atoms","name":"Time","quarantine":null,"status":"captured","title":"Atoms/Pill"},
+{"failure":{"class":"timeout","reason":"never settled"},"id":"atoms-pill--xp","level":"atoms","name":"Experience","quarantine":null,"status":"failed","title":"Atoms/Pill"},
+{"failure":null,"id":"screens-home--default","level":"screens","name":"Default","quarantine":null,"status":"captured","title":"Screens/Home"}
+],
+"catalog":{"components":[
+{"file":"components/atoms/icon/star.tsx","id":"components/atoms/icon/star.tsx#default","name":"Star","variants":[{"storyFile":".storybook/stories/molecules/star.stories.tsx","storyId":"misc-glyphs--gold"}]},
+{"file":"components/atoms/pill/pill.tsx","id":"components/atoms/pill/pill.tsx#Pill","name":"Pill","variants":[{"storyFile":".storybook/stories/atoms/pill.stories.tsx","storyId":"atoms-pill--time"},{"storyFile":".storybook/stories/atoms/pill.stories.tsx","storyId":"atoms-pill--xp"}]},
+{"file":"components/atoms/text/text.tsx","id":"components/atoms/text/text.tsx#Text","name":"Text","variants":[{"storyFile":".storybook/stories/atoms/text.stories.tsx","storyId":"atoms-text--basic"},{"storyFile":".storybook/stories/atoms/text.stories.tsx","storyId":"atoms-text--two-lines"}]},
+{"file":"components/molecules/toggle-tabs/toggle-tabs.tsx","id":"components/molecules/toggle-tabs/toggle-tabs.tsx#ToggleTabs","name":"ToggleTabs","variants":[{"storyFile":".storybook/stories/molecules/toggle-tabs-story.stories.tsx","storyId":"molecules-toggletabs--first-active"}]}
+],
+"screens":{"screens":[
+{"file":"app/home.tsx","variants":[{"mappedBy":"imports-route","storyFile":".storybook/stories/screens/home.stories.tsx","storyId":"screens-home--default"}]}
+]},
+"unmatchedStories":[
+{"storyFile":".storybook/stories/screens/gone.stories.tsx","storyId":"molecules-gone--default"},
+{"storyFile":".storybook/stories/screens/home.stories.tsx","storyId":"screens-home--default"}
+]}}

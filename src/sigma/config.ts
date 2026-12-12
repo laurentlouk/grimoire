@@ -334,6 +334,8 @@ export type SigmaWebCaptureConfig = {
   viewports: WebViewport[]
   /** The locale segment of the routes (`[lng]`) and the values it is captured with; null when the routes have none. */
   locales: { segment: string; values: string[] } | null
+  /** Paths the app's client router draws from code (`/about`, `/post/1`), which no file names: each is captured as a page. Left out: only the pages files declare. */
+  paths?: string[]
   /** Folders of the app left out of the board (creative development): a page that renders from one (it or its layouts import it directly) is not captured. */
   exclude: string[]
   /** Hosts other than the app's own: `allow`ed ones load, `ignore`d ones are blocked quietly (analytics), any other is blocked and fails the page. */
@@ -359,6 +361,7 @@ const WEB_CAPTURE_SHAPE: Shape = {
   server: { command: 'string', port: nullable('number'), env: 'string{}', readyPath: 'string', readyTimeoutMs: 'number' },
   viewports: [{ width: 'number', height: 'number', scale: 'number' }],
   locales: nullable({ segment: 'string', values: 'string[]' }),
+  paths: optional('string[]'),
   exclude: 'string[]',
   network: { allow: 'string[]', ignore: 'string[]' },
   settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
@@ -380,7 +383,9 @@ function webCaptureValueProblems(value: unknown): string[] {
   const viewports = Array.isArray(record['viewports']) ? record['viewports'] : null
   const port = server['port']
   const exclude = Array.isArray(record['exclude']) ? record['exclude'] : []
+  const paths = Array.isArray(record['paths']) ? record['paths'] : []
   return [
+    ...paths.flatMap((route, index) => (typeof route === 'string' && !/^\/[^\s?#[\]]*$/.test(route) ? [`paths[${index}] must be a path to open, like '/about': no query, no [segment]`] : [])),
     ...(typeof record['platform'] === 'string' && record['platform'] !== 'web' ? ["platform must be 'web'"] : []),
     ...(server['command'] === '' ? ['server.command must not be empty'] : []),
     ...(typeof port === 'number' && !(Number.isInteger(port) && port >= 1 && port <= 65535) ? ['server.port must be a whole number from 1 to 65535, or null for a free one'] : []),

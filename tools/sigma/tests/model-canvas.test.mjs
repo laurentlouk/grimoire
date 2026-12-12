@@ -611,6 +611,42 @@ test('a faded text the comparison cannot measure stays looked for: in the rows l
   assert.deepEqual(diff.shown, ['status bar', 'tiny', 'shown', 'on a slot'])
 })
 
+test("a web button drawn without its fill fails, its words in place: only the words are set aside, not the button's box", () => {
+  const ref = 'sigma://site/web/home#html/body/button'
+  const root = node('body', [], {}, { box: { x: 0, y: 0, width: 200, height: 100 }, children: [node('button', ['Button'], { backgroundColor: 'rgb(17, 24, 39)', color: 'rgb(255, 255, 255)' }, { text: 'Go', box: { x: 20, y: 20, width: 60, height: 30 } })] })
+  const tree = sigma.checkedTreeOf(root, new Map([[root, 'sigma://site/web/home#html/body'], [root.children[0], ref]]), () => false)
+  // The words: 10 × 10 points in the middle of the button.
+  const words = (x, y) => x >= 45 && x < 55 && y >= 30 && y < 40
+  const picture = (fill, page = [255, 255, 255, 255]) => testPng(200, 100, (x, y) => (words(x, y) ? [128, 128, 128, 255] : x >= 20 && x < 80 && y >= 20 && y < 50 ? fill : page))
+  const check = (png, fills, screenshot = picture([17, 24, 39, 255])) =>
+    sigma.checkDrawing({ png, texts: [{ text: 'Go', x: 45, y: 30, width: 10, height: 10, color: 'rgb(255, 255, 255)' }], fills }, { kind: 'screen', platform: 'web', root: tree, frame: { x: 0, y: 0, width: 200, height: 100 }, scale: 1, screenshot, leftOut: null, statusBar: null })
+  const right = check(picture([17, 24, 39, 255]), { [ref]: 'rgb(17, 24, 39)' })
+  assert.deepEqual([right.texts.missing, right.elementsOver, right.fills, right.share], [[], [], [], 0])
+  const bare = check(picture([255, 255, 255, 255]), { [ref]: 'rgba(0, 0, 0, 0)' })
+  assert.deepEqual([bare.texts.missing, bare.elementsOver.map((finding) => finding.ref), bare.regionsOver], [[], [ref], []])
+  // A shade under the pixels' tolerance is read as a value: the pixels all pass.
+  const near = check(picture([20, 27, 42, 255]), { [ref]: 'rgb(20, 27, 42)' })
+  assert.deepEqual([near.share, near.elementsOver, near.fills], [0, [], [{ ref, box: { x: 20, y: 20, width: 60, height: 30 }, color: '#111827', drawnColor: '#141b2a' }]])
+})
+
+test('a fill a shade off the tree’s fails the frame, named with both colours, though no pixel differs', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const { hub, dir, design, artboard } = await initialised()
+  drawFrameIn(artboard, HOME, SHAPES)
+  writeFileSync(path.join(dir, 'images', `${HOME}-image.png`), await rendered(design, artboard, HOME))
+  const fills = () => {
+    const result = JSON.parse(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--json')[1])
+    return [result.differing, result.elements.recoloured]
+  }
+  assert.deepEqual(fills(), [0, []])
+  redrawFrame(artboard, HOME, SHAPES.replace('#ffcc00', '#ffc800'))
+  const ref = `sigma://mobile/ios/${HOME}#Home:RCTView/Pill:RCTView`
+  const [differing, [finding, ...others]] = fills()
+  assert.deepEqual([differing, finding.ref, finding.color, finding.drawnColor, others], [0, ref, '#ffcc00', '#ffc800', []])
+  const [status, text] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME)
+  assert.equal(status, 1)
+  assert.equal(text.includes(`\n  element ${ref} filled with #ffc800, captured in #ffcc00\n`), true, text)
+})
+
 test('runs glued in the drawing join with no space: `Hel` then `lo` reads Hello, and a run after a space or in another block is a word apart', () => {
   const run = (value, x, extra = {}) => ({ text: value, x, y: 0, width: 20, height: 20, ...extra })
   const box = { x: 0, y: 0, width: 200, height: 20 }

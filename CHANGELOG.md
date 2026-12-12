@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.126.0 — Sigma update: only what changed, corrected in place
+
+`sigma init` writes an app's design once. Every change of the code after it had a model draw each changed state again, whole, even for one colour. The states were found by file, so a comment in a button's file captured 270 of them. The chain also never ended: after a merge it named `recapture` as the next step, and named it again once that had run. `sigma update` now brings the design to main's code by capturing only the states whose code shows the change, and by writing only what changed into each drawing, with no model. The spec is `docs/specs/2026-12-12-sigma-atomic-update-design.md`.
+
+- **`sigma update`** starts from the commit the canvas stands for, captures the states that changed and the new ones, takes out the deleted ones, and records the new commit, changed or not (`src/sigma/canvas/update.ts`).
+  - It never captures an app whole by itself. A changed file tied to no state that may still change what renders stops it before any capture, until `--accept <file>`. A version bump alone is noted and stops nothing.
+  - A capture that stops leaves the canvas as it was, and the next update goes on from the states taken.
+- **A changed drawing is corrected in place.** The old tree and the new one are walked side by side, and each difference is written where the drawing states it: a colour (as a token when the system has one), a text, an image, a gradient's stop, an icon's colour, a size, a place, a renamed component. Every other byte stays (`src/sigma/canvas/patch.ts`).
+  - Each correction is drawn in a browser and checked against the new tree and the new screenshot before it is kept. One that cannot be made, or does not pass, goes to the model pass with why, starting from the correction (`src/sigma/canvas/atomic.ts`).
+  - `recapture`, `canvas --write` and `baseline --refresh` correct the same way.
+- **The canvas keeps the trees it was drawn from,** in git: `trees/<state>.json`, one element a line, and `trees.json`. An update needs no capture folder, so any machine can run it. `recapture` starts from them too when it has none (`src/sigma/canvas/trees.ts`).
+- **An update follows names, not files.** Only the declarations that changed count, then what mentions them, through imports and indexes. On the app measured, a button's colour takes 197 states where it took 270, and a comment takes none (`src/sigma/reach-names.ts`).
+- **Trees say what an icon draws:** each svg element's `fill`, `stroke` and a digest of its outline, on React Native and on the web. An icon whose colour changed was not seen before. Hashes of trees captured earlier stay valid (`tools/sigma/app/paint.ts`, `src/sigma/canvas/tree-hash.ts`).
+- **A token that is renamed or takes another value** leaves each kept drawing its colour, where a kept `var(--old)` drew nothing.
+- **`sigma init --status`** names `update` where it named `recapture`, and says when a canvas keeps no trees yet.
+- **`sigma recapture` runs right after `sigma init`:** it reads the catalog from the code, where it refused because no board was built.
+- **The Design System holds the tokens of the canvas's platform alone.** An app captured on iOS and Android had Android's rounded sizes among its iOS tokens, and their order by use mixed both. The next update writes its token files once (`src/sigma/build.ts`).
+- **A Vite app goes through the whole chain.** Setup drafted its config, then no page was found, the server started on another port, and the capture said React had drawn nothing.
+  - Its pages are its html entries, each with the module its script loads. The paths a client router draws are named in the capture config's `paths` (`src/sigma/setup/discover.ts`, `src/sigma/config.ts`).
+  - Setup drafts the server's command with the port, since Vite ignores `PORT` (`src/sigma/setup/setup.ts`).
+  - A React root mounted in an element of the page (`#root`) is captured, with the page's own elements around it, several roots included (`src/sigma/drivers/web/collector.ts`).
+- **A web tree says a radius that is a share of its box** (`border-radius: 50%`), and an ellipse's. A circle was captured as a square (`src/sigma/drivers/web/tree.ts`).
+- **The compare is exact on colours and no longer misses a web button's fill.**
+  - A web button holds its own words, and the words' box hid the whole button: drawn with no fill, it passed. Only the words are set aside now (`checkDrawing` in `src/sigma/canvas/artboard-compare.ts`).
+  - A fill or a text drawn in another colour than the tree's is named, read as a value. The pixels alone let 16 of 255 pass, so `#ffffff` for `#f9fafb` was not seen. On the app measured, 1,096 drawings, every text and all but 3 of 10,314 fills were exact.
+- **A web component's brief gives the colour behind it** (`backdrop`), which its own tree does not hold (`src/sigma/canvas/writer.ts`).
+- **A dot file in the design folder** (the Finder's `.DS_Store`) is never published, counted or deleted.
+- **The sigma skill** has an Update section, and says how to go on when a published document's live version is newer than the recorded one.
+
+**Migration:** a canvas written before 0.126.0 keeps no trees. Its first `sigma update` writes them when the capture folder still holds those it was drawn from. Otherwise run `sigma init` once: every drawing whose tree did not change is kept.
+
+**Tests** (`tools/sigma/tests/update.test.mjs`, new): a colour changed, its states captured and corrected in a real browser with every other file byte for byte; the same with no capture folder; no browser; a comment; a story added, then deleted; a file tied to no state, accepted; a version bump; a capture that stops and goes on; a canvas with no kept trees; a dry run; a branch, a dirty tree and no canvas.
+
+**Tests** (`tools/sigma/tests/canvas-atomic.test.mjs`, new): a kept tree read back as it was; each kind of correction and each refusal; a token renamed; a correction the screenshot does not show sent to a model.
+
+**Tests** (`tools/sigma/tests/reach-names.test.mjs`, new): a component and its neighbour, through indexes; comments and types; constants; a `require`, a deleted file, a renamed export; stylesheets and effects; a file that does not parse.
+
+**Tests**, also: an icon's colours and outline in `collector-paint.test.tsx`, `web-collector.test.mjs` and `web-tree.test.mjs`; a recapture right after init; dot files left out of a publish; the Design System of one platform of two. For Vite: the html entries and a client router's paths (`discover.test.mjs`, `web-states.test.mjs`, `web-config.test.mjs`), the drafted port (`setup.test.mjs`), roots mounted in elements with a portal (`web-collector.test.mjs`), a circle's radius (`web-tree.test.mjs`). For the compare: a web button with no fill, a fill a shade off (`model-canvas.test.mjs`), the colour behind a component (`init-web.test.mjs`).
+
 ## 0.125.0 — Sigma device views: a foldable's two screens on the canvas
 
 A canvas drew each screen at one size: the window of the one iPhone simulator the capture config pins. A foldable iPhone has two screens, closed and open, and an app lays out differently on each. Nothing in Sigma captured or showed them, and `simctl` refused to take a screenshot of such a device. A project can now name **device views**, and each of its screens is also captured and drawn at each of them, beside its own frame. The spec is `docs/specs/2026-12-12-sigma-device-views-design.md`.

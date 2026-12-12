@@ -353,6 +353,7 @@ const WEB_CAPTURE_SHAPE = {
   server: { command: 'string', port: nullable('number'), env: 'string{}', readyPath: 'string', readyTimeoutMs: 'number' },
   viewports: [{ width: 'number', height: 'number', scale: 'number' }],
   locales: nullable({ segment: 'string', values: 'string[]' }),
+  paths: optional('string[]'),
   exclude: 'string[]',
   network: { allow: 'string[]', ignore: 'string[]' },
   settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
@@ -374,7 +375,9 @@ function webCaptureValueProblems(value) {
   const viewports = Array.isArray(record['viewports']) ? record['viewports'] : null
   const port = server['port']
   const exclude = Array.isArray(record['exclude']) ? record['exclude'] : []
+  const paths = Array.isArray(record['paths']) ? record['paths'] : []
   return [
+    ...paths.flatMap((route, index) => (typeof route === 'string' && !/^\/[^\s?#[\]]*$/.test(route) ? [`paths[${index}] must be a path to open, like '/about': no query, no [segment]`] : [])),
     ...(typeof record['platform'] === 'string' && record['platform'] !== 'web' ? ["platform must be 'web'"] : []),
     ...(server['command'] === '' ? ['server.command must not be empty'] : []),
     ...(typeof port === 'number' && !(Number.isInteger(port) && port >= 1 && port <= 65535) ? ['server.port must be a whole number from 1 to 65535, or null for a free one'] : []),
@@ -933,8 +936,45 @@ function sigmaHookOf(preview, sources, resolveFrom) {
 const isGroupSegment = (segment) => /^\(.+\)$/.test(segment)
 const dynamicSegmentsOf = (routes) => sortedUnique(routes.flatMap((route) => route.split('/').filter((segment) => /^\[.+\]$/.test(segment))))
 
+/** The packages that draw a page's paths from code: no file names them. */
+const CLIENT_ROUTERS = ['react-router-dom', 'react-router', '@tanstack/react-router', 'wouter']
+
+/** The module an html entry loads (`<script type="module" src="/src/main.tsx">`), from the app root; null when it loads none of the app's. */
+function entryModuleOf(html, text, base, known) {
+  for (const [tag] of text.matchAll(/<script\b[^>]*>/gi)) {
+    const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+    if (src === undefined || !/\btype\s*=\s*["']module["']/i.test(tag) || /^(?:[a-z]+:)?\/\//i.test(src)) continue
+    const file = path.posix.join(src.startsWith('/') ? base : path.posix.dirname(html), src)
+    if (SOURCE_FILE.test(file) && known.has(file)) return file
+  }
+  return null
+}
+
+/**
+ * A Vite app's pages: its html entries, as its dev server serves them, each drawn by the module it
+ * loads. `index.html` is its folder's path, any other its own name. They count from the folder of the
+ * first one, Vite's `root`.
+ */
+function viteRoutesOf(files, read) {
+  const known = new Set(files)
+  const depth = (file) => file.split('/').length
+  const html = files.filter((file) => file.endsWith('.html') && file.split('/')[0] !== 'public').sort((a, b) => depth(a) - depth(b) || byCodePoint(a, b))
+  const base = html.filter((file) => path.posix.basename(file) === 'index.html').map((file) => path.posix.dirname(file)).find((dir) => entryModuleOf(path.posix.join(dir, 'index.html'), read(path.posix.join(dir, 'index.html')), dir, known) !== null)
+  if (base === undefined) return null
+  const pages = html.flatMap((file) => {
+    const rel = path.posix.relative(base, file)
+    const module = rel.startsWith('../') ? null : entryModuleOf(file, read(file), base, known)
+    return module === null ? [] : [{ file: module, route: `/${rel.replace(/(^|\/)index\.html$/, '$1')}` }]
+  })
+  // The folder that holds every entry's module.
+  const [first = [], ...others] = pages.map((page) => path.posix.dirname(page.file).split('/'))
+  const shared = first.filter((_, index) => others.every((other) => first.slice(0, index + 1).every((segment, at) => other[at] === segment)))
+  return { dir: shared.join('/') || '.', router: 'vite-html', pages }
+}
+
 /** The router's folder and the route files in it: the screens, without layouts, `+` files, tests and stories. */
-function routeFilesOf(files, kind, deps) {
+function routeFilesOf(files, kind, deps, read) {
+  if (kind === 'web-vite') return viteRoutesOf(files, read)
   if (kind === 'react-native' && deps.has('expo-router')) {
     const dir = ['app', 'src/app'].find((candidate) => files.some((file) => file.startsWith(`${candidate}/`)))
     if (dir === undefined) return null
@@ -1212,12 +1252,13 @@ function discoverApp(root, name, repo, skip = []) {
   // The project's tooling (release scripts, gates) reads env vars too, but it is not where the app gets its data.
   const appSources = sources.filter((source) => source.file.includes('/') && !TOOLING_AT_ROOT.has(source.file.split('/')[0] ?? ''))
   const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
-  const routeFiles = routeFilesOf(files, kind, pkg.deps)
+  const routeFiles = routeFilesOf(files, kind, pkg.deps, (file) => readText(path.join(root, file)) ?? '')
   const routeList = routeFiles === null ? [] : sortedUnique(routeFiles.pages.map((page) => page.route))
   // A route a story renders: a story file that imports the route's file (what `sigma build` ties first).
   const storyImports = new Set(sources.filter((source) => /\.stories\.[jt]sx?$/.test(source.file)).flatMap((source) => source.imports.map((spec) => resolveFrom(source.file, spec))))
   const withStory = routeFiles === null ? [] : sortedUnique(routeFiles.pages.filter((page) => storyImports.has(page.file)).map((page) => page.route))
-  const routes = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList), withStory }
+  const clientRouter = routeFiles?.router === 'vite-html' ? CLIENT_ROUTERS.find((name) => pkg.deps.has(name)) : undefined
+  const routes = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList), withStory, ...(clientRouter === undefined ? {} : { clientRouter }) }
   const components = componentsOf(root)
   // A folder whose only sources are tests (a native library's) is not app code.
   const codeDirs = new Set(files.filter((file) => file.includes('/') && SOURCE_FILE.test(file) && !isTestSource(file)).map((file) => file.split('/')[0] ?? ''))
@@ -1261,7 +1302,7 @@ function discoverPages(root) {
       const text = readText(path.join(root, file)) ?? ''
       return { file, text, imports: importsIn(text), env: envReadsIn(text) }
     })
-  const routeFiles = routeFilesOf(files, kind, pkg.deps)
+  const routeFiles = routeFilesOf(files, kind, pkg.deps, (file) => readText(path.join(root, file)) ?? '')
   if (routeFiles === null) throw new Error(`no file router at ${root}`)
   const importsOf = new Map(sources.map((source) => [source.file, source.imports.map((spec) => resolveFrom(source.file, spec)).filter((file) => file !== null)]))
   const wrappers = (page) => {
@@ -1295,7 +1336,21 @@ function discoverPages(root) {
       }).sort((a, b) => byCodePoint(a.route, b.route) || byCodePoint(a.file, b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
     routesDir: routeFiles.dir,
+    router: routeFiles.router,
   }
+}
+
+/**
+ * `pages` with the paths the capture config names beside them: what a client router draws, which no
+ * file declares. Each is the page at `/`, opened elsewhere: its module draws them all.
+ */
+function withPaths(pages, paths) {
+  const known = new Set(pages.map((page) => page.route))
+  const added = sortedUnique(paths.filter((route) => !known.has(route)))
+  const home = pages.find((page) => page.route === '/')
+  if (added.length === 0) return [...pages]
+  if (home === undefined) throw new Error(`paths names ${added.join(', ')}, and the app has no page at / to draw ${added.length === 1 ? 'it' : 'them'}`)
+  return [...pages, ...added.map((route) => ({ ...home, route }))].sort((a, b) => byCodePoint(a.route, b.route) || byCodePoint(a.file, b.file))
 }
 
 const COMPONENT_DECLARATION = /\b(?:function|class)\s+([A-Z][A-Za-z0-9_]*)|\b(?:const|let|var)\s+([A-Z][A-Za-z0-9_]*)\s*[:=]/g
@@ -1839,6 +1894,15 @@ function buildImportGraph(root, options) {
   const files = new Set([...onDisk, ...before.keys()])
   const list = [...files].sort(byCodePoint)
   const aliases = importAliases(root, options.importAlias)
+  const resolve = (file, specifier) => {
+    const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
+    const bases = specifier.startsWith('.')
+      ? [path.posix.join(path.posix.dirname(file), specifier)]
+      : alias === undefined
+        ? []
+        : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
+    return bases.map((entry) => path.posix.normalize(entry)).flatMap((base) => (base.startsWith('..') ? [] : candidatesOf(base, files)))
+  }
   const imports = new Map()
   for (const file of list) {
     if (!REACH_SOURCE.test(file)) continue
@@ -1854,21 +1918,10 @@ function buildImportGraph(root, options) {
     if (then !== undefined) texts.push(then)
     if (texts.length === 0) continue
     const targets = new Set()
-    for (const specifier of texts.flatMap(importSpecifiers)) {
-      const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
-      const bases = specifier.startsWith('.')
-        ? [path.posix.join(path.posix.dirname(file), specifier)]
-        : alias === undefined
-          ? []
-          : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
-      for (const base of bases.map((entry) => path.posix.normalize(entry))) {
-        if (base.startsWith('..')) continue
-        for (const target of candidatesOf(base, files)) if (target !== file) targets.add(target)
-      }
-    }
+    for (const specifier of texts.flatMap(importSpecifiers)) for (const target of resolve(file, specifier)) if (target !== file) targets.add(target)
     imports.set(file, [...targets].sort(byCodePoint))
   }
-  return { files, imports }
+  return { files, imports, resolve }
 }
 
 /** The changed files and every file that imports one of them, directly or not. */
@@ -1902,6 +1955,8 @@ const layoutsAbove = (page, routesDir, files) => {
  * `before`: the changed files that existed before the change, with their text then (buildImportGraph). `current`: the states
  * the changed code declares, and the platforms a new one is captured on; given, a reached state it
  * no longer declares is gone, and a reached one that neither the capture nor the catalog knew is new.
+ * `showing`: for each changed file, the files whose code shows its change (reach-names.ts): a captured
+ * state none of whose files is one is `unseen`, and left out.
  */
 function recaptureSelection(input
 ) {
@@ -1937,6 +1992,9 @@ function recaptureSelection(input
   const states = []
   const gone = []
   const unmapped = []
+  const unseen = []
+  const showing = input.showing?.(graph)
+  const isShown = (own, via) => showing === undefined || via.some((file) => everywhere.includes(file) || [...own].some((entry) => showing.get(file)?.has(entry) === true))
   const reaching = new Set()
   for (const [id, platforms] of [...platformsOf].sort(([a], [b]) => byCodePoint(a, b))) {
     const own = entries.get(id)
@@ -1949,7 +2007,9 @@ function recaptureSelection(input
     via.forEach((file) => reaching.add(file))
     const state = { id, platforms: PLATFORMS.filter((platform) => platforms.includes(platform)), via }
     if (current !== undefined && !declared.has(id)) gone.push(state)
-    else states.push(manifest.stories.some((story) => story.id === id) ? state : { ...state, added: true })
+    else if (!manifest.stories.some((story) => story.id === id)) states.push({ ...state, added: true })
+    else if (isShown(own, via)) states.push(state)
+    else unseen.push(id)
   }
   // A state the catalog knew and the capture holds none of: reached, it is neither captured again nor new.
   const uncaptured = []
@@ -1959,7 +2019,7 @@ function recaptureSelection(input
     via.forEach((file) => reaching.add(file))
     if (via.length > 0 && (current === undefined || declared.has(id))) uncaptured.push({ id, via })
   }
-  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured }
+  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured, ...(showing === undefined ? {} : { unseen }) }
 }
 
 // ── a selection on one platform ──
@@ -2461,7 +2521,7 @@ function canvasOf(hub, app, platform, stateId) {
   if (sidecar === null || typeof sidecar !== 'object' || !Array.isArray(sidecar.states)) return none('sigma.json could not be read: it holds no states')
   if (sidecar.platform !== platform) return none(`the canvas is drawn from ${typeof sidecar.platform === 'string' ? sidecar.platform : 'another platform'}`)
   const state = (sidecar.states).find((entry) => entry !== null && typeof entry === 'object' && entry.id === stateId)
-  if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma init again`)
+  if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma update`)
   if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { canvas: { folder, file: state.artboard }, canvasNote: null } : none(`the canvas names no artboard for ${stateId}`)
   if (typeof state.component !== 'string' || state.component === '') return none(`the canvas names no component for ${stateId}`)
   return { canvas: { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }, canvasNote: null }
@@ -2707,4 +2767,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 71287f982e0ed2dcf3b1434f0701477243a02f6f9c95ccdcdca0529ab2585209 · body e5d6cfee661f79570823ba88beb303d5e6f8e1c6494265c1fe59c84b1222bf4a · from src/sigma/capture/store.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 7c2e9248b61ddc01b91df9882ebad8e1147a93cabda97e00527b8d4a7f91b934 · body 9e8c0dd56cabf4b5c601e7f9bf6f00346ac4fd09e361c97f2ba236c6ecc53ff9 · from src/sigma/capture/store.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

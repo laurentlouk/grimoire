@@ -143,7 +143,7 @@ test('a repo not cloned yet is listed absent, one with no package.json is kind n
   })
 })
 
-test('a vite app is web-vite, reads import.meta.env, and has no file routes', () => {
+test('a vite app with no html entry is web-vite, reads import.meta.env, and has no routes', () => {
   const hub = mkdtempSync(path.join(tmpdir(), 'sigma-discover-'))
   mkdirSync(path.join(hub, 'src'), { recursive: true })
   writeFileSync(path.join(hub, 'package.json'), JSON.stringify({ name: 'board', dependencies: { vite: '7.0.0', 'graphql-request': '7.0.0', 'lottie-react': '2.4.0' } }))
@@ -165,6 +165,52 @@ test('a vite app is web-vite, reads import.meta.env, and has no file routes', ()
     dataSources: [{ kind: 'graphql', client: 'graphql-request', seam: ['VITE_API_URL'], files: ['src/api.ts'] }],
     creative: [{ folder: 'src', signals: ['lottie-react'], files: 1, routes: [] }],
   })
+})
+
+/** A web app in a temp dir, its files as given (relative to its root). */
+function webApp(files) {
+  const root = mkdtempSync(path.join(tmpdir(), 'sigma-vite-'))
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    writeFileSync(path.join(root, file), text)
+  }
+  return root
+}
+const entryHtml = (src) => `<!doctype html><div id="root"></div>\n<script type="module" src="${src}"></script>\n`
+
+test("a vite app's pages are its html entries, each drawn by the module it loads: / for index.html, its folder for a nested one, its name for another", () => {
+  const root = webApp({
+    'package.json': JSON.stringify({ name: 'circle', dependencies: { vite: '7.0.0', 'react-router-dom': '7.0.0' } }),
+    'index.html': entryHtml('/src/main.tsx'),
+    'admin/index.html': entryHtml('../src/admin/main.tsx'),
+    'legal.html': entryHtml('./src/legal.tsx'),
+    // Not entries: one loads no module of the app, one is a build's.
+    'public/embed.html': '<script src="https://example.com/x.js"></script>',
+    'dist/index.html': entryHtml('/assets/index.js'),
+    'src/main.tsx': "import { Home } from './Home'\nimport './styles.css'\n",
+    'src/Home.tsx': 'export const Home = () => <main />\n',
+    'src/admin/main.tsx': "import { Admin } from './Admin'\n",
+    'src/admin/Admin.tsx': 'export const Admin = () => <main />\n',
+    'src/legal.tsx': 'export const Legal = () => <main />\n',
+    'src/styles.css': 'body { margin: 0 }\n',
+  })
+  assert.deepEqual(sigma.discoverApp(root, 'circle', '.').routes, { dir: 'src', router: 'vite-html', routes: ['/', '/admin/', '/legal.html'], dynamicSegments: [], withStory: [], clientRouter: 'react-router-dom' })
+  assert.deepEqual(sigma.discoverPages(root).pages, [
+    { route: '/', file: 'src/main.tsx', reaches: ['src/Home.tsx', 'src/main.tsx', 'src/styles.css'], renders: ['src/Home.tsx', 'src/main.tsx', 'src/styles.css'] },
+    { route: '/admin/', file: 'src/admin/main.tsx', reaches: ['src/admin/Admin.tsx', 'src/admin/main.tsx'], renders: ['src/admin/Admin.tsx', 'src/admin/main.tsx'] },
+    { route: '/legal.html', file: 'src/legal.tsx', reaches: ['src/legal.tsx'], renders: ['src/legal.tsx'] },
+  ])
+})
+
+test('a vite app whose root is a folder of the repo: its routes are from there', () => {
+  const root = webApp({
+    'package.json': JSON.stringify({ name: 'circle', dependencies: { vite: '7.0.0' } }),
+    'client/index.html': entryHtml('/src/main.tsx'),
+    'client/about/index.html': entryHtml('/src/about.tsx'),
+    'client/src/main.tsx': 'export {}\n',
+    'client/src/about.tsx': 'export {}\n',
+  })
+  assert.deepEqual(sigma.discoverApp(root, 'circle', '.').routes, { dir: 'client/src', router: 'vite-html', routes: ['/', '/about/'], dynamicSegments: [], withStory: [] })
 })
 
 /** A React Native app with Storybook in a temp dir, its files as given (relative to its root). */

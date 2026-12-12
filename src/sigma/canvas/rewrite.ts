@@ -21,6 +21,9 @@
 //     written "to draw" again, its siblings kept, and its brief goes to the capture folder's
 //     `draw/` with the screenshot the capture holds, if any, listed for `sigma init --cleanup`
 //     (brief.ts, #283).
+//     Before a model is asked, the drawing the folder holds is corrected where its tree changed, and
+//     checked (atomic.ts): a colour that changed is written into the element that has it. Only what
+//     that cannot do is left to draw. It needs a browser (`drawer`): without one, nothing is corrected.
 //  4. Each file whose bytes differ is written whole (a temp, renamed into place); each file the
 //     writer no longer writes is removed; every other file is left untouched, `sigma.json` last.
 //     Without writing (`write: false`), it says the same and touches nothing: what `sigma canvas
@@ -49,34 +52,25 @@ import { readCaptureManifest } from '../generator/site.ts'
 import { clearFolderLock, takeFolderLock, type RunCheck } from '../gate/run-lock.ts'
 import type { HubApp } from '../hub.ts'
 import { byCodePoint, type Platform } from '../types.ts'
+import type { ArtboardDrawer } from './artboard-compare.ts'
+import { correctedFrames } from './atomic.ts'
 import type { CdnFetch } from './cdn.ts'
 import { writeBriefs } from './brief.ts'
 import { artboardOfState, isFramePath } from './frames.ts'
 import { canvasInputOf, canvasScreenshotsOf, viewsGuard } from './input.ts'
-import { CANVAS_LIMITS, PUBLISHED_FILE, type CanvasDrawing, type CanvasLimits, type CanvasState, type CdnMissing } from './types.ts'
+import { designDirOf, readCanvasRecord, type CanvasRecord } from './record.ts'
+import { sameTreeHash } from './tree-hash.ts'
+import { KEPT_FILE, isKeptTree } from './trees.ts'
+import { CANVAS_LIMITS, PUBLISHED_FILE, TOKENS_FILE, type CanvasDrawing, type CanvasInput, type CanvasLimits, type CanvasOutput, type CanvasState } from './types.ts'
 import { writeCanvas } from './writer.ts'
-
-/** What `sigma.json` says of the files it sits beside: which code and when, on which platform, and each state. */
-export type CanvasRecord = { version: number; app: string; platform: Platform; commit: string; at: string; states: CanvasState[]; uncaptured?: { id: string; why: string }[]; missingImages?: CdnMissing[] }
 
 /**
  * What a rewrite did: the states whose tree changed, the files it wrote and removed (relative to the
- * app's design folder), and the states left to draw by a model, screens and components; or why it did nothing.
+ * app's design folder), the drawings it corrected with no model (`patched`), and the states left to draw
+ * by a model, screens and components, with why a drawing could not be corrected (`left`); or why it did nothing.
  */
-export type CanvasRewrite = { changed: string[]; written: string[]; removed: string[]; toDraw: string[] } | { skipped: string }
-
-/** The app's design folder: `<design>/<app>/`. */
-export const designDirOf = (design: string, app: string): string => path.join(design, app)
-
-/** The app's `sigma.json`, null when `sigma init` never wrote it or it does not read. */
-export function readCanvasRecord(design: string, app: string): CanvasRecord | null {
-  try {
-    const record = JSON.parse(readFileSync(path.join(designDirOf(design, app), 'sigma.json'), 'utf8')) as CanvasRecord
-    return Array.isArray(record.states) ? record : null
-  } catch {
-    return null
-  }
-}
+export type CanvasRewritten = { changed: string[]; written: string[]; removed: string[]; patched?: string[]; toDraw: string[]; left?: { id: string; why: string }[] }
+export type CanvasRewrite = CanvasRewritten | { skipped: string }
 
 /**
  * Each state of a record with its tree hash and the file its frame is in; a device view's with its
@@ -99,6 +93,9 @@ function drawnStatesOf(record: CanvasRecord): CanvasDrawing['states'] {
   return drawn
 }
 
+/** Whether a path names a file the writer reads of a canvas it draws again: a frame's, its tokens, a kept tree. */
+const isReadBack = (file: string): boolean => isFramePath(file) || isKeptTree(file) || file === KEPT_FILE || file === TOKENS_FILE
+
 /** Whether a path names an image the writer copied into the system. */
 const isSystemImage = (file: string): boolean => /^system\/project\/assets\/(?:cdn|Images)\/[^./\\][^/\\]*$/.test(file)
 
@@ -112,8 +109,7 @@ export function previousCanvasOf(design: string, app: string, platform: Platform
   const dir = designDirOf(design, app)
   return {
     states: drawnStatesOf(record),
-    // Only an artboard or a preview, as the writer names them.
-    file: (file) => (isFramePath(file) && existsSync(path.join(dir, file)) ? readFileSync(path.join(dir, file)) : null),
+    file: (file) => (isReadBack(file) && existsSync(path.join(dir, file)) ? readFileSync(path.join(dir, file)) : null),
     uncaptured: new Map((record.uncaptured ?? []).map(({ id, why }) => [id, why])),
     missingImages: record.missingImages ?? [],
     image: (file) => (isSystemImage(file) && existsSync(path.join(dir, file)) ? readFileSync(path.join(dir, file)) : null),
@@ -156,24 +152,17 @@ export function earlierCanvasesOf(design: string, app: string, platform: Platfor
         continue
       }
       if (record.version !== 1 || record.platform !== platform || !Array.isArray(record.states)) continue
-      // Only an artboard or a preview, as the writer names them.
-      read.push({ states: drawnStatesOf(record), file: (file) => (isFramePath(file) ? historyGit(dir, ['show', `${commit}:./${file}`]) : null) })
+      read.push({ states: drawnStatesOf(record), file: (file) => (isReadBack(file) ? historyGit(dir, ['show', `${commit}:./${file}`]) : null) })
     }
     return read
   }
 }
 
-/** Where a state is drawn in the app's canvas, from the hub: its artboard, or its component's preview in the system. */
-export function canvasPathOf(record: CanvasRecord, design: string, hub: string, id: string): string | null {
-  const state = record.states.find((entry) => entry.id === id)
-  if (state === undefined) return null
-  return path.relative(hub, path.join(designDirOf(design, record.app), artboardOfState(state))).split(path.sep).join('/')
-}
-
-/** Every file under `dir`, relative to it with `/`, sorted. */
+/** Every file under `dir`, relative to it with `/`, sorted. Dot files are not the canvas's (the Finder's `.DS_Store`): left where they are, never counted. */
 function designFilesUnder(dir: string, under = ''): string[] {
   if (!existsSync(path.join(dir, under))) return []
   return readdirSync(path.join(dir, under), { withFileTypes: true })
+    .filter((entry) => !entry.name.startsWith('.'))
     .flatMap((entry) => (entry.isDirectory() ? designFilesUnder(dir, path.posix.join(under, entry.name)) : [path.posix.join(under, entry.name)]))
     .sort(byCodePoint)
 }
@@ -186,6 +175,25 @@ function rewriteWhole(file: string, bytes: Buffer): void {
   renameSync(temp, file)
 }
 
+/** What a rewrite did, as every command says it: the files, then what became of the changed drawings. */
+export const rewriteLine = (rewrite: Pick<CanvasRewritten, 'written' | 'removed' | 'patched' | 'toDraw' | 'left'>): string => [`${rewrite.written.length} files written, ${rewrite.removed.length} removed`, ...redrawnParts(rewrite)].join('; ')
+
+/** What became of the changed drawings: those corrected with no model, and those left to draw, each with why. */
+export function redrawnParts(rewrite: Pick<CanvasRewritten, 'patched' | 'toDraw' | 'left'>): string[] {
+  const why = new Map((rewrite.left ?? []).map((entry) => [entry.id, entry.why]))
+  const patched = rewrite.patched ?? []
+  return [
+    ...(patched.length === 0 ? [] : [`corrected with no model: ${patched.join(', ')}`]),
+    ...(rewrite.toDraw.length === 0 ? [] : [`to draw by the model pass: ${rewrite.toDraw.map((id) => `${id}${why.has(id) ? ` (${why.get(id)})` : ''}`).join(', ')}`]),
+  ]
+}
+
+/** Whether a `sigma.json`'s bytes say what the one on disk says, but for the commit the canvas stands for. */
+function sameButUpTo(bytes: Buffer, file: string): boolean {
+  const without = (text: string): string => JSON.stringify({ ...(JSON.parse(text) as Record<string, unknown>), upTo: undefined })
+  return existsSync(file) && without(bytes.toString('utf8')) === without(readFileSync(file, 'utf8'))
+}
+
 /** A rewrite, and the kind of each state it names: a screen (an artboard) or a component. */
 export type CanvasChanges = { rewrite: CanvasRewrite; kinds: ReadonlyMap<string, CanvasState['kind']> }
 
@@ -194,9 +202,28 @@ export const DESIGN_FOLDER_WAIT_MS = 60_000
 
 /**
  * What a rewrite is given: the CDN's reader, the limits, whether it writes, how it waits for the design
- * folder's lock, whether its caller already holds that lock, and whether only the device views may change.
+ * folder's lock, whether its caller already holds that lock, whether only the device views may change,
+ * the browser drawings are corrected in (`drawer`), the capture folder that holds the pictures when it
+ * is not the one the trees are read from (`picturesIn`), and the commit the canvas stands for from now on
+ * (`upTo`): written with what the rewrite changed, and alone only when `settle` asks for it, so a merge
+ * that changes no drawing changes no file.
  */
-export type CanvasChangesOptions = { fetch: CdnFetch; limits?: CanvasLimits; write?: boolean; wait?: number; check?: RunCheck; held?: boolean; viewsOnly?: boolean }
+export type CanvasChangesOptions = { fetch: CdnFetch; limits?: CanvasLimits; write?: boolean; wait?: number; check?: RunCheck; held?: boolean; viewsOnly?: boolean; drawer?: () => ArtboardDrawer; picturesIn?: string; upTo?: string; settle?: boolean }
+
+/**
+ * The canvas the writer gives for `drawing`, each drawing its change reached corrected where it can be
+ * (atomic.ts): its files, the states corrected, and why each other one is a model's to draw. `dir`: the
+ * app's design folder as it is. With no `drawer`, nothing is corrected.
+ */
+export async function correctedCanvas(drawing: CanvasInput, options: { dir: string; screenshots: ReadonlyMap<string, string>; drawer?: (() => ArtboardDrawer) | undefined }): Promise<{ output: CanvasOutput; patched: string[]; left: { id: string; why: string }[] }> {
+  const output = writeCanvas(drawing)
+  if (options.drawer === undefined || output.redraws.length === 0) return { output, patched: [], left: [] }
+  const corrected = await correctedFrames({ redraws: output.redraws, files: output.files, dir: options.dir, platform: drawing.platform, screenshots: options.screenshots, drawer: options.drawer })
+  const settled = corrected.patched.size + corrected.seeds.size === 0 ? output : writeCanvas({ ...drawing, patched: corrected.patched, seeds: corrected.seeds })
+  const still = new Set(settled.report.toDraw)
+  const patched = [...new Set([...corrected.patched.keys()].map((key) => key.slice(key.indexOf(' ') + 1)))].filter((id) => !still.has(id)).sort(byCodePoint)
+  return { output: settled, patched, left: corrected.left.sort((a, b) => byCodePoint(a.id, b.id)) }
+}
 
 /**
  * Takes the app's design folder lock (step 5), after clearing what stopped runs left of it; the
@@ -248,18 +275,22 @@ async function drawChanges(app: HubApp, design: string, options: CanvasChangesOp
   if (guarded !== null) return { rewrite: { skipped: guarded }, kinds: new Map() }
   const input = await canvasInputOf(app, { platform: record.platform, commit: record.commit, at: record.at, fetch: options.fetch, limits: options.limits ?? CANVAS_LIMITS, also, previous })
   const earlier = earlierCanvasesOf(design, app.name, record.platform)
-  const output = writeCanvas({ ...input, earlier })
+  const upTo = options.upTo ?? record.upTo
+  const drawing = { ...input, earlier, ...(upTo === undefined ? {} : { upTo }) }
+  const pictured = options.picturesIn === undefined ? app : { ...app, captureDir: options.picturesIn }
+  const screenshots = canvasScreenshotsOf(pictured, input)
+  const { output, patched, left } = await correctedCanvas(drawing, { dir: designDirOf(design, app.name), screenshots, drawer: options.drawer })
   const sidecar = output.files.find((file) => file.path === 'sigma.json')
   const drawn = sidecar === undefined ? [] : (JSON.parse(sidecar.bytes.toString('utf8')) as CanvasRecord).states
   const was = new Map(record.states.map((state) => [state.id, state.treeHash]))
   const is = new Map(drawn.map((state) => [state.id, state.treeHash]))
-  const changed = [...new Set([...was.keys(), ...is.keys()])].filter((id) => was.get(id) !== is.get(id)).sort(byCodePoint)
+  const changed = [...new Set([...was.keys(), ...is.keys()])].filter((id) => !sameTreeHash(was.get(id) ?? null, is.get(id) ?? null)).sort(byCodePoint)
 
   if (options.viewsOnly === true) {
     const onView = new Set([...record.states, ...drawn].flatMap((state) => (state.kind === 'screen' && state.view !== undefined ? [state.id] : [])))
     const others = changed.filter((id) => !onView.has(id))
     if (others.length > 0) {
-      return { rewrite: { skipped: `the capture folder holds other trees than the canvas: ${others.length} ${others.length === 1 ? 'state' : 'states'} of the app itself would change (${others.slice(0, 5).join(', ')}${others.length > 5 ? ', …' : ''}). Run sigma recapture first` }, kinds: new Map() }
+      return { rewrite: { skipped: `the capture folder holds other trees than the canvas: ${others.length} ${others.length === 1 ? 'state' : 'states'} of the app itself would change (${others.slice(0, 5).join(', ')}${others.length > 5 ? ', …' : ''}). Run sigma update first` }, kinds: new Map() }
     }
   }
 
@@ -268,21 +299,25 @@ async function drawChanges(app: HubApp, design: string, options: CanvasChangesOp
   const dir = designDirOf(design, app.name)
   // The record of what was published is no writer's: never removed (publish.ts).
   const produced = new Set([...output.files.map((file) => file.path), PUBLISHED_FILE])
+  const removed = designFilesUnder(dir).filter((file) => !produced.has(file))
+  const differing = output.files.filter((file) => !(existsSync(path.join(dir, file.path)) && readFileSync(path.join(dir, file.path)).equals(file.bytes))).map((file) => file.path)
+  // Another commit and nothing else: no change of the canvas, unless the caller settles it there.
+  if (options.settle !== true && upTo !== record.upTo && removed.length === 0 && differing.every((file) => file === 'sigma.json') && sidecar !== undefined && sameButUpTo(sidecar.bytes, path.join(dir, 'sigma.json'))) differing.length = 0
+  const differs = new Set(differing)
   const written: string[] = []
   // sigma.json last: until it is written, the next run still sees what this one did not finish.
   for (const file of [...output.files.filter((entry) => entry.path !== 'sigma.json'), ...(sidecar === undefined ? [] : [sidecar])]) {
     const at = path.join(dir, file.path)
-    if (existsSync(at) && readFileSync(at).equals(file.bytes)) continue
+    if (!differs.has(file.path)) continue
     if (write) rewriteWhole(at, file.bytes)
     written.push(file.path)
   }
-  const removed = designFilesUnder(dir).filter((file) => !produced.has(file))
   for (const file of write ? removed : []) {
     rmSync(path.join(dir, file), { force: true })
     // A folder the removal empties goes with it.
     for (let folder = path.dirname(path.join(dir, file)); folder.startsWith(`${dir}${path.sep}`) && readdirSync(folder).length === 0; folder = path.dirname(folder)) rmSync(folder, { recursive: true })
   }
   // The briefs of the frames still to draw, with the screenshots this capture folder holds.
-  if (write) writeBriefs(app, dir, output.briefs, canvasScreenshotsOf(app, input))
-  return { rewrite: { changed, written: written.sort(byCodePoint), removed, toDraw: output.report.toDraw }, kinds }
+  if (write) writeBriefs(app, dir, output.briefs, screenshots)
+  return { rewrite: { changed, written: written.sort(byCodePoint), removed, ...(patched.length === 0 ? {} : { patched }), toDraw: output.report.toDraw, ...(left.length === 0 ? {} : { left }) }, kinds }
 }

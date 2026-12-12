@@ -7,7 +7,7 @@ import { join, relative } from 'node:path'
 import { hubApp, readHub } from '../hub.ts'
 import { briefFileOf, readBrief } from './brief.ts'
 import { artboardOfState, frameToDraw, isFramePath } from './frames.ts'
-import { readCanvasRecord } from './rewrite.ts'
+import { readCanvasRecord } from './record.ts'
 import { twinsOf } from './twins.ts'
 import type { CanvasState } from './types.ts'
 

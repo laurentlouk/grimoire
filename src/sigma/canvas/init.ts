@@ -42,16 +42,18 @@ import type { NativePlatform, Platform } from '../types.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { onlyPattern } from '../reach.ts'
 import { viewStateId } from '../views.ts'
+import type { ArtboardDrawer } from './artboard-compare.ts'
 import type { CdnFetch } from './cdn.ts'
 import { canvasInputOf, canvasScreenshotsOf } from './input.ts'
 import { baselineDirOf } from '../gate/baseline.ts'
-import { drawDirOf, inCaptureImages, keptPicturesFileOf, writeBriefs } from './brief.ts'
+import { drawDirOf, dropPictures, inCaptureImages, keptPicturesFileOf, writeBriefs } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
 import { withPublished } from './publish.ts'
-import { designDirOf, earlierCanvasesOf, previousCanvasOf, readCanvasRecord } from './rewrite.ts'
+import { designDirOf, readCanvasRecord } from './record.ts'
+import { correctedCanvas, earlierCanvasesOf, previousCanvasOf } from './rewrite.ts'
 import { CANVAS_LIMITS, type CanvasLimits, type CanvasReport } from './types.ts'
 import { viewWorkOf } from './views.ts'
-import { canvasPlatformOf, writeCanvas } from './writer.ts'
+import { canvasPlatformOf } from './writer.ts'
 
 /** What `sigma init` did for one app: written, with its size report; skipped, with why; or failed. */
 export type InitApp =
@@ -69,6 +71,8 @@ export type InitApp =
       /** The folder of the briefs, one per frame to draw (`canvas.toDraw`). */
       briefs: string
       canvas: CanvasReport
+      /** The drawings of an earlier canvas corrected with no model. */
+      patched?: string[]
     }
   | { name: string; planned: string }
   | { name: string; skipped: string }
@@ -113,6 +117,8 @@ export type InitOptions = {
   sleep?: (ms: number) => Promise<void>
   /** Fetches an asset CDN image; Node's own by default. */
   fetch?: CdnFetch
+  /** The browser each drawing the capture found changed is corrected in (atomic.ts); none: each is left to draw. */
+  drawer?: () => ArtboardDrawer
   /** Whether Playwright's Chromium is installed, which a web app is captured in; Sigma's own check by default. */
   browser?: () => boolean | Promise<boolean>
 }
@@ -227,23 +233,6 @@ function initWriteWhole(target: string, files: readonly { path: string; bytes: B
   }
 }
 
-/** Deletes every file under `dirs` but those `keep` names, and the folders left empty; the files kept, sorted. */
-function initDeleteBut(dirs: readonly string[], keep: ReadonlySet<string>): string[] {
-  const kept: string[] = []
-  const visit = (dir: string): void => {
-    if (!existsSync(dir)) return
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const at = path.join(dir, entry.name)
-      if (entry.isDirectory()) visit(at)
-      else if (keep.has(at)) kept.push(at)
-      else rmSync(at, { force: true })
-    }
-    if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true })
-  }
-  for (const dir of dirs) visit(dir)
-  return kept.sort()
-}
-
 /** `a`, `a and b`, `a, b and c`. */
 const initListed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
 
@@ -329,17 +318,18 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const previous = previousCanvasOf(hub.design, app.name, platform)
   const input = await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS, also, previous })
   const earlier = earlierCanvasesOf(hub.design, app.name, platform)
-  const output = writeCanvas({ ...input, earlier })
   const target = path.join(hub.design, app.name)
+  const screenshots = canvasScreenshotsOf(app, input)
+  const { output, patched } = await correctedCanvas({ ...input, earlier }, { dir: target, screenshots, drawer: options.drawer })
   // The record of what was published is no writer's: it is carried through (publish.ts).
   initWriteWhole(target, withPublished(target, output.files), options.pid, options.swapWait ?? 60_000, check)
-  const briefs = writeBriefs(app, target, output.briefs, canvasScreenshotsOf(app, input))
+  const briefs = writeBriefs(app, target, output.briefs, screenshots)
 
   // The pictures the capture took: measured, then deleted (spec D1), but the screenshots the briefs name.
   const keep = new Set(briefs.flatMap((brief) => (brief.screenshot === null ? [] : [brief.screenshot])))
   const pictures = [path.join(app.captureDir, 'images'), path.join(app.captureDir, 'clips')]
   const measured = pictures.map(initSizeOf).reduce((sum, size) => ({ files: sum.files + size.files, bytes: sum.bytes + size.bytes }), { files: 0, bytes: 0 })
-  const kept = initDeleteBut(pictures, keep)
+  const kept = dropPictures(app.captureDir, keep)
   if (kept.length > 0) writeFileSync(keptPicturesFileOf(app.captureDir), `${JSON.stringify({ version: 1, pictures: kept }, null, 2)}\n`)
   else rmSync(keptPicturesFileOf(app.captureDir), { force: true })
   return {
@@ -353,6 +343,7 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
     kept: { files: kept.length, bytes: kept.reduce((sum, file) => sum + statSync(file).size, 0) },
     briefs: drawDirOf(app.captureDir),
     canvas: output.report,
+    ...(patched.length === 0 ? {} : { patched }),
   }
 }
 
@@ -431,6 +422,7 @@ export function formatInitReport(report: InitReport): string {
           ? `${app.name}: every frame is drawn: none to draw`
           : `${app.name}: ${canvas.toDraw.length} ${canvas.toDraw.length === 1 ? 'frame' : 'frames'} to draw, a brief each in ${app.briefs}: ${canvas.toDraw.join(', ')}`,
       )
+      if (app.patched !== undefined) lines.push(`${app.name}: ${app.patched.length} ${app.patched.length === 1 ? 'drawing' : 'drawings'} of the canvas before corrected with no model: ${app.patched.join(', ')}`)
       lines.push(`${app.name}: CDN images: ${canvas.cdn.files} ${canvas.cdn.files === 1 ? 'file' : 'files'}, ${initBytes(canvas.cdn.bytes)} (${canvas.cdn.bytes} bytes), copied into system/project/assets/cdn/; ${canvas.cdn.missing.length} not copied, named in the briefs as picture slots`)
       for (const missing of canvas.cdn.missing) lines.push(`${app.name}: picture slot for ${missing.address}: ${missing.why}`)
       for (const merge of canvas.merged) lines.push(`${app.name}: past the page cap, ${merge.from.join(', ')} merged into ${merge.into}`)

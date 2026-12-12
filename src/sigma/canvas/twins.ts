@@ -22,8 +22,9 @@ import path from 'node:path'
 import { hubApp, readHub } from '../hub.ts'
 import { readBrief } from './brief.ts'
 import { artboardOfState, frameOf, frameToDraw } from './frames.ts'
-import { designDirOf, readCanvasRecord } from './rewrite.ts'
+import { designDirOf, readCanvasRecord } from './record.ts'
 import { canvasEscape, inlineCss } from './style.ts'
+import { sameTreeHash } from './tree-hash.ts'
 import type { CanvasState } from './types.ts'
 
 type ComponentState = Extract<CanvasState, { kind: 'component' }>
@@ -45,7 +46,7 @@ export function twinsOf(states: readonly CanvasState[]): Map<string, Twin> {
   const twins = new Map<string, Twin>()
   for (const state of states) {
     const screen = state.kind === 'component' ? screens.get(state.id) : undefined
-    if (state.kind === 'component' && screen !== undefined && screen.treeHash === state.treeHash) twins.set(state.id, { id: state.id, component: state, screen })
+    if (state.kind === 'component' && screen !== undefined && sameTreeHash(screen.treeHash, state.treeHash)) twins.set(state.id, { id: state.id, component: state, screen })
   }
   return twins
 }

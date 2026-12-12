@@ -141,7 +141,7 @@
         "src/sigma/recapture.ts:520-556",
         "src/sigma/canvas/rewrite.ts:1-30"
       ],
-      "note": "A screen whose tree changed is left to draw again, with a new brief: the model pass then runs on it (left out of the drawing, see hidden)."
+      "note": "A drawing whose tree changed is corrected in place with no model, and checked. One that cannot be is left to draw again, with a new brief: the model pass then runs on it (left out of the drawing, see hidden)."
     },
     {
       "id": "changes-canvas",
@@ -488,6 +488,7 @@
     }
   ],
   "hidden": [
+    "the design files brought to main's code after a merge (`sigma update`): only what shows the change captured, and each drawing corrected in place",
     "the model pass on the screens a recapture or the pull request's canvas left to draw again",
     "running the gate again once the lock's holder is done, or with a longer lock wait",
     "the owner saying not now to committing the canvas: the refresh after the merge draws it instead",

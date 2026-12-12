@@ -391,7 +391,7 @@ test('the update: a new app is added, a gone one reported and kept, and an edite
     $comment: "extra's capture config for grimoire's sigma capture (the web driver), drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.",
     $todo: ["server.command: the app's package.json has no dev script; `npx vite` is the framework's own", 'routes: no file router was found; a capture lists no page until there is one'],
     platform: 'web',
-    server: { command: 'npx vite', port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
+    server: { command: 'npx vite --port {port} --strictPort', port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
     viewports: [
       { width: 390, height: 844, scale: 2 },
       { width: 1440, height: 900, scale: 1 },

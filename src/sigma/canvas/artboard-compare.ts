@@ -49,7 +49,7 @@ import { capturedAt } from '../views.ts'
 import { overlayFileOf, readBrief, readBriefTree, safeAreaInsetsOf, type BriefLine, type LeftOut } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
 import { screenshotsOf } from './input.ts'
-import { designDirOf, readCanvasRecord } from './rewrite.ts'
+import { designDirOf, readCanvasRecord } from './record.ts'
 import { heldOnView } from './view-folder.ts'
 import { DESIGN_RUNTIME } from '../../design/runtime.ts'
 
@@ -142,6 +142,13 @@ export const ARTBOARD_FAINT = 0.05
  */
 export const ARTBOARD_FADED_LIMIT = 0.02
 
+/**
+ * How far, per channel of 255, a colour the drawing states may be from the tree's, a fill or a text:
+ * both are read as values, never from pixels, so only rounding is left. Measured on an app's 1,096
+ * drawings: no one of 7,689 texts is past it, and 3 of 10,314 fills are, wrong by 92.
+ */
+export const ARTBOARD_COLOUR_TOLERANCE = 2
+
 /** A text of the captured tree the drawing does not hold in place: its reference, its text, its box in the frame, and where it was drawn when it was. */
 export type TextFinding = { ref: string; text: string; box: Box; drawn?: Box }
 
@@ -178,8 +185,8 @@ export type ArtboardCompare = {
   toDraw: boolean
   /** The tree's texts looked for, those it fades out and the screenshot does not show (`unseen`, not looked for), those missing (or out of the tree's order), those out of place, and those in place in another colour. */
   texts: { checked: number; unseen: TextFinding[]; missing: TextFinding[]; misplaced: TextFinding[]; recoloured: ColourFinding[] }
-  /** The elements that paint looked at in their own box, those past `ARTBOARD_ELEMENT_LIMIT`, and the one with most of its box differing. */
-  elements: { checked: number; over: ElementFinding[]; limit: number; largest: ElementFinding | null }
+  /** The elements that paint looked at in their own box, those past `ARTBOARD_ELEMENT_LIMIT`, the one with most of its box differing, and those drawn with another fill than the tree's. */
+  elements: { checked: number; over: ElementFinding[]; limit: number; largest: ElementFinding | null; recoloured: FillFinding[] }
   /** The differing regions, in points, the largest first: at most 12. */
   regions: Box[]
   /** The differing pixels of the largest region, in square points: 0 when none differs. */
@@ -187,7 +194,7 @@ export type ArtboardCompare = {
   /** The regions past the limit, each with its differing pixels in square points. */
   regionsOver: { box: Box; area: number }[]
   regionLimit: number
-  /** Whether the frame passes: drawn, under the target, every text in place, no element and no region past its limit. */
+  /** Whether the frame passes: drawn, under the target, every text in place, each colour the tree's, no element and no region past its limit. */
   passes: boolean
   /**
    * Whether the share is all that fails: a frame drawn, every text in place, no element and no
@@ -448,6 +455,9 @@ export type ExpectedText = { ref: string; text: string; box: Box; color?: number
 /** A text in place drawn in another colour than the tree's: both as `#rrggbb`, `#rrggbbaa` when not opaque. */
 export type ColourFinding = { ref: string; text: string; box: Box; color: string; drawnColor: string }
 
+/** An element drawn with another fill than the tree's: both colours as `#rrggbb`, `#rrggbbaa` when not opaque. */
+export type FillFinding = { ref: string; box: Box; color: string; drawnColor: string }
+
 /** A colour as `#rrggbb`, or `#rrggbbaa` when not opaque. */
 const acHex = (color: number): string => {
   const hex = (color >>> 0).toString(16).padStart(8, '0')
@@ -464,7 +474,7 @@ const acWords = (text: string): string => text.replace(/\s+/g, ' ').trim()
  * last one was found. Missing when the drawing does not hold it there (left out, cut, or out of
  * order); misplaced when the centre of its drawn glyphs is outside its captured box grown by `slack`.
  */
-export function checkTexts(expected: readonly ExpectedText[], drawn: readonly DrawnText[], slack = ARTBOARD_TEXT_SLACK): { missing: TextFinding[]; misplaced: TextFinding[]; placed: ExpectedText[]; recoloured: ColourFinding[] } {
+export function checkTexts(expected: readonly ExpectedText[], drawn: readonly DrawnText[], slack = ARTBOARD_TEXT_SLACK): { missing: TextFinding[]; misplaced: TextFinding[]; placed: (ExpectedText & { drawn: Box })[]; recoloured: ColourFinding[] } {
   const runs = drawn.map((run) => ({ ...run, words: acWords(run.text) })).filter((run) => run.words !== '')
   const spans: { start: number; end: number; run: (typeof runs)[number] }[] = []
   let stream = ''
@@ -483,7 +493,7 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
   }
   const missing: TextFinding[] = []
   const misplaced: TextFinding[] = []
-  const placed: ExpectedText[] = []
+  const placed: (ExpectedText & { drawn: Box })[] = []
   const recoloured: ColourFinding[] = []
   let cursor = 0
   for (const entry of expected) {
@@ -510,11 +520,11 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
       continue
     }
     cursor = end
-    placed.push(entry)
+    placed.push({ ...entry, drawn: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } })
     // In place, in the tree's colour: one of its runs is (a nested run may have its own), unless none could be read.
     const colours = covering.map((run) => (run.color === undefined ? null : parseCssColor(run.color)))
     const { color } = entry
-    if (color !== undefined && colours.length > 0 && colours.every((drawnColour) => drawnColour !== null) && !colours.some((drawnColour) => acSameColour(drawnColour as number, color, ARTBOARD_TOLERANCE))) {
+    if (color !== undefined && colours.length > 0 && colours.every((drawnColour) => drawnColour !== null) && !colours.some((drawnColour) => acSameColour(drawnColour as number, color, ARTBOARD_COLOUR_TOLERANCE))) {
       recoloured.push({ ref: entry.ref, text: entry.text, box, color: acHex(color), drawnColor: acHex(colours[0] as number) })
     }
   }
@@ -524,9 +534,10 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
 /**
  * A node of the captured tree, or one rebuilt from a brief's lines: what the text and element checks
  * read. `paints`: what it draws that shows when it is left out; `slot`: a picture the system holds no
- * file for, which the drawing shows as a labelled box; `opacity`: its own, 1 when its style gives none.
+ * file for, which the drawing shows as a labelled box; `fill`: its background, when that is all it
+ * paints; `opacity`: its own, 1 when its style gives none.
  */
-type TextNode = { type: string; text: string | null; box: Box | null; ref: string; paints: Paint | null; slot: boolean; color: number | null; opacity: number; children: TextNode[] }
+type TextNode = { type: string; text: string | null; box: Box | null; ref: string; paints: Paint | null; fill: number | null; slot: boolean; color: number | null; opacity: number; children: TextNode[] }
 
 /** A node's text colour, from its style: 0xRRGGBBAA, null when it gives none this reads. */
 const textColourOf = (style: Record<string, unknown> | undefined): number | null => (typeof style?.color === 'string' ? parseCssColor(style.color) : null)
@@ -534,14 +545,14 @@ const textColourOf = (style: Record<string, unknown> | undefined): number | null
 /** A node's own opacity, from its style: 1 when it gives none. */
 const acOpacityOf = (style: Record<string, unknown> | undefined): number => (typeof style?.opacity === 'number' ? style.opacity : 1)
 
-/** What a node paints: a CDN image, the app's own image, a gradient, else a background with some alpha. */
-function paintOf(node: { style: Record<string, unknown>; images?: readonly unknown[]; asset?: unknown; gradients?: readonly unknown[] }): Paint | null {
-  if ((node.images?.length ?? 0) > 0) return 'image'
-  if (node.asset !== undefined && node.asset !== null) return 'asset'
-  if ((node.gradients?.length ?? 0) > 0) return 'gradient'
+/** What a node paints: a CDN image, the app's own image, a gradient, else a background with some alpha, with its colour. */
+function paintOf(node: { style: Record<string, unknown>; images?: readonly unknown[]; asset?: unknown; gradients?: readonly unknown[] }): { paints: Paint | null; fill: number | null } {
+  if ((node.images?.length ?? 0) > 0) return { paints: 'image', fill: null }
+  if (node.asset !== undefined && node.asset !== null) return { paints: 'asset', fill: null }
+  if ((node.gradients?.length ?? 0) > 0) return { paints: 'gradient', fill: null }
   const fill = node.style.backgroundColor
   const color = typeof fill === 'string' ? parseCssColor(fill) : null
-  return color !== null && (color & 0xff) > 0 ? 'fill' : null
+  return color !== null && (color & 0xff) > 0 ? { paints: 'fill', fill: color } : { paints: null, fill: null }
 }
 
 /** A brief's tree lines as nodes: each line's children are the lines after it one deeper. */
@@ -550,7 +561,7 @@ function nodesOfLines(lines: readonly BriefLine[]): TextNode | null {
   let root: TextNode | null = null
   for (const line of lines) {
     const slot = (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null
-    const node: TextNode = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, color: textColourOf(line.style), opacity: acOpacityOf(line.style), children: [] }
+    const node: TextNode = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, ...paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, color: textColourOf(line.style), opacity: acOpacityOf(line.style), children: [] }
     while (stack.length > 0 && (stack[stack.length - 1] as { depth: number }).depth >= line.depth) stack.pop()
     const parent = stack[stack.length - 1]
     if (parent === undefined) root ??= node
@@ -611,6 +622,23 @@ export function paintedOf(root: TextNode, frame: Box): { elements: PaintedElemen
   }
   visit(root)
   return { elements, slots }
+}
+
+/**
+ * The elements of a tree with a fill the drawing states in another colour: near-white on white is
+ * under the pixels' tolerance, so it is read as a value. An element the drawing gives no fill of its
+ * own (another draws it) is the pixels' to check.
+ */
+function recolouredFills(root: TextNode, frame: Box, fills: Readonly<Record<string, string>>): FillFinding[] {
+  const found: FillFinding[] = []
+  const visit = (node: TextNode): void => {
+    const box = inFrame(node.box, frame)
+    const drawn = parseCssColor(fills[node.ref] ?? '')
+    if (box !== null && !node.slot && node.fill !== null && drawn !== null && (drawn & 0xff) > 0 && !acSameColour(drawn, node.fill, ARTBOARD_COLOUR_TOLERANCE)) found.push({ ref: node.ref, box, color: acHex(node.fill), drawnColor: acHex(drawn) })
+    node.children.forEach(visit)
+  }
+  visit(root)
+  return found
 }
 
 /**
@@ -694,7 +722,17 @@ export const ARTBOARD_SCRIPT = (state: string): string => `(async () => {
     last = node
     spaced = false
   }
-  return { box: { x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height }, texts, sockets: window.__sigmaSockets || [] }
+  const boxes = {}
+  const fills = {}
+  for (const element of [frame, ...frame.querySelectorAll('[data-sigma-ref]')]) {
+    const ref = element.getAttribute('data-sigma-ref')
+    if (ref === null || ref in boxes) continue
+    const at = element.getBoundingClientRect()
+    boxes[ref] = { x: at.x - box.x, y: at.y - box.y, width: at.width, height: at.height }
+    const style = getComputedStyle(element)
+    if (style.backgroundImage === 'none') fills[ref] = style.backgroundColor
+  }
+  return { box: { x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height }, texts, boxes, fills, sockets: window.__sigmaSockets || [] }
 })()`
 
 /**
@@ -713,8 +751,8 @@ const NO_SOCKETS = `(() => {
   }
 })()`
 
-/** A frame drawn offline: its picture at the device's density, and its runs of live text. */
-export type ArtboardDrawing = { png: Buffer; texts: DrawnText[] }
+/** A frame drawn offline: its picture at the device's density, its runs of live text, and the box and the fill of each element that carries a reference. */
+export type ArtboardDrawing = { png: Buffer; texts: DrawnText[]; boxes?: Record<string, Box>; fills?: Record<string, string> }
 
 /**
  * Draws the frame of `state` of an artboard at the window's size and density, offline: an address
@@ -722,17 +760,34 @@ export type ArtboardDrawing = { png: Buffer; texts: DrawnText[] }
  */
 export type ArtboardRender = (file: string, state: string, window: WindowMetrics, root: string) => Promise<ArtboardDrawing>
 
-/** The offline render, in Sigma's Chromium, else the machine's Chrome. */
-export function playwrightRender(log: (line: string) => void): ArtboardRender {
-  return async (file, state, window, root) => {
+/** The offline render, in Sigma's Chromium, else the machine's Chrome: a browser of its own for each frame. */
+export const playwrightRender = (log: (line: string) => void): ArtboardRender => async (file, state, window, root) => {
+  const drawer = artboardDrawer(log)
+  try {
+    return await drawer.render(file, state, window, root)
+  } finally {
+    await drawer.close()
+  }
+}
+
+/** A render that keeps its browser from one frame to the next, opened at the first; `close` when done. */
+export type ArtboardDrawer = { render: ArtboardRender; close: () => Promise<void> }
+
+/** The offline render for many frames, in one browser. */
+export function artboardDrawer(log: (line: string) => void): ArtboardDrawer {
+  const open = async () => {
     const playwright: PlaywrightApi = await loadPlaywright({ log })
     const args = ['--allow-file-access-from-files', '--font-render-hinting=none']
-    let browser
     try {
-      browser = await playwright.chromium.launch({ headless: true, args, ...(installedChromium(playwright) === null ? { channel: 'chrome' } : {}) })
+      return await playwright.chromium.launch({ headless: true, args, ...(installedChromium(playwright) === null ? { channel: 'chrome' } : {}) })
     } catch (error) {
       throw new Error(`no Chromium to draw the artboard in: run sigma install-browser, or install Google Chrome (${error instanceof Error ? error.message.split('\n')[0] : String(error)})`)
     }
+  }
+  let opened: ReturnType<typeof open> | null = null
+  const render: ArtboardRender = async (file, state, window, root) => {
+    opened ??= open()
+    const browser = await opened
     // Each side as the disk resolves it: a link inside the folder to a file outside it is outside.
     const real = (file: string): string => {
       try {
@@ -745,8 +800,8 @@ export function playwrightRender(log: (line: string) => void): ArtboardRender {
     // The Claude Design viewer serves `./support.js` beside every artboard; Sigma writes none, so the
     // compare serves grimoire's own runtime there, as `design.mjs render` does, never a failed load.
     const provided = path.join(path.dirname(path.resolve(file)), 'support.js')
+    const context = await browser.newContext({ viewport: { width: Math.ceil(window.width), height: Math.ceil(window.height) }, deviceScaleFactor: window.scale, reducedMotion: 'reduce', colorScheme: 'light', serviceWorkers: 'block' })
     try {
-      const context = await browser.newContext({ viewport: { width: Math.ceil(window.width), height: Math.ceil(window.height) }, deviceScaleFactor: window.scale, reducedMotion: 'reduce', colorScheme: 'light', serviceWorkers: 'block' })
       const reached: string[] = []
       const outside: string[] = []
       await context.route('**/*', async (route) => {
@@ -770,15 +825,22 @@ export function playwrightRender(log: (line: string) => void): ArtboardRender {
       await context.addInitScript({ content: NO_SOCKETS })
       const page = await context.newPage()
       await page.goto(pathToFileURL(file).href, { waitUntil: 'load', timeout: 30_000 })
-      const drawn = await page.evaluate<{ box: Box; texts: DrawnText[]; sockets: string[] }>(ARTBOARD_SCRIPT(state))
+      const drawn = await page.evaluate<{ box: Box; texts: DrawnText[]; boxes: Record<string, Box>; fills: Record<string, string>; sockets: string[] }>(ARTBOARD_SCRIPT(state))
       reached.push(...drawn.sockets)
       if (reached.length > 0) throw new Error(`the artboard reached the network, which a canvas blocks: ${[...new Set(reached)].join(', ')}`)
       if (outside.length > 0) throw new Error(`the artboard read a file outside the app's design folder, which a canvas cannot: ${[...new Set(outside)].join(', ')}`)
       const png = await page.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide', scale: 'device', type: 'png', clip: drawn.box })
-      return { png, texts: drawn.texts }
+      return { png, texts: drawn.texts, boxes: drawn.boxes, fills: drawn.fills }
     } finally {
-      await browser.close()
+      await context.close()
     }
+  }
+  return {
+    render,
+    close: async () => {
+      const browser = await (opened ?? Promise.resolve(null)).catch(() => null)
+      await browser?.close()
+    },
   }
 }
 
@@ -807,7 +869,61 @@ function acCrop(shot: Raster, box: Box, scale: number): Raster {
  */
 function acTextTree(node: TreeNode, refs: ReadonlyMap<TreeNode, string>, slots: ReadonlySet<string>): TextNode {
   const ref = refs.get(node) ?? ''
-  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), opacity: acOpacityOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
+  return { type: node.type, text: node.text, box: node.box, ref, ...paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), opacity: acOpacityOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
+}
+
+/** A captured tree as the checks read it. `slot`: whether the system holds no file for an image the element draws. */
+export function checkedTreeOf(root: TreeNode, refs: ReadonlyMap<TreeNode, string>, slot: (node: TreeNode) => boolean): TextNode {
+  const slots = new Set<string>()
+  const visit = (node: TreeNode): void => {
+    if (slot(node)) slots.add(refs.get(node) ?? '')
+    node.children.forEach(visit)
+  }
+  visit(root)
+  return acTextTree(root, refs, slots)
+}
+
+/** What a drawn frame is held against: its tree, the box it shows of it, and the whole screenshot's PNG. */
+export type DrawingCheck = { kind: 'screen' | 'component'; platform: Platform; root: TextNode | null; frame: Box; scale: number; screenshot: Buffer; leftOut: LeftOut | null; statusBar: Box | null }
+
+/** A drawn frame held against its screenshot and its tree: the texts, the elements that paint, the regions and the share. */
+export function checkDrawing(drawing: ArtboardDrawing, against: DrawingCheck) {
+  const { kind, platform, root, frame, scale, leftOut, statusBar } = against
+  const drawn = decodePng(drawing.png)
+  const whole = decodePng(against.screenshot)
+  const shot = kind === 'component' ? acCrop(whole, frame, scale) : whole
+  const expected = root === null ? [] : expectedTextsOf(root, frame, platform === 'web')
+  const checked = checkTexts(expected, drawing.texts)
+  const painted = root === null ? { elements: [], slots: [] } : paintedOf(root, frame)
+  // A text in place is glyph edges, a picture slot a labelled box: neither grows a region nor counts
+  // against an element. Where the text's element paints or holds others (a button on the web, whose
+  // words are its own), only the words are set aside: its box would hide its fill and its icon.
+  const paints = new Set(painted.elements.map((element) => element.ref))
+  const quiet = checked.placed.map((entry) => {
+    const { x, y, width, height } = platform === 'web' || paints.has(entry.ref) ? entry.drawn : entry.box
+    return { x: x - 1, y: y - 1, width: width + 2, height: height + 2 }
+  })
+  // A text the tree fades out, not in place in the drawing: looked for only when the screenshot shows it.
+  const fadedRefs = new Set(expected.filter((entry) => entry.faded === true).map((entry) => entry.ref))
+  const faded = [...checked.missing, ...checked.misplaced].filter((finding) => fadedRefs.has(finding.ref))
+  // Where the same words are in place in the same box, the faded one is the copy that sizes it.
+  const isCopy = ({ text, box }: TextFinding): boolean => checked.placed.some((entry) => acWords(entry.text) === acWords(text) && acHolds({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }, box))
+  const diff = diffArtboard({ drawn, shot, scale, leftOut, quiet, slots: painted.slots, elements: painted.elements, faded: faded.filter((finding) => !isCopy(finding)), ...(statusBar === null ? {} : { without: statusBar }) })
+  const unseen = faded.filter((finding) => !diff.shown.includes(finding.ref)).map(({ ref, text, box }) => ({ ref, text, box }))
+  const isUnseen = (finding: TextFinding): boolean => unseen.some((entry) => entry.ref === finding.ref)
+  const texts = { checked: expected.length - unseen.length, unseen, missing: checked.missing.filter((finding) => !isUnseen(finding)), misplaced: checked.misplaced.filter((finding) => !isUnseen(finding)), recoloured: checked.recoloured }
+  // Those past the limit in the tree's order; the largest, first on equal shares.
+  const findings = diff.elements.map(({ ref, paints, box, share: part }) => ({ ref, paints, box, share: part }))
+  return {
+    diff,
+    sizes: { drawn: { width: drawn.width, height: drawn.height }, shot: { width: shot.width, height: shot.height } },
+    texts,
+    share: diff.compared === 0 ? 1 : diff.differing / diff.compared,
+    fills: root === null ? [] : recolouredFills(root, frame, drawing.fills ?? {}),
+    elementsOver: findings.filter((element) => element.share > ARTBOARD_ELEMENT_LIMIT),
+    largest: [...findings].sort((a, b) => b.share - a.share)[0] ?? null,
+    regionsOver: diff.regions.filter((region) => region.area > ARTBOARD_REGION_LIMIT),
+  }
 }
 
 /** The states an app's capture folder holds; none when it was never captured. */
@@ -843,37 +959,17 @@ export async function compareArtboard(options: { hub: string; app: string; state
   rmSync(overlay, { force: true })
   const html = readFileSync(artboard, 'utf8')
   const drawing = await options.render(artboard, options.state, window, design)
-  const drawn = decodePng(drawing.png)
-  const whole = decodePng(readFileSync(screenshot))
-  const shot = entry.kind === 'component' ? acCrop(whole, frame, window.scale) : whole
   const briefLines = brief === null ? null : readBriefTree(brief)
   const slotRefs = new Set((briefLines ?? []).filter((line) => (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null).map((line) => line.ref))
   const textRoot = tree !== null ? acTextTree(tree.root, elementRefs(app.name, record.platform, options.state, tree), slotRefs) : briefLines === null ? null : nodesOfLines(briefLines)
-  const expected = textRoot === null ? [] : expectedTextsOf(textRoot, frame, record.platform === 'web')
-  const checked = checkTexts(expected, drawing.texts)
-  const painted = textRoot === null ? { elements: [], slots: [] } : paintedOf(textRoot, frame)
-  // A text in place is glyph edges, a picture slot a labelled box: neither grows a region nor counts against an element.
-  const quiet = checked.placed.map((entry) => ({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }))
-  // A text the tree fades out, not in place in the drawing: looked for only when the screenshot shows it.
-  const fadedRefs = new Set(expected.filter((entry) => entry.faded === true).map((entry) => entry.ref))
-  const faded = [...checked.missing, ...checked.misplaced].filter((finding) => fadedRefs.has(finding.ref))
-  // Where the same words are in place in the same box, the faded one is the copy that sizes it.
-  const isCopy = ({ text, box }: TextFinding): boolean => checked.placed.some((entry) => acWords(entry.text) === acWords(text) && acHolds({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }, box))
   const statusBar = at.view?.statusBar ?? null
-  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, slots: painted.slots, elements: painted.elements, faded: faded.filter((finding) => !isCopy(finding)), ...(statusBar === null ? {} : { without: statusBar }) })
-  const unseen = faded.filter((finding) => !diff.shown.includes(finding.ref)).map(({ ref, text, box }) => ({ ref, text, box }))
-  const isUnseen = (finding: TextFinding): boolean => unseen.some((entry) => entry.ref === finding.ref)
-  const texts = { checked: expected.length - unseen.length, unseen, missing: checked.missing.filter((finding) => !isUnseen(finding)), misplaced: checked.misplaced.filter((finding) => !isUnseen(finding)), recoloured: checked.recoloured }
+  const { diff, sizes, texts, share, fills, elementsOver, largest, regionsOver } = checkDrawing(drawing, { kind: entry.kind, platform: record.platform, root: textRoot, frame, scale: window.scale, screenshot: readFileSync(screenshot), leftOut, statusBar })
   mkdirSync(path.dirname(overlay), { recursive: true })
   writeFileSync(overlay, encodePng(diff.overlay))
-  const share = diff.compared === 0 ? 1 : diff.differing / diff.compared
   const toDraw = frameToDraw(html, options.state)
-  // Those past the limit in the tree's order; the largest, first on equal shares.
-  const findings = diff.elements.map(({ ref, paints, box, share: part }) => ({ ref, paints, box, share: part }))
-  const elementsOver = findings.filter((element) => element.share > ARTBOARD_ELEMENT_LIMIT)
-  const byShare = [...findings].sort((a, b) => b.share - a.share)
-  const regionsOver = diff.regions.filter((region) => region.area > ARTBOARD_REGION_LIMIT)
   const under = !toDraw && share <= ARTBOARD_TARGET
+  // All the checks but the share's.
+  const held = texts.missing.length === 0 && texts.misplaced.length === 0 && texts.recoloured.length === 0 && fills.length === 0 && elementsOver.length === 0 && regionsOver.length === 0
   return {
     app: app.name,
     state: options.state,
@@ -884,7 +980,7 @@ export async function compareArtboard(options: { hub: string; app: string; state
     overlay,
     scale: window.scale,
     frame,
-    sizes: { drawn: { width: drawn.width, height: drawn.height }, shot: { width: shot.width, height: shot.height } },
+    sizes,
     leftOut,
     ...(statusBar === null ? {} : { statusBar }),
     compared: diff.compared,
@@ -894,13 +990,13 @@ export async function compareArtboard(options: { hub: string; app: string; state
     under,
     toDraw,
     texts,
-    elements: { checked: diff.elements.length, over: elementsOver, limit: ARTBOARD_ELEMENT_LIMIT, largest: byShare[0] ?? null },
+    elements: { checked: diff.elements.length, over: elementsOver, limit: ARTBOARD_ELEMENT_LIMIT, largest, recoloured: fills },
     regions: diff.regions.map((region) => region.box),
     largestRegion: diff.regions[0]?.area ?? 0,
     regionsOver,
     regionLimit: ARTBOARD_REGION_LIMIT,
-    passes: under && texts.missing.length === 0 && texts.misplaced.length === 0 && texts.recoloured.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
-    shareOnly: !toDraw && !under && texts.missing.length === 0 && texts.misplaced.length === 0 && texts.recoloured.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
+    passes: under && held,
+    shareOnly: !toDraw && !under && held,
   }
 }
 
@@ -922,6 +1018,7 @@ export function formatArtboardCompare(result: ArtboardCompare): string {
   const { elements } = result
   lines.push(`  elements that paint: ${elements.checked - elements.over.length} of ${elements.checked} under ${acPercent(elements.limit)} of their box differing`)
   for (const finding of elements.over) lines.push(`  element ${finding.ref} (${finding.paints}) at ${acBox(finding.box)}: ${acPercent(finding.share)} of its box differs: missing, or not drawn as captured`)
+  for (const finding of elements.recoloured) lines.push(`  element ${finding.ref} filled with ${finding.drawnColor}, captured in ${finding.color}`)
   lines.push(
     result.regionsOver.length === 0
       ? `  regions past ${result.regionLimit} pt²: none`

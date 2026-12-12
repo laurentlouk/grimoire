@@ -480,7 +480,7 @@ function drawHome(src) {
   const same = run('--state', 'screens-reminders--default', '--as', 'Today.dc.html')
   eq([same.code, json(same).written, json(same).removed, snapshot(dir)], [0, [], [], before], 'the fixture\'s today is what today writes: filled again, nothing changes')
   const refusals = [
-    [['--state', 'screens-settings--default'], 'the app canvas of garden has no state screens-settings--default: check the id, or run sigma init to draw it', 'an unknown state'],
+    [['--state', 'screens-settings--default'], 'the app canvas of garden has no state screens-settings--default: check the id, or run sigma update to bring the canvas to main', 'an unknown state'],
     [['--state', 'screens-reminders--empty'], 'screens-reminders--empty has no artboard on the app canvas of garden: failed on ios (timeout: never settled)', 'a state sigma could not capture'],
     [['--state', 'atoms-button--primary'], 'atoms-button--primary is a component state of garden: today is a screen\'s artboard', 'a component state'],
     [['--state', 'screens-reminders--default', '--as', 'Main.dc.html'], 'Main.dc.html is already an artboard of the design, changed of sigma://garden/ios/screens-reminders--default: name the copy with --as', 'a name the changed artboard has'],

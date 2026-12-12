@@ -14,7 +14,8 @@
 //      does not depend on the port;
 //    • its owners: the app's own components, when it names them, each with its instance key.
 
-import type { CollectedGradient, GradientStop, TreeNode } from '../../types.ts'
+import { createHash } from 'node:crypto'
+import type { CollectedGradient, GradientStop, SvgMarks, TreeNode } from '../../types.ts'
 import type { RawWebNode } from './collector.ts'
 
 export type WebTreeOptions = {
@@ -34,6 +35,14 @@ const pixels = (text: string | undefined): number | null => {
 
 /** What Tailwind writes as `rounded-full` (`calc(infinity * 1px)`), held to the 9999 the React Native side uses. */
 const FULL_RADIUS = 9999
+
+/** A corner's radius: its pixels, else as CSS writes it (`50%`, an ellipse's `40px 20px`); null for none. */
+const radiusOf = (text: string): number | string | null => {
+  const radius = pixels(text)
+  if (radius !== null) return radius === 0 ? null : Math.min(radius, FULL_RADIUS)
+  const value = text.trim()
+  return value === '' || /^(?:0(?:px|%)?\s*)+$/.test(value) ? null : value
+}
 
 const isTransparent = (color: string | undefined): boolean => {
   const value = (color ?? '').replace(/\s+/g, '')
@@ -82,11 +91,10 @@ const styleOf = (css: Record<string, string>, hasText: boolean): Record<string, 
   const colors = widths.map(([side, width]): [string, string | null] => [side, width === null ? null : css$(`border-${side.toLowerCase()}-color`)])
   setSides(style, 'borderColor', (side) => `border${side}Color`, colors)
 
-  const radii = CORNERS.map(([corner, name]): [string, number | null] => {
-    const radius = pixels(css$(`border-${name}-radius`))
-    return [corner, radius === null || radius === 0 ? null : Math.min(radius, FULL_RADIUS)]
-  })
+  const radii = CORNERS.map(([corner, name]): [string, number | string | null] => [corner, radiusOf(css$(`border-${name}-radius`))])
   setSides(style, 'borderRadius', (corner) => `border${corner}Radius`, radii)
+  // Four equal ellipses in one value: `border-radius` writes the second axis after a slash.
+  if (typeof style['borderRadius'] === 'string') style['borderRadius'] = style['borderRadius'].replace(/\s+/, ' / ')
 
   for (const box of ['padding', 'margin']) {
     const values = SIDES.map((side): [string, number | null] => {
@@ -231,11 +239,28 @@ const imagesOf = (raw: RawWebNode, origin: string): string[] => {
   return [...(raw.src === null ? [] : [raw.src]), ...urls].filter((url) => url !== '' && !url.startsWith('data:')).map((url) => addressOf(url, origin))
 }
 
+/** The svg elements that paint: the others (a group, the svg itself) only hand their colours down. */
+const SVG_PAINTS = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'use'])
+
+/** What an svg element draws: its computed colours, where it paints, and its outline's digest; null for any other element. */
+const svgMarksIn = (raw: RawWebNode): SvgMarks | null => {
+  if (raw.outline === undefined) return null
+  const marks: SvgMarks = {}
+  for (const use of ['fill', 'stroke'] as const) {
+    const value = raw.css[use] ?? ''
+    // A gradient's address holds an id a page may draw anew at each load.
+    if (SVG_PAINTS.has(raw.tag) && value !== '' && value !== 'none') marks[use] = value.startsWith('url(') ? 'url' : value
+  }
+  if (raw.outline !== '') marks.shape = createHash('sha256').update(raw.outline).digest('hex').slice(0, 16)
+  return Object.keys(marks).length === 0 ? null : marks
+}
+
 /** One element the collector read, and everything under it, as the tree contract's node. */
 export function webTreeNode(raw: RawWebNode, options: WebTreeOptions): TreeNode {
   const kept = options.ownComponents === null ? raw.owners : raw.owners.filter((owner) => options.ownComponents?.has(owner.name))
   const images = imagesOf(raw, options.origin)
   const gradients = parseCssGradients(raw.css['background-image'] ?? '')
+  const svg = svgMarksIn(raw)
   return {
     type: raw.tag,
     testID: raw.testID,
@@ -243,6 +268,7 @@ export function webTreeNode(raw: RawWebNode, options: WebTreeOptions): TreeNode 
     style: styleOf(raw.css, raw.text !== null),
     ...(images.length > 0 ? { images } : {}),
     ...(gradients.length > 0 ? { gradients } : {}),
+    ...(svg === null ? {} : { svg }),
     text: raw.text,
     owners: kept.map((owner) => owner.name),
     ownerKeys: kept.map((owner) => owner.key),

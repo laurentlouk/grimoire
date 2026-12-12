@@ -86,7 +86,7 @@ export function today(folderArg: string, options: TodayOptions): TodayResult {
   const uncaptured = canvas.uncaptured.find((candidate) => candidate.id === id)
   if (state === undefined) {
     if (uncaptured !== undefined) throw new DesignError(`${id} has no artboard on the app canvas of ${canvas.app}: ${uncaptured.why}`)
-    throw new DesignError(`the app canvas of ${canvas.app} has no state ${id}: check the id, or run sigma init to draw it`)
+    throw new DesignError(`the app canvas of ${canvas.app} has no state ${id}: check the id, or run sigma update to bring the canvas to main`)
   }
   if (state.kind !== 'screen' || state.artboard === null) throw new DesignError(`${id} is a component state of ${canvas.app}: today is a screen's artboard`)
   const screens = posix.normalize(canvas.screens)

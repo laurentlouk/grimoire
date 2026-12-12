@@ -8,10 +8,12 @@
 //    system/project/    the Design System: tokens, one component per catalog component, fonts, assets
 //    screens/project/   the Design canvas: one artboard per screen state, pages by the code's folders
 //    sigma.json         grimoire's sidecar: per state, its artboard, its tree hash and its source
+//    trees/ trees.json  the tree each frame was drawn from, and what an update starts from (trees.ts)
 
 import type { Catalog } from '../catalog/types.ts'
 import type { DrawBrief } from './brief.ts'
 import type { Box, CollectedTree, ManifestStory, Platform } from '../types.ts'
+import type { PatchSide } from './patch.ts'
 
 /** The caps of the two types (spec D8): a canvas holds 40 pages and 512 files, a Design System 4,080 files. */
 export type CanvasLimits = { pages: number; canvasFiles: number; systemFiles: number }
@@ -36,6 +38,13 @@ export type CanvasInput = {
   commit: string
   /** When the files are written (ISO 8601): the index's `lastChange` and the canvas's `createdOnFiles`. */
   at: string
+  /**
+   * The commit the canvas stands for now, when an update moved it past `commit` (update.ts): said in
+   * `sigma.json` alone, so every file no changed tree reaches keeps its bytes.
+   */
+  upTo?: string
+  /** The device the capture was taken on, as its manifest names it. */
+  device?: string
   catalog: Catalog
   /** The capture's states on `platform`, captured or not. */
   stories: ManifestStory[]
@@ -72,6 +81,10 @@ export type CanvasInput = {
    * cannot keep a frame: a tree that comes back (a PR closed unmerged) gets back what a model drew of it.
    */
   earlier?: () => Iterable<CanvasDrawing>
+  /** The frames corrected with no model (atomic.ts), by `frameKey`: written as drawn. */
+  patched?: ReadonlyMap<string, string>
+  /** The frames corrected that did not pass that check, by `frameKey`: what their briefs start from. */
+  seeds?: ReadonlyMap<string, string>
   limits: CanvasLimits
 }
 
@@ -97,6 +110,16 @@ export type CanvasDrawing = {
   missingImages?: readonly CdnMissing[]
   image?: (file: string) => Buffer | null
 }
+
+/** A state's frame of one kind: a story that is a component's and a screen's has two. */
+export const frameKey = (kind: CanvasState['kind'], id: string): string => `${kind} ${id}`
+
+/**
+ * A frame to draw again that the canvas as it is holds drawn, from a tree it kept: the drawing, in
+ * which file it will be, the two sides of its change (patch.ts), and the state whose screenshot shows it
+ * (a web variant's is its page's).
+ */
+export type CanvasRedraw = { id: string; kind: CanvasState['kind']; drawn: string; file: string; was: PatchSide; is: PatchSide; shot: string; statusBar: Box | null }
 
 /** One file to write, its path relative to the app's design folder (`system/project/tokens.json`). */
 export type CanvasFile = { path: string; bytes: Buffer }
@@ -129,10 +152,14 @@ export type CanvasReport = {
 /** An asset CDN image not copied: its address, why, and the states that show it. */
 export type CdnMissing = { address: string; why: string; states: string[] }
 
-export type CanvasOutput = { files: CanvasFile[]; report: CanvasReport; briefs: DrawBrief[] }
+/** `redraws`: of the frames left to draw, those the last drawing may be corrected for (atomic.ts). */
+export type CanvasOutput = { files: CanvasFile[]; report: CanvasReport; briefs: DrawBrief[]; redraws: CanvasRedraw[] }
 
 /** The file beside `sigma.json` that records each document's publish to Claude Design (publish.ts). */
 export const PUBLISHED_FILE = 'published.json'
+
+/** The system's tokens, as its drawings read them. */
+export const TOKENS_FILE = 'system/project/tokens.css'
 
 /** The folder of the Design System's cover, beside its components': its title card, no component. */
 export const COVER_FOLDER = 'Cover'

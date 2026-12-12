@@ -24,8 +24,10 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { readBuildConfig } from '../config.ts'
 import { declaredStates } from '../declared.ts'
+import { loadTypeScript } from '../deps.ts'
 import type { HubApp } from '../hub.ts'
 import { recaptureSelection, renderingUnreached, someFiles, type DeclaredState, type ReachCatalog, type RecaptureSelection } from '../reach.ts'
+import { showingFiles } from '../reach-names.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
 import { changesSince, textAt, type FileChange } from './repo.ts'
 
@@ -63,8 +65,12 @@ export function selectionNotes(app: string, selection: RecaptureSelection, words
 /** The file's path at the baseline's commit, for a change to a file that existed then. */
 const pathBefore = (change: FileChange): string | null => (change.status === 'A' ? null : change.status === 'R' ? (change.from ?? null) : change.file)
 
-/** What the app's code at HEAD changes against its baseline, recorded at `commit` with `manifest` and `catalog.json` in `dir`. */
-export async function selectAgainstBaseline(app: HubApp, hubDir: string, baseline: { dir: string; commit: string; manifest: Manifest }): Promise<AgainstBaseline> {
+/**
+ * What the app's code at HEAD changes against its baseline, recorded at `commit` with `manifest` and
+ * `catalog.json` in `dir`. `byName`: only the states whose code shows what changed (reach-names.ts),
+ * as an update captures them; the gate and the refresh take every state a changed file reaches.
+ */
+export async function selectAgainstBaseline(app: HubApp, hubDir: string, baseline: { dir: string; commit: string; manifest: Manifest }, options: { byName?: boolean } = {}): Promise<AgainstBaseline> {
   const changes = changesSince(app.root, baseline.commit)
   if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [], declared: [] }
   const files = [...new Set(changes.flatMap((change) => (change.from === undefined || change.status !== 'R' ? [change.file] : [change.from, change.file])))].sort(byCodePoint)
@@ -74,6 +80,7 @@ export async function selectAgainstBaseline(app: HubApp, hubDir: string, baselin
     if (was !== null) before.set(was, IMPORTABLE.test(was) ? (textAt(app.root, baseline.commit, was) ?? '') : '')
   }
   const declared = await declaredStates(app, hubDir)
+  if (options.byName === true) await loadTypeScript()
   const selection = recaptureSelection({
     root: app.root,
     layout: readBuildConfig(app.buildConfig),
@@ -82,6 +89,7 @@ export async function selectAgainstBaseline(app: HubApp, hubDir: string, baselin
     changed: files,
     before,
     current: { declared, platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
+    ...(options.byName === true ? { showing: (graph) => showingFiles(app.root, graph, files, before) } : {}),
   })
   const unaccounted = renderingUnreached(selection.unreached)
   return unaccounted.length === 0 ? { mode: 'recapture', files, selection, declared } : { mode: 'whole', files, selection, unaccounted, declared }

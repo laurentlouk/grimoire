@@ -286,7 +286,7 @@ test('a reference copied from a canvas element resolves to the component that dr
       return [answer.canvas, answer.canvasNote]
     }
     withStates((all) => all.filter((state) => state.id !== 'screens-home--default'))
-    assert.deepEqual(await noteOf(`${home}Home:RCTView/Pill:RCTView`), [null, 'the canvas does not hold screens-home--default: run sigma init again'])
+    assert.deepEqual(await noteOf(`${home}Home:RCTView/Pill:RCTView`), [null, 'the canvas does not hold screens-home--default: run sigma update'])
     withStates((all) => all.map((state) => (state.id === 'screens-home--default' ? { ...state, artboard: '' } : state)))
     assert.deepEqual(await noteOf(`${home}Home:RCTView/Pill:RCTView`), [null, 'the canvas names no artboard for screens-home--default'])
     withStates((all) => all.map((state) => (state.id === 'atoms-pill--time' ? { ...state, component: 7 } : state)))

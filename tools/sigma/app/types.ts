@@ -1,4 +1,4 @@
-import type { BundledAsset, CollectedGradient } from "./paint";
+import type { BundledAsset, CollectedGradient, SvgMarks } from "./paint";
 
 /**
  * Shared shapes of a Sigma capture on React Native.
@@ -35,6 +35,8 @@ export type TreeNode = {
   gradients?: CollectedGradient[];
   /** The app's own image the element draws (a texture). Absent when none. */
   asset?: BundledAsset;
+  /** What an element inside an svg draws: its colours and its outline. Absent on any other. */
+  svg?: SvgMarks;
   /** Concatenated text of the element's text children, when it has any. */
   text: string | null;
   /** Composite components from the story root down to this element. */

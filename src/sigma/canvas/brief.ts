@@ -26,7 +26,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import path from 'node:path'
 import { SECRET_PATTERNS } from '../data/pii.ts'
 import { elementRefs } from '../refs.ts'
-import type { Box, CollectedTree, Platform, TreeNode } from '../types.ts'
+import type { Box, CollectedTree, Platform, SvgMarks, TreeNode } from '../types.ts'
 
 /** The rows and columns the compare leaves out, in points: the status bar and the home indicator. */
 export type LeftOut = { top: number; right: number; bottom: number; left: number; from: 'safe area view' | 'given' }
@@ -47,6 +47,8 @@ export type BriefNode = {
   /** The app's own image the element draws, as the system holds it; null when it holds none. */
   asset?: { name: string; resizeMode: string; file: string | null }
   gradients?: TreeNode['gradients']
+  /** What an element inside an svg paints with: its colours, its outline being in the code. */
+  svg?: Omit<SvgMarks, 'shape'>
   children: BriefNode[]
 }
 
@@ -66,6 +68,8 @@ export type DrawBrief = {
   leftOut: LeftOut | null
   /** The state whose screenshot shows the frame, when it is not its own: a web variant's page (spec 2026-12-11-sigma-web-canvas W4). */
   capturedIn?: string
+  /** On the web, a component's: the colour its page draws behind it, which no element of its tree says. */
+  backdrop?: string
   /** On the web: the browser window the page was laid out in; the frame is the whole page, as tall as it is. */
   viewport?: { width: number; height: number }
   /** The system as the artboard links it: its folder, its stylesheet, its fonts and images. */
@@ -96,6 +100,7 @@ export type BriefIndex = {
   leftOut: LeftOut | null
   statusBar?: Box
   viewport?: DrawBrief['viewport']
+  backdrop?: string
   overlay: string
   seed: string | null
   read: { file: string; what: string; lines: number }[]
@@ -118,6 +123,7 @@ export type BriefLine = {
   images?: BriefNode['images']
   asset?: BriefNode['asset']
   gradients?: BriefNode['gradients']
+  svg?: BriefNode['svg']
 }
 
 /** The lines of source a brief quotes at most from each declaration; past it, the head and the JSX it returns. */
@@ -214,6 +220,8 @@ export function briefOf(input: {
   refs?: ReadonlyMap<TreeNode, string>
   /** The state whose screenshot shows the frame, when it is not `state`. */
   capturedIn?: string
+  /** The colour the page draws behind a web component. */
+  backdrop?: string
 }): DrawBrief {
   const refs = input.refs ?? elementRefs(input.app, input.platform, input.state, input.tree)
   const sources: Record<string, string> = {}
@@ -234,6 +242,8 @@ export function briefOf(input: {
       out.asset = { name: node.asset.file, resizeMode: node.asset.resizeMode, file: held === null ? null : `${input.base}${held}` }
     }
     if (node.gradients !== undefined && node.gradients.length > 0) out.gradients = node.gradients
+    const { shape: _shape, ...colours } = node.svg ?? {}
+    if (Object.keys(colours).length > 0) out.svg = colours
     out.children = node.children.map(walk)
     return out
   }
@@ -248,6 +258,7 @@ export function briefOf(input: {
     frame: { ...input.frame, scale: input.tree.window.scale },
     leftOut: input.kind === 'screen' && input.platform !== 'web' ? safeAreaInsetsOf(input.tree) : null,
     ...(input.capturedIn === undefined ? {} : { capturedIn: input.capturedIn }),
+    ...(input.backdrop === undefined ? {} : { backdrop: input.backdrop }),
     ...(input.platform === 'web' && input.tree.window.viewport !== undefined ? { viewport: input.tree.window.viewport } : {}),
     system: { base: input.base, tokens: `${input.base}tokens.css`, fonts: input.fonts, images: input.images },
     tree,
@@ -473,6 +484,7 @@ export function treeLinesOf(tree: BriefNode): BriefLine[] {
     if (node.images !== undefined) line.images = node.images
     if (node.asset !== undefined) line.asset = node.asset
     if (node.gradients !== undefined) line.gradients = node.gradients
+    if (node.svg !== undefined) line.svg = node.svg
     lines.push(line)
     for (const child of node.children) visit(child, depth + 1, node.owners)
   }
@@ -497,18 +509,42 @@ function followedPath(file: string): string {
  */
 export const inCaptureImages = (captureDir: string, file: string): boolean => path.join(followedPath(path.dirname(path.resolve(file))), path.basename(file)).startsWith(followedPath(path.join(captureDir, 'images')) + path.sep)
 
+/** The screenshots the draw folder's `pictures.json` lists, kept for the model pass; none when it lists none. */
+export function keptPicturesOf(captureDir: string): string[] {
+  try {
+    const read = JSON.parse(readFileSync(keptPicturesFileOf(captureDir), 'utf8')) as { pictures?: unknown }
+    return Array.isArray(read.pictures) ? read.pictures.filter((file): file is string => typeof file === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Deletes the pictures and clips a capture left in `captureDir`, but the files `keep` names, and the
+ * folders left empty (spec D1: no picture is kept past what draws from it); the files kept, sorted.
+ */
+export function dropPictures(captureDir: string, keep: ReadonlySet<string>): string[] {
+  const kept: string[] = []
+  const visit = (dir: string): void => {
+    if (!existsSync(dir)) return
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const at = path.join(dir, entry.name)
+      if (entry.isDirectory()) visit(at)
+      else if (keep.has(at)) kept.push(at)
+      else rmSync(at, { force: true })
+    }
+    if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true })
+  }
+  for (const folder of ['images', 'clips']) visit(path.join(captureDir, folder))
+  return kept.sort()
+}
+
 /**
  * Lists `files` in the draw folder's `pictures.json`, with what it lists already: each a screenshot of
  * the capture folder's `images/`, kept for the model pass until `sigma init --cleanup`.
  */
 export function listKeptPictures(captureDir: string, files: Iterable<string>): string[] {
-  const listed = new Set<string>()
-  try {
-    const read = JSON.parse(readFileSync(keptPicturesFileOf(captureDir), 'utf8')) as { pictures?: unknown }
-    for (const file of Array.isArray(read.pictures) ? read.pictures : []) if (typeof file === 'string') listed.add(file)
-  } catch {
-    // None listed yet.
-  }
+  const listed = new Set(keptPicturesOf(captureDir))
   for (const file of files) if (inCaptureImages(captureDir, file)) listed.add(file)
   const pictures = [...listed].sort()
   if (pictures.length === 0) return []
@@ -565,6 +601,7 @@ export function writeBriefs(app: { root: string; captureDir: string }, designDir
       leftOut: brief.leftOut,
       ...(brief.statusBar === undefined || brief.statusBar === null ? {} : { statusBar: brief.statusBar }),
       ...(brief.viewport === undefined ? {} : { viewport: brief.viewport }),
+      ...(brief.backdrop === undefined ? {} : { backdrop: brief.backdrop }),
       overlay: overlayFileOf(app.captureDir, brief.state),
       seed: brief.seed === null ? null : path.join(folder, 'seed.html'),
       read: files.map((file) => ({ file: path.join(folder, file.name), what: file.what, lines: lineCount(file.text) })),

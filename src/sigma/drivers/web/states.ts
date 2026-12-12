@@ -18,7 +18,7 @@
 
 import type { SigmaWebCaptureConfig, WebViewport } from '../../config.ts'
 import { type DataInput, dataSourceId, isDataSource, redirectSeamOf, replayedSources, type ReplayedSource } from '../../data/data-config.ts'
-import { discoverPages, type DiscoveredPage } from '../../setup/discover.ts'
+import { discoverPages, withPaths, type DiscoveredPage } from '../../setup/discover.ts'
 import type { DataSource } from '../../setup/types.ts'
 
 /** A data scenario as the capture config names it: the pages it is captured on, each with the values of its dynamic segments. */
@@ -175,9 +175,10 @@ export function planWebStates(input: PlanInput): WebStatePlan {
  * sources it replays: what `sigma capture` captures, and what the gate reads to tell a new page's
  * states from a gone one's.
  */
-export function webPlanOf(appRoot: string, config: Pick<SigmaWebCaptureConfig, 'locales' | 'viewports' | 'exclude' | 'data'>, data: DataInput | null, warn: (line: string) => void): { plan: WebStatePlan; replayed: ReplayedSource[] } {
-  const { pages, dataSources } = discoverPages(appRoot)
+export function webPlanOf(appRoot: string, config: Pick<SigmaWebCaptureConfig, 'locales' | 'viewports' | 'exclude' | 'data' | 'paths'>, data: DataInput | null, warn: (line: string) => void): { plan: WebStatePlan; replayed: ReplayedSource[] } {
+  const { pages, dataSources, router } = discoverPages(appRoot)
+  if (router !== 'vite-html' && (config.paths ?? []).length > 0) throw new Error("the capture config's paths are for a Vite app's client router: this app's pages are its files")
   const replayed = replayedSources(dataSources, data, warn)
   const replay = { sources: replayed.map((source) => source.id), scenarios: config.data?.scenarios ?? [] }
-  return { plan: planWebStates({ pages, dataSources, locales: config.locales, viewports: config.viewports, exclude: config.exclude, replay }), replayed }
+  return { plan: planWebStates({ pages: withPaths(pages, config.paths ?? []), dataSources, locales: config.locales, viewports: config.viewports, exclude: config.exclude, replay }), replayed }
 }

@@ -217,6 +217,18 @@ test('webTreeNode maps a box to the React Native keys the board reads: equal sid
   })
 })
 
+test('webTreeNode says what an svg element paints with and a digest of its outline, a group only its outline', () => {
+  const path = (fill, d) => raw({ tag: 'path', outline: `d=${d}` }, { fill, stroke: 'none' })
+  const icon = (fill, d = 'M18 6 6 18') => webTreeNode(raw({ tag: 'svg', outline: 'viewBox=0 0 24 24', children: [path(fill, d)] }, { fill: 'rgb(0, 0, 0)', stroke: 'none' }), OPTIONS)
+  const black = icon('rgb(0, 0, 0)')
+  assert.deepEqual([Object.keys(black.svg), black.children[0].svg.fill, Object.keys(black.children[0].svg)], [['shape'], 'rgb(0, 0, 0)', ['fill', 'shape']])
+  assert.match(black.children[0].svg.shape, /^[0-9a-f]{16}$/)
+  assert.deepEqual(icon('rgb(27, 23, 252)').children[0].svg, { fill: 'rgb(27, 23, 252)', shape: black.children[0].svg.shape }, 'another colour, the same outline')
+  assert.notEqual(icon('rgb(0, 0, 0)', 'M0 0h24').children[0].svg.shape, black.children[0].svg.shape, 'another path, another outline')
+  assert.equal(icon('url("#r1:gradient") rgb(0, 0, 0)').children[0].svg.fill, 'url', "a gradient's id, drawn anew at each load, is no change")
+  assert.equal('svg' in webTreeNode(raw({ tag: 'p' }), OPTIONS), false)
+})
+
 test("webTreeNode gives a text element its text style and colour, and a box without text neither", () => {
   const heading = raw(
     { tag: 'h1', text: 'Contact', owners: [{ name: 'Page', key: 2 }] },
@@ -253,6 +265,15 @@ test("webTreeNode keeps a text's font smoothing when the page sets one, and leav
   assert.deepEqual(webTreeNode(raw({ tag: 'p', text: 'Hi' }, { '-webkit-font-smoothing': 'antialiased' }), OPTIONS).style, { ...ink, fontSmoothing: 'antialiased' })
   assert.deepEqual(webTreeNode(raw({ tag: 'p', text: 'Hi' }), OPTIONS).style, ink)
   assert.deepEqual(webTreeNode(raw({}, { '-webkit-font-smoothing': 'antialiased' }), OPTIONS).style, {})
+})
+
+test("a radius that is a share of the box, or an ellipse's, is kept as CSS writes it: a circle is no square", () => {
+  const corners = (...radii) => Object.fromEntries(['top-left', 'top-right', 'bottom-right', 'bottom-left'].map((corner, index) => [`border-${corner}-radius`, radii[index] ?? radii[0]]))
+  const styleOf = (...radii) => webTreeNode(raw({ tag: 'div' }, corners(...radii)), OPTIONS).style
+  assert.deepEqual(styleOf('50%'), { borderRadius: '50%' })
+  assert.deepEqual(styleOf('40px 20px'), { borderRadius: '40px / 20px' })
+  assert.deepEqual(styleOf('50% 20%', '8px', '0px', '0%'), { borderTopLeftRadius: '50% 20%', borderTopRightRadius: 8 })
+  assert.deepEqual(styleOf('0px'), {})
 })
 
 test('webTreeNode keeps sides that differ apart, and names images and gradients, same-origin addresses as paths', () => {

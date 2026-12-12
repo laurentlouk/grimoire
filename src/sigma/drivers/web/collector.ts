@@ -15,6 +15,10 @@
 //  rendered, in a development build. Both are read, so a page's server components own its
 //  elements too.
 //
+//  React draws the whole document in some apps (Next), and only what is inside an element of it in
+//  others (Vite's `#root`). There, the page's own elements come from the DOM, down to each element
+//  React draws in, whose content is that root's fibers.
+//
 //  The script is this file's `installSigmaCollector`, sent as its source: it uses nothing from
 //  outside its own body. What it returns is mapped to the tree contract in Node (tree.ts).
 
@@ -81,11 +85,13 @@ export type RawWebNode = {
   box: { x: number; y: number; width: number; height: number }
   /** An image's `currentSrc`; null for any other element. */
   src: string | null
+  /** An svg element's outline, as its attributes write it; absent on any other. Its computed `fill` and `stroke` are in `css`. */
+  outline?: string
   children: RawWebNode[]
 }
 
 export type RawCollection = {
-  /** The `<html>` element of the document's root; null when React committed none. */
+  /** The `<html>` element, of the document's root or of the page a root is mounted in; null when React committed none. */
   root: RawWebNode | null
   /** The renderer that drew it: `bundleType` 1 in a development build, 0 in production. */
   renderer: { bundleType: number; version: string } | null
@@ -94,9 +100,11 @@ export type RawCollection = {
 /** The slice of the page's globals the collector touches (Sigma's sources have no DOM types). */
 type ElementLike = {
   localName: string
+  namespaceURI?: string | null
   getAttribute(name: string): string | null
   getBoundingClientRect(): { x: number; y: number; width: number; height: number }
   childNodes: ArrayLike<{ nodeType: number; nodeValue: string | null }>
+  children: ArrayLike<ElementLike>
   currentSrc?: string
   src?: string
 }
@@ -111,7 +119,7 @@ type FiberLike = {
 type RootLike = { containerInfo?: unknown; current: FiberLike }
 type Renderer = { bundleType?: unknown; version?: unknown }
 type PageGlobal = {
-  document: unknown
+  document: { documentElement: ElementLike }
   scrollX: number
   scrollY: number
   getComputedStyle(element: ElementLike): { getPropertyValue(name: string): string }
@@ -148,6 +156,7 @@ export function installSigmaCollector(page: PageGlobal, properties: string[]): v
   const HOST = 5
   const HOST_SINGLETON = 27
   const COMPOSITE = [0, 1, 11, 14, 15]
+  const SVG_OUTLINE = ['viewBox', 'd', 'points', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height', 'transform', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'fill-rule', 'opacity', 'fill-opacity', 'stroke-opacity']
   const SKIPPED_TAGS = ['head', 'script', 'style', 'link', 'meta', 'title', 'noscript', 'template', 'base']
 
   const nameOf = (type: unknown): string | null => {
@@ -187,6 +196,30 @@ export function installSigmaCollector(page: PageGlobal, properties: string[]): v
       return squashed === '' ? null : squashed
     }
 
+    /** The element as the page draws it, its children to come; null for one that draws nothing. */
+    const nodeOf = (element: ElementLike, owners: RawOwner[]): RawWebNode | null => {
+      if (SKIPPED_TAGS.includes(element.localName)) return null
+      const computed = page.getComputedStyle(element)
+      if (computed.getPropertyValue('display') === 'none') return null
+      const css: Record<string, string> = {}
+      for (const property of properties) css[property] = computed.getPropertyValue(property)
+      const isSvg = element.namespaceURI === 'http://www.w3.org/2000/svg'
+      if (isSvg) for (const property of ['fill', 'stroke']) css[property] = computed.getPropertyValue(property)
+      const rect = element.getBoundingClientRect()
+      return {
+        tag: element.localName,
+        testID: element.getAttribute('data-testid'),
+        className: element.getAttribute('class'),
+        css,
+        text: ownText(element),
+        owners,
+        box: { x: round(rect.x + page.scrollX), y: round(rect.y + page.scrollY), width: round(rect.width), height: round(rect.height) },
+        src: element.localName === 'img' ? element.currentSrc || element.src || null : null,
+        ...(isSvg ? { outline: SVG_OUTLINE.flatMap((name) => (element.getAttribute(name) === null ? [] : [`${name}=${element.getAttribute(name)}`])).join(' ') } : {}),
+        children: [],
+      }
+    }
+
     const walk = (first: FiberLike | null, owners: RawOwner[], out: RawWebNode[]): void => {
       for (let fiber = first; fiber; fiber = fiber.sibling) visit(fiber, owners, out)
     }
@@ -203,23 +236,8 @@ export function installSigmaCollector(page: PageGlobal, properties: string[]): v
       }
       if (fiber.tag === HOST || fiber.tag === HOST_SINGLETON) {
         const element = fiber.stateNode as ElementLike | null
-        if (element === null || SKIPPED_TAGS.includes(element.localName)) return
-        const computed = page.getComputedStyle(element)
-        if (computed.getPropertyValue('display') === 'none') return
-        const css: Record<string, string> = {}
-        for (const property of properties) css[property] = computed.getPropertyValue(property)
-        const rect = element.getBoundingClientRect()
-        const node: RawWebNode = {
-          tag: element.localName,
-          testID: element.getAttribute('data-testid'),
-          className: element.getAttribute('class'),
-          css,
-          text: ownText(element),
-          owners,
-          box: { x: round(rect.x + page.scrollX), y: round(rect.y + page.scrollY), width: round(rect.width), height: round(rect.height) },
-          src: element.localName === 'img' ? element.currentSrc || element.src || null : null,
-          children: [],
-        }
+        const node = element === null ? null : nodeOf(element, owners)
+        if (node === null) return
         out.push(node)
         walk(fiber.child, owners, node.children)
         return
@@ -227,14 +245,40 @@ export function installSigmaCollector(page: PageGlobal, properties: string[]): v
       walk(fiber.child, owners, out)
     }
 
-    const committed = [...roots.entries()].filter(([root]) => root.current.child !== null)
-    const documentRoot = committed.find(([root]) => root.containerInfo === page.document)
-    if (documentRoot === undefined) return { root: null, renderer: null }
-    const [root, rendererId] = documentRoot
-    const found: RawWebNode[] = []
-    walk(root.current.child, [], found)
-    const html = found.find((node) => node.tag === 'html') ?? found[0] ?? null
-    const renderer = renderers.get(rendererId)
+    /** The page's own elements: from the DOM, down to each element a root draws in. One React made elsewhere (a portal's) is its root's. */
+    const drawnIn = (element: ElementLike, rootIn: ReadonlyMap<unknown, RootLike>, reached: RootLike[]): RawWebNode | null => {
+      if (Object.keys(element).some((key) => key.startsWith('__reactFiber$'))) return null
+      const node = nodeOf(element, [])
+      if (node === null) return null
+      const root = rootIn.get(element)
+      if (root !== undefined) {
+        reached.push(root)
+        walk(root.current.child, [], node.children)
+        return node
+      }
+      for (const child of Array.from(element.children)) {
+        const inner = drawnIn(child, rootIn, reached)
+        if (inner !== null) node.children.push(inner)
+      }
+      return node
+    }
+
+    const committed = [...roots.keys()].filter((root) => root.current.child !== null)
+    const documentRoot = committed.find((root) => root.containerInfo === page.document)
+    let html: RawWebNode | null = null
+    let drawer = documentRoot
+    if (documentRoot !== undefined) {
+      const found: RawWebNode[] = []
+      walk(documentRoot.current.child, [], found)
+      html = found.find((node) => node.tag === 'html') ?? found[0] ?? null
+    } else {
+      const reached: RootLike[] = []
+      const whole = drawnIn(page.document.documentElement, new Map(committed.map((root) => [root.containerInfo, root])), reached)
+      drawer = reached[0]
+      if (drawer !== undefined) html = whole
+    }
+    if (drawer === undefined) return { root: null, renderer: null }
+    const renderer = renderers.get(roots.get(drawer) as number)
     return {
       root: html,
       renderer: renderer === undefined ? null : { bundleType: typeof renderer.bundleType === 'number' ? renderer.bundleType : -1, version: typeof renderer.version === 'string' ? renderer.version : '' },
