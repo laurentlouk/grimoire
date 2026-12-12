@@ -176,19 +176,28 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
 
   // Fonts and bundled images, copied once each.
   const fonts: CanvasFontFace[] = catalog.tokens.fonts.map((font) => ({ file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs }))
+  // One copy per file: the faces of a variable font share theirs.
   const fontNames = new Set<string>()
+  const fontNameOf = new Map<string, string>()
   const systemFonts = catalog.tokens.fonts.flatMap((font) => {
     const bytes = input.fonts.get(font.file)
     if (!(bytes instanceof Buffer)) return []
-    let name = path.posix.basename(font.file)
-    for (let suffix = 2; fontNames.has(name); suffix++) name = `${path.posix.basename(font.file, path.posix.extname(font.file))}-${suffix}${path.posix.extname(font.file)}`
-    fontNames.add(name)
+    let name = fontNameOf.get(font.file) ?? path.posix.basename(font.file)
+    if (!fontNameOf.has(font.file)) {
+      for (let suffix = 2; fontNames.has(name); suffix++) name = `${path.posix.basename(font.file, path.posix.extname(font.file))}-${suffix}${path.posix.extname(font.file)}`
+      fontNames.add(name)
+      fontNameOf.set(font.file, name)
+    }
     return [{ family: font.family, file: `fonts/${name}`, weight: font.weight, italic: font.italic, bytes }]
   })
-  const fontsLeftOut = catalog.tokens.fonts.flatMap((font) => {
-    const why = input.fonts.get(font.file)
-    return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
-  })
+  const fontsLeftOut = [
+    ...new Set(
+      catalog.tokens.fonts.flatMap((font) => {
+        const why = input.fonts.get(font.file)
+        return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
+      }),
+    ),
+  ]
   const imageFiles = new Map([...input.assets].flatMap(([name, held]) => (held === null ? [] : [[name, held.bytes] as const])))
   // The asset CDN's images: one file per content, named by its hash; the rest are named with why.
   const cdnFiles = new Map<string, Buffer>()

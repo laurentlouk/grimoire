@@ -10655,6 +10655,7 @@ const WEB_CSS_PROPERTIES = [
   'line-height',
   'letter-spacing',
   'box-shadow',
+  '-webkit-font-smoothing',
 ]
 
 /** The collector itself: runs in the page, before the app's scripts. Self-contained by design. */
@@ -10894,6 +10895,9 @@ const styleOf = (css, hasText) => {
     if (lineHeight !== null) style['lineHeight'] = lineHeight
     const letterSpacing = pixels(css$('letter-spacing'))
     if (letterSpacing !== null && letterSpacing !== 0) style['letterSpacing'] = letterSpacing
+    // How the page smooths its type (macOS draws it heavier without antialiased): the browser's default left out.
+    const smoothing = css$('-webkit-font-smoothing')
+    if (smoothing !== '' && smoothing !== 'auto') style['fontSmoothing'] = smoothing
   }
 
   const opacity = Number(css$('opacity'))
@@ -14753,7 +14757,8 @@ function systemFiles(input) {
     text('components/bundle.js', bundleJs(input)),
     ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component, input.improvements)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
     text(`components/${COVER_FOLDER}/preview.html`, coverHtml(input, tables)),
-    ...input.fonts.map((font) => ({ path: font.file, bytes: font.bytes })),
+    // A file once, however many faces name it.
+    ...[...new Map(input.fonts.map((font) => [font.file, font.bytes])).entries()].map(([file, bytes]) => ({ path: file, bytes })),
     ...input.images.map((image) => ({ path: `assets/Images/${image.name}`, bytes: image.bytes })),
   ]
   if (input.images.length > 0) files.push(text('assets/Images/README.md', `# Images\n\nThe app's bundled images, copied as they are. An artboard paints them as its elements' backgrounds.\n`))
@@ -14927,19 +14932,28 @@ function writeCanvas(input) {
 
   // Fonts and bundled images, copied once each.
   const fonts = catalog.tokens.fonts.map((font) => ({ file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs }))
+  // One copy per file: the faces of a variable font share theirs.
   const fontNames = new Set()
+  const fontNameOf = new Map()
   const systemFonts = catalog.tokens.fonts.flatMap((font) => {
     const bytes = input.fonts.get(font.file)
     if (!(bytes instanceof Buffer)) return []
-    let name = path.posix.basename(font.file)
-    for (let suffix = 2; fontNames.has(name); suffix++) name = `${path.posix.basename(font.file, path.posix.extname(font.file))}-${suffix}${path.posix.extname(font.file)}`
-    fontNames.add(name)
+    let name = fontNameOf.get(font.file) ?? path.posix.basename(font.file)
+    if (!fontNameOf.has(font.file)) {
+      for (let suffix = 2; fontNames.has(name); suffix++) name = `${path.posix.basename(font.file, path.posix.extname(font.file))}-${suffix}${path.posix.extname(font.file)}`
+      fontNames.add(name)
+      fontNameOf.set(font.file, name)
+    }
     return [{ family: font.family, file: `fonts/${name}`, weight: font.weight, italic: font.italic, bytes }]
   })
-  const fontsLeftOut = catalog.tokens.fonts.flatMap((font) => {
-    const why = input.fonts.get(font.file)
-    return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
-  })
+  const fontsLeftOut = [
+    ...new Set(
+      catalog.tokens.fonts.flatMap((font) => {
+        const why = input.fonts.get(font.file)
+        return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
+      }),
+    ),
+  ]
   const imageFiles = new Map([...input.assets].flatMap(([name, held]) => (held === null ? [] : [[name, held.bytes]])))
   // The asset CDN's images: one file per content, named by its hash; the rest are named with why.
   const cdnFiles = new Map()
@@ -15375,8 +15389,10 @@ function webFontsOf(trees) {
   const fonts = new Map()
   for (const tree of trees) {
     for (const font of tree.web?.fonts ?? []) {
-      const token = fonts.get(font.file) ?? { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: [], use: { count: {}, components: [], stories: [] } }
-      fonts.set(font.file, token)
+      // One token per face the page loaded: a variable font's one file is several faces, one per weight.
+      const key = `${font.family}\n${font.weight}\n${font.italic}\n${font.file}`
+      const token = fonts.get(key) ?? { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: [], use: { count: {}, components: [], stories: [] } }
+      fonts.set(key, token)
       const set = hashNodes(tree.root).filter((node) => node.text !== null && node.style['fontFamily'] === font.family && Number.parseInt(String(node.style['fontWeight'] ?? '400'), 10) === font.weight && (node.style['fontStyle'] === 'italic') === font.italic).length
       if (set === 0) continue
       token.use.count['web'] = (token.use.count['web'] ?? 0) + set
@@ -21453,4 +21469,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 6b6daabf1fba9d9f4a4bdc5ad3da13a79d38fdccfbc46af45aaa79ace659169a · body e984a1a0949d40c478bb104afe25f63446ead34cc247b1a4269c201b0b9a5cac · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 78ac750471cddf7495176a7324ef6e89d2a2d7df5f5038bafa9819008a7b7136 · body f2e158229acb6d71d8dbfe8def3d4bfa9e67e7eedaafcbb7c3031fddd89528df · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
