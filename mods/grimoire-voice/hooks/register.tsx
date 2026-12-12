@@ -13,9 +13,10 @@
 //   - What speaks is the natural voice once it is installed in the user's voice folder: Kitten
 //     (KittenTTS 2 Mini, as Grace until another is picked). The Mac's own voice ($.audio.speak) reads
 //     before, and any reply the natural voice cannot make (spec D4). The first time voice turns on,
-//     the person is asked before Kitten's download (about 300 MB); someone Kokoro read to (before
-//     0.5.0) is asked once, told Kokoro is gone. A no is kept and never asked again, and `/talk setup`
-//     asks on demand. The install (engine/setup.mjs) runs as a child of the
+//     the person is asked, in one question, before grimoire's default install: Kitten's download
+//     (about 300 MB), then Parakeet's (the ears, about 640 MB), Kitten's alone when Parakeet is on
+//     disk already; someone Kokoro read to (before 0.5.0) is asked once, told Kokoro is gone. A no is
+//     kept and never asked again; `/talk setup` and `/talk setup parakeet` ask on demand. The install (engine/setup.mjs) runs as a child of the
 //     session, its progress on the status line, while the Mac voice speaks.
 //   - `/talk voices` lists the voices and `/talk use <name>` picks one for every session and plays a
 //     sample (spec D11).
@@ -70,7 +71,12 @@ import {
   argument,
   ASK_NO,
   ASK_YES,
+  askFirst,
   askKitten,
+  DOWNLOADING_BOTH,
+  FIRST_NO,
+  FIRST_YES,
+  NO_BOTH,
   BAND_FAST_MS,
   BAND_OFF,
   BAND_SLOW_MS,
@@ -461,27 +467,40 @@ function install($: EngineInterface, s: Settings): Promise<void> {
 // The question before the natural voice's download, and what follows the answer: a yes starts the
 // install; a no is kept for every session. Asked of someone Kokoro read to, it says Kokoro is gone,
 // and either answer leaves Kokoro behind, so it is asked once. A dialog closed without an answer
-// keeps nothing.
-async function offer($: EngineInterface, s: Settings, wasKokoro = false): Promise<string> {
+// keeps nothing. With `withEars` (the first time, Parakeet not on disk), the one question asks for
+// the ears too, and a yes installs Parakeet once Kitten's install has ended, whatever its outcome:
+// one install at a time keeps the status line to one progress, and the voice is ready first.
+async function offer($: EngineInterface, s: Settings, wasKokoro = false, withEars = false): Promise<string> {
   const folder = tilde(kittenFolder(s.vh), s.home)
+  const [question, yes, no] = withEars
+    ? [askFirst(folder, tilde(parakeetFolder(s.vh), s.home)), FIRST_YES, FIRST_NO]
+    : [askKitten(folder, wasKokoro ? tilde(kokoroFolder(s.vh), s.home) : undefined), ASK_YES, ASK_NO]
   let answer: string
   try {
-    answer = await $.ui.ask(askKitten(folder, wasKokoro ? tilde(kokoroFolder(s.vh), s.home) : undefined), { options: [ASK_YES, ASK_NO], header: 'Voice' })
+    answer = await $.ui.ask(question, { options: [yes, no], header: 'Voice' })
   } catch {
     return 'Nothing was downloaded.'
   }
   if (wasKokoro) await $.store.set('engine', 'say')
-  if (answer !== ASK_YES) {
+  if (answer !== yes) {
     await $.store.set('kittenAnswer', 'no')
-    return `The Mac voice reads replies; /${COMMAND} setup offers the natural voice again.`
+    return withEars ? NO_BOTH : `The Mac voice reads replies; /${COMMAND} setup offers the natural voice again.`
   }
   await $.store.set('kittenAnswer', 'yes')
-  void install($, s).catch(() => {})
-  return 'The natural voice (Grace, from Kitten) is downloading; the Mac voice reads replies until it is ready.'
+  const voice = install($, s).catch(() => {})
+  if (!withEars) return 'The natural voice (Grace, from Kitten) is downloading; the Mac voice reads replies until it is ready.'
+  // Parakeet may have come meanwhile (another session's /talk setup parakeet): not downloaded again
+  void voice
+    .then(async () => {
+      if (!(await $.fs.exists(parakeetMarker(s.vh)))) await installEars($, s)
+    })
+    .catch(() => {})
+  return DOWNLOADING_BOTH
 }
 
 // The first time voice turns on: asked unless Kitten reads replies, an install runs, or the question
-// was answered: Kitten's, or Kokoro's with a no before Kitten came. Someone Kokoro read to is asked
+// was answered: Kitten's, or Kokoro's with a no before Kitten came. The question asks for Parakeet
+// too unless it is on disk or being installed. Someone Kokoro read to is asked
 // once more, whatever they answered: Kokoro no longer reads. With Kitten already on disk, nothing is
 // asked: Kitten reads from now on, and they are told so.
 async function firstTime($: EngineInterface): Promise<string> {
@@ -494,7 +513,8 @@ async function firstTime($: EngineInterface): Promise<string> {
     return ` ${KOKORO_GONE_KITTEN_READS(s.kittenVoice, tilde(kokoroFolder(s.vh), s.home))}`
   }
   if (kitten !== undefined || kokoro === 'no') return ''
-  return ` ${await offer($, s)}`
+  const withEars = !installingEars && !(await $.fs.exists(parakeetMarker(s.vh)))
+  return ` ${await offer($, s, false, withEars)}`
 }
 
 // `/talk setup`: asks again, whatever was answered before. The natural voice already installed is not

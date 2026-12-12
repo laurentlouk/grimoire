@@ -305,6 +305,7 @@ It decides nothing itself, and grimoire works the same without it. To install it
 
 An optional plugin in this marketplace, **Mac only**: [`mods/grimoire-voice`](mods/grimoire-voice/README.md). Each of Claude's replies ends with a short paragraph written to be heard, and the Mac reads it aloud.
 
+- The first time it turns on, it asks once before it downloads grimoire's default install, the natural voice (KittenTTS 2 Mini) and the ears (NVIDIA's Parakeet), into your voice folder.
 - `/talk read` turns it on for a session; `/talk off` turns it off. The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice` command.
 - Code, paths and markup are never read out.
 - Typing a prompt stops the voice.
@@ -457,3 +458,5 @@ What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 ## 📄 License
 
 [MIT](LICENSE)
+
+grimoire-voice downloads models and Python packages that are not part of grimoire and keep their own licences (the video engine speaks with the same Kitten): KittenTTS 2 Mini (Apache 2.0) and NVIDIA's Parakeet TDT 0.6B v3 (CC BY 4.0), among others. The list, with Parakeet's attribution: [grimoire-voice's licences](mods/grimoire-voice/README.md#licences).
