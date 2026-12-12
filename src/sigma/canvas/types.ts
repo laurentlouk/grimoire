@@ -110,3 +110,6 @@ export type CanvasOutput = { files: CanvasFile[]; report: CanvasReport; briefs: 
 
 /** The file beside `sigma.json` that records each document's publish to Claude Design (publish.ts). */
 export const PUBLISHED_FILE = 'published.json'
+
+/** The folder of the Design System's cover, beside its components': its title card, no component. */
+export const COVER_FOLDER = 'Cover'

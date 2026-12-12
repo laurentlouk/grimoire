@@ -73,10 +73,12 @@ test('a component no captured story draws is left out of the Design System sent:
     write(path.join(design, 'system/project/components', name, 'README.md'), `# ${name}\n`)
     write(path.join(design, 'system/project/components', name, 'preview.html'), '<!doctype html>\n')
   }
+  // The cover is the system's face, no component: it is always sent.
+  write(path.join(design, 'system/project/components/Cover/preview.html'), '<!-- @dsCard height=288 -->\n')
   const [systemDoc] = JSON.parse(cli('publish', '--hub', hub, '--json')[1])[0].docs
-  assert.deepEqual(systemDoc.batches.flat().map((sent) => sent.as), ['project/README.md', 'project/assets/cdn/a.webp', 'project/components/Pill/README.md', 'project/components/Pill/preview.html', 'project/tokens.json', 'project/design-system.json'])
+  assert.deepEqual(systemDoc.batches.flat().map((sent) => sent.as), ['project/README.md', 'project/assets/cdn/a.webp', 'project/components/Cover/preview.html', 'project/components/Pill/README.md', 'project/components/Pill/preview.html', 'project/tokens.json', 'project/design-system.json'])
   assert.equal(systemDoc.undrawn, 1)
-  assert.equal(cli('publish', '--hub', hub)[1].split('\n')[0], 'mobile system (Design System "mobile components"): to create: 6 files in 1 call, the index last; 1 component with no captured story left out')
+  assert.equal(cli('publish', '--hub', hub)[1].split('\n')[0], 'mobile system (Design System "mobile components"): to create: 7 files in 1 call, the index last; 1 component with no captured story left out')
 
   // One sent before is listed to remove.
   const files = { 'project/components/Glow/README.md': 'a', 'project/components/Glow/preview.html': 'b' }

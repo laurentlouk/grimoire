@@ -31,7 +31,7 @@ import path from 'node:path'
 import { hubApp, readHub } from '../hub.ts'
 import { byCodePoint } from '../types.ts'
 import { designDirOf, readCanvasRecord } from './rewrite.ts'
-import { PUBLISHED_FILE } from './types.ts'
+import { COVER_FOLDER, PUBLISHED_FILE } from './types.ts'
 
 
 /** The documents of an app's canvas. */
@@ -165,7 +165,7 @@ function planDoc(doc: PublishDoc, design: string, captureDir: string, published:
   const undrawn = new Set<string>()
   const all = docFilesUnder(dir).filter((relative) => {
     const name = doc === 'system' ? /^components\/([^/]+)\//.exec(relative)?.[1] : undefined
-    if (name === undefined || drawn.has(name)) return true
+    if (name === undefined || name === COVER_FOLDER || drawn.has(name)) return true
     undrawn.add(name)
     return false
   })
