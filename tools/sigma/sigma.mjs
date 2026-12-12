@@ -17440,12 +17440,15 @@ const insideBoxes = (boxes, scale) => {
  * `drawn` against `shot` (the screenshot), over the screenshot less the rows and columns `leftOut`
  * names: the pixels compared, those that differ, their regions in points, the share of each
  * element's box that differs, and the overlay. A differing pixel inside `quiet` (the glyphs of a
- * text in place, a picture slot) counts in the share, never in a region nor an element. `shown`: the
- * texts of `faded` the screenshot shows where the drawing does not (`ARTBOARD_FADED_LIMIT`).
+ * text in place) or `slots` (a picture the system holds no file for) counts in the share, never in a
+ * region nor an element. `shown`: the
+ * texts of `faded` the screenshot shows where the drawing does not (`ARTBOARD_FADED_LIMIT`), or whose
+ * box it cannot measure.
  */
 function diffArtboard(input) {
   const { drawn, shot, scale, leftOut } = input
   const quiet = insideBoxes(input.quiet ?? [], scale)
+  const slot = insideBoxes(input.slots ?? [], scale)
   const tolerance = input.tolerance ?? ARTBOARD_TOLERANCE
   const { width, height } = shot
   const top = leftOut === null ? 0 : Math.min(height, Math.ceil(leftOut.top * scale))
@@ -17455,6 +17458,9 @@ function diffArtboard(input) {
   // The differing pixels that grow regions and count against an element, and the pixels that count at all.
   const marks = new Uint8Array(width * height)
   const counted = new Uint8Array(width * height)
+  // The same for a faded text, which another text in place may cover: the glyphs' pixels too.
+  const fadedMarks = new Uint8Array(width * height)
+  const fadedCounted = new Uint8Array(width * height)
   const overlay = new Uint8Array(width * height * 4)
   let compared = 0
   let differing = 0
@@ -17473,7 +17479,9 @@ function diffArtboard(input) {
         continue
       }
       compared += 1
-      const loud = !quiet(x, y)
+      const read = !slot(x, y)
+      const loud = read && !quiet(x, y)
+      if (read) fadedCounted[y * width + x] = 1
       if (loud) counted[y * width + x] = 1
       let differs = x >= drawn.width || y >= drawn.height
       if (!differs) {
@@ -17482,6 +17490,7 @@ function diffArtboard(input) {
       }
       if (differs) {
         differing += 1
+        if (read) fadedMarks[y * width + x] = 1
         if (loud) marks[y * width + x] = 1
         overlay[at] = 255
         overlay[at + 1] = 0
@@ -17495,15 +17504,16 @@ function diffArtboard(input) {
     }
   }
   const reach = Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale))
-  const pixels = { marks, counted, drawn, shot, scale, reach, tolerance }
+  const pictures = { drawn, shot, scale, reach, tolerance }
   return {
     compared,
     differing,
     regions: acRegions(marks, width, height, scale),
     overlay: { width, height, rgba: overlay },
-    elements: acElementShares(input.elements ?? [], pixels),
-    // Each on its own: a faded text is no element of the drawing, so it explains no other's pixel.
-    shown: (input.faded ?? []).filter(({ ref, box }) => acElementShares([{ ref, paints: 'fill', box }], pixels).some((element) => element.share > ARTBOARD_FADED_LIMIT)).map(({ ref }) => ref),
+    elements: acElementShares(input.elements ?? [], { marks, counted, ...pictures }),
+    // Each on its own: a faded text is no element of the drawing. One with no share (in the rows left
+    // out, on a slot, too small) cannot be told unseen, so it counts as shown.
+    shown: (input.faded ?? []).filter(({ ref, box }) => (acElementShares([{ ref, paints: 'fill', box }], { marks: fadedMarks, counted: fadedCounted, ...pictures })[0]?.share ?? 1) > ARTBOARD_FADED_LIMIT).map(({ ref }) => ref),
   }
 }
 
@@ -17970,13 +17980,16 @@ async function compareArtboard(options) {
   const checked = checkTexts(expected, drawing.texts)
   const painted = textRoot === null ? { elements: [], slots: [] } : paintedOf(textRoot, frame)
   // A text in place is glyph edges, a picture slot a labelled box: neither grows a region nor counts against an element.
-  const quiet = [...checked.placed.map((entry) => ({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 })), ...painted.slots]
+  const quiet = checked.placed.map((entry) => ({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }))
   // A text the tree fades out, not in place in the drawing: looked for only when the screenshot shows it.
   const fadedRefs = new Set(expected.filter((entry) => entry.faded === true).map((entry) => entry.ref))
   const faded = [...checked.missing, ...checked.misplaced].filter((finding) => fadedRefs.has(finding.ref))
-  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, elements: painted.elements, faded })
-  const unseen = new Set(faded.map((finding) => finding.ref).filter((ref) => !diff.shown.includes(ref)))
-  const texts = { checked: expected.length - unseen.size, missing: checked.missing.filter((finding) => !unseen.has(finding.ref)), misplaced: checked.misplaced.filter((finding) => !unseen.has(finding.ref)), recoloured: checked.recoloured }
+  // Where the same words are in place in the same box, the faded one is the copy that sizes it.
+  const isCopy = ({ text, box }) => checked.placed.some((entry) => acWords(entry.text) === acWords(text) && acHolds({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }, box))
+  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, slots: painted.slots, elements: painted.elements, faded: faded.filter((finding) => !isCopy(finding)) })
+  const unseen = faded.filter((finding) => !diff.shown.includes(finding.ref)).map(({ ref, text, box }) => ({ ref, text, box }))
+  const isUnseen = (finding) => unseen.some((entry) => entry.ref === finding.ref)
+  const texts = { checked: expected.length - unseen.length, unseen, missing: checked.missing.filter((finding) => !isUnseen(finding)), misplaced: checked.misplaced.filter((finding) => !isUnseen(finding)), recoloured: checked.recoloured }
   mkdirSync(path.dirname(overlay), { recursive: true })
   writeFileSync(overlay, encodePng(diff.overlay))
   const share = diff.compared === 0 ? 1 : diff.differing / diff.compared
@@ -18027,6 +18040,7 @@ function formatArtboardCompare(result) {
   if (result.toDraw) lines.push('  still to draw: no model drew this frame yet, so it is over the target whatever it shares')
   const placed = texts.checked - texts.missing.length - texts.misplaced.length
   lines.push(`  texts: ${placed} of ${texts.checked} in place${texts.recoloured.length > 0 ? `, ${texts.recoloured.length} in another colour` : ''}`)
+  if (texts.unseen.length > 0) lines.push(`  not looked for, faded out in the app and not in the screenshot: ${texts.unseen.map((finding) => JSON.stringify(finding.text)).join(', ')}`)
   for (const finding of texts.missing) lines.push(`  missing text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}: not drawn, or not in the tree's order`)
   for (const finding of texts.misplaced) lines.push(`  misplaced text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}, drawn at ${finding.drawn === undefined ? 'nowhere' : acBox(finding.drawn)}`)
   for (const finding of texts.recoloured) lines.push(`  text ${JSON.stringify(finding.text)} (${finding.ref}) drawn in ${finding.drawnColor}, captured in ${finding.color}`)
@@ -20693,4 +20707,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 3d20e8830af99566e2bd97d6ecc73c98db4995dc862c44325a546b6faeada1f2 · body 998fd0df975dded1ebbbc39f326bd1452418aa4fe66325b0c695b04df5809c8c · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 36a228e0d4ff45d42e15cf69afc8a51ce2d95ee9aa13c1f130f0af18d70a7ddc · body ebafc4adc3871279480b8729487970337a3e1e6a625878bdad2aedf3a09b374a · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

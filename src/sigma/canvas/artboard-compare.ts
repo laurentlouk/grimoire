@@ -172,8 +172,8 @@ export type ArtboardCompare = {
   under: boolean
   /** Whether the frame is still the one Sigma wrote to draw. */
   toDraw: boolean
-  /** The tree's texts looked for (less those it fades out and the screenshot does not show), those missing (or out of the tree's order), those out of place, and those in place in another colour. */
-  texts: { checked: number; missing: TextFinding[]; misplaced: TextFinding[]; recoloured: ColourFinding[] }
+  /** The tree's texts looked for, those it fades out and the screenshot does not show (`unseen`, not looked for), those missing (or out of the tree's order), those out of place, and those in place in another colour. */
+  texts: { checked: number; unseen: TextFinding[]; missing: TextFinding[]; misplaced: TextFinding[]; recoloured: ColourFinding[] }
   /** The elements that paint looked at in their own box, those past `ARTBOARD_ELEMENT_LIMIT`, and the one with most of its box differing. */
   elements: { checked: number; over: ElementFinding[]; limit: number; largest: ElementFinding | null }
   /** The differing regions, in points, the largest first: at most 12. */
@@ -272,12 +272,15 @@ const insideBoxes = (boxes: readonly Box[], scale: number) => {
  * `drawn` against `shot` (the screenshot), over the screenshot less the rows and columns `leftOut`
  * names: the pixels compared, those that differ, their regions in points, the share of each
  * element's box that differs, and the overlay. A differing pixel inside `quiet` (the glyphs of a
- * text in place, a picture slot) counts in the share, never in a region nor an element. `shown`: the
- * texts of `faded` the screenshot shows where the drawing does not (`ARTBOARD_FADED_LIMIT`).
+ * text in place) or `slots` (a picture the system holds no file for) counts in the share, never in a
+ * region nor an element. `shown`: the
+ * texts of `faded` the screenshot shows where the drawing does not (`ARTBOARD_FADED_LIMIT`), or whose
+ * box it cannot measure.
  */
-export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number; leftOut: LeftOut | null; tolerance?: number; quiet?: readonly Box[]; elements?: readonly PaintedElement[]; faded?: readonly { ref: string; box: Box }[] }): ArtboardDiff {
+export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number; leftOut: LeftOut | null; tolerance?: number; quiet?: readonly Box[]; slots?: readonly Box[]; elements?: readonly PaintedElement[]; faded?: readonly { ref: string; box: Box }[] }): ArtboardDiff {
   const { drawn, shot, scale, leftOut } = input
   const quiet = insideBoxes(input.quiet ?? [], scale)
+  const slot = insideBoxes(input.slots ?? [], scale)
   const tolerance = input.tolerance ?? ARTBOARD_TOLERANCE
   const { width, height } = shot
   const top = leftOut === null ? 0 : Math.min(height, Math.ceil(leftOut.top * scale))
@@ -287,6 +290,9 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
   // The differing pixels that grow regions and count against an element, and the pixels that count at all.
   const marks = new Uint8Array(width * height)
   const counted = new Uint8Array(width * height)
+  // The same for a faded text, which another text in place may cover: the glyphs' pixels too.
+  const fadedMarks = new Uint8Array(width * height)
+  const fadedCounted = new Uint8Array(width * height)
   const overlay = new Uint8Array(width * height * 4)
   let compared = 0
   let differing = 0
@@ -305,7 +311,9 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
         continue
       }
       compared += 1
-      const loud = !quiet(x, y)
+      const read = !slot(x, y)
+      const loud = read && !quiet(x, y)
+      if (read) fadedCounted[y * width + x] = 1
       if (loud) counted[y * width + x] = 1
       let differs = x >= drawn.width || y >= drawn.height
       if (!differs) {
@@ -314,6 +322,7 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
       }
       if (differs) {
         differing += 1
+        if (read) fadedMarks[y * width + x] = 1
         if (loud) marks[y * width + x] = 1
         overlay[at] = 255
         overlay[at + 1] = 0
@@ -327,15 +336,16 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
     }
   }
   const reach = Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale))
-  const pixels = { marks, counted, drawn, shot, scale, reach, tolerance }
+  const pictures = { drawn, shot, scale, reach, tolerance }
   return {
     compared,
     differing,
     regions: acRegions(marks, width, height, scale),
     overlay: { width, height, rgba: overlay },
-    elements: acElementShares(input.elements ?? [], pixels),
-    // Each on its own: a faded text is no element of the drawing, so it explains no other's pixel.
-    shown: (input.faded ?? []).filter(({ ref, box }) => acElementShares([{ ref, paints: 'fill', box }], pixels).some((element) => element.share > ARTBOARD_FADED_LIMIT)).map(({ ref }) => ref),
+    elements: acElementShares(input.elements ?? [], { marks, counted, ...pictures }),
+    // Each on its own: a faded text is no element of the drawing. One with no share (in the rows left
+    // out, on a slot, too small) cannot be told unseen, so it counts as shown.
+    shown: (input.faded ?? []).filter(({ ref, box }) => (acElementShares([{ ref, paints: 'fill', box }], { marks: fadedMarks, counted: fadedCounted, ...pictures })[0]?.share ?? 1) > ARTBOARD_FADED_LIMIT).map(({ ref }) => ref),
   }
 }
 
@@ -830,13 +840,16 @@ export async function compareArtboard(options: { hub: string; app: string; state
   const checked = checkTexts(expected, drawing.texts)
   const painted = textRoot === null ? { elements: [], slots: [] } : paintedOf(textRoot, frame)
   // A text in place is glyph edges, a picture slot a labelled box: neither grows a region nor counts against an element.
-  const quiet = [...checked.placed.map((entry) => ({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 })), ...painted.slots]
+  const quiet = checked.placed.map((entry) => ({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }))
   // A text the tree fades out, not in place in the drawing: looked for only when the screenshot shows it.
   const fadedRefs = new Set(expected.filter((entry) => entry.faded === true).map((entry) => entry.ref))
   const faded = [...checked.missing, ...checked.misplaced].filter((finding) => fadedRefs.has(finding.ref))
-  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, elements: painted.elements, faded })
-  const unseen = new Set(faded.map((finding) => finding.ref).filter((ref) => !diff.shown.includes(ref)))
-  const texts = { checked: expected.length - unseen.size, missing: checked.missing.filter((finding) => !unseen.has(finding.ref)), misplaced: checked.misplaced.filter((finding) => !unseen.has(finding.ref)), recoloured: checked.recoloured }
+  // Where the same words are in place in the same box, the faded one is the copy that sizes it.
+  const isCopy = ({ text, box }: TextFinding): boolean => checked.placed.some((entry) => acWords(entry.text) === acWords(text) && acHolds({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }, box))
+  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, slots: painted.slots, elements: painted.elements, faded: faded.filter((finding) => !isCopy(finding)) })
+  const unseen = faded.filter((finding) => !diff.shown.includes(finding.ref)).map(({ ref, text, box }) => ({ ref, text, box }))
+  const isUnseen = (finding: TextFinding): boolean => unseen.some((entry) => entry.ref === finding.ref)
+  const texts = { checked: expected.length - unseen.length, unseen, missing: checked.missing.filter((finding) => !isUnseen(finding)), misplaced: checked.misplaced.filter((finding) => !isUnseen(finding)), recoloured: checked.recoloured }
   mkdirSync(path.dirname(overlay), { recursive: true })
   writeFileSync(overlay, encodePng(diff.overlay))
   const share = diff.compared === 0 ? 1 : diff.differing / diff.compared
@@ -887,6 +900,7 @@ export function formatArtboardCompare(result: ArtboardCompare): string {
   if (result.toDraw) lines.push('  still to draw: no model drew this frame yet, so it is over the target whatever it shares')
   const placed = texts.checked - texts.missing.length - texts.misplaced.length
   lines.push(`  texts: ${placed} of ${texts.checked} in place${texts.recoloured.length > 0 ? `, ${texts.recoloured.length} in another colour` : ''}`)
+  if (texts.unseen.length > 0) lines.push(`  not looked for, faded out in the app and not in the screenshot: ${texts.unseen.map((finding) => JSON.stringify(finding.text)).join(', ')}`)
   for (const finding of texts.missing) lines.push(`  missing text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}: not drawn, or not in the tree's order`)
   for (const finding of texts.misplaced) lines.push(`  misplaced text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}, drawn at ${finding.drawn === undefined ? 'nowhere' : acBox(finding.drawn)}`)
   for (const finding of texts.recoloured) lines.push(`  text ${JSON.stringify(finding.text)} (${finding.ref}) drawn in ${finding.drawnColor}, captured in ${finding.color}`)

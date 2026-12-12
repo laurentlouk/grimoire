@@ -212,7 +212,7 @@ test("a component's story is compared in the box its story shows it in: the scre
   writeFileSync(path.join(dir, 'images', `${PILL}-image.png`), await rendered(design, page, 'none'))
   const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', PILL, '--json')
   const result = JSON.parse(stdout)
-  assert.deepEqual([status, result.kind, result.frame, result.sizes, result.differing, result.texts, result.passes], [0, 'component', { x: 0, y: 0, width: 60, height: 20 }, { drawn: { width: 180, height: 60 }, shot: { width: 180, height: 60 } }, 0, { checked: 1, missing: [], misplaced: [], recoloured: [] }, true])
+  assert.deepEqual([status, result.kind, result.frame, result.sizes, result.differing, result.texts, result.passes], [0, 'component', { x: 0, y: 0, width: 60, height: 20 }, { drawn: { width: 180, height: 60 }, shot: { width: 180, height: 60 } }, 0, { checked: 1, unseen: [], missing: [], misplaced: [], recoloured: [] }, true])
   // Its text left out: the share may pass, the text check does not.
   redrawFrame(preview, PILL, DRAWN_PILL.replace('>18:00 14<', '>&nbsp;<'))
   const [lostStatus, lostOut] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', PILL, '--json')
@@ -330,7 +330,7 @@ test('the measured fixture: the sign-in screen the model pass drew passes agains
   const result = compareSignIn(hub, artboard, (html) => html)
   // The capture's safe area view says where the status bar and the home indicator are.
   assert.deepEqual(result.leftOut, { top: 54, right: 0, bottom: 34, left: 0, from: 'safe area view' })
-  assert.deepEqual([result.status, result.passes, result.under, result.toDraw, result.target, result.texts], [0, true, true, false, sigma.ARTBOARD_TARGET, { checked: 10, missing: [], misplaced: [], recoloured: [] }])
+  assert.deepEqual([result.status, result.passes, result.under, result.toDraw, result.target, result.texts], [0, true, true, false, sigma.ARTBOARD_TARGET, { checked: 10, unseen: [], missing: [], misplaced: [], recoloured: [] }])
   // Every element of the brief keeps its reference in the drawing, and the drawing names no other.
   const briefRefs = briefIn(dir, SIGN_IN).tree.map((line) => line.ref)
   const html = readFileSync(path.join(FIXTURE, `${SIGN_IN}.dc.html`), 'utf8')
@@ -551,13 +551,32 @@ test('a text the tree fades out is looked for only when the screenshot shows it:
   const compare = () => {
     const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--json')
     const { texts, elements, regionsOver, passes } = JSON.parse(stdout)
-    return { status, passes, checked: texts.checked, missing: texts.missing.map((finding) => finding.text), misplaced: texts.misplaced, over: elements.over, regionsOver }
+    return { status, passes, checked: texts.checked, unseen: texts.unseen.map((finding) => finding.text), missing: texts.missing.map((finding) => finding.text), misplaced: texts.misplaced, over: elements.over, regionsOver }
   }
   drawFrameIn(artboard, HOME, drawing({ 'Hello there': 1, 'Sizing copy': 0, 'Faded in': 1 }))
   writeFileSync(path.join(dir, 'images', `${HOME}-image.png`), await rendered(design, artboard, HOME))
-  assert.deepEqual(compare(), { status: 0, passes: true, checked: 2, missing: [], misplaced: [], over: [], regionsOver: [] })
+  assert.deepEqual(compare(), { status: 0, passes: true, checked: 2, unseen: ['Sizing copy'], missing: [], misplaced: [], over: [], regionsOver: [] })
   redrawFrame(artboard, HOME, drawing({ 'Hello there': 1 }))
-  assert.deepEqual(compare(), { status: 1, passes: false, checked: 2, missing: ['Faded in'], misplaced: [], over: [], regionsOver: [] })
+  assert.deepEqual(compare(), { status: 1, passes: false, checked: 2, unseen: ['Sizing copy'], missing: ['Faded in'], misplaced: [], over: [], regionsOver: [] })
+})
+
+test('a faded text the comparison cannot measure stays looked for: in the rows left out, on an image slot, or in a box too small to read; one under a text in place is measured', () => {
+  const picture = (ink) => {
+    const rgba = new Uint8Array(40 * 40 * 4).fill(255)
+    for (const [x, y] of ink) rgba.set([0, 0, 0, 255], (y * 40 + x) * 4)
+    return { width: 40, height: 40, rgba }
+  }
+  const faded = [
+    { ref: 'status bar', box: { x: 0, y: 0, width: 20, height: 8 } },
+    { ref: 'tiny', box: { x: 0, y: 12, width: 3, height: 3 } },
+    { ref: 'not shown', box: { x: 0, y: 20, width: 20, height: 8 } },
+    { ref: 'shown', box: { x: 20, y: 20, width: 20, height: 8 } },
+    { ref: 'on a slot', box: { x: 0, y: 30, width: 20, height: 8 } },
+    { ref: 'under a text in place', box: { x: 20, y: 30, width: 20, height: 8 } },
+  ]
+  const line = Array.from({ length: 12 }, (_, at) => [24 + at, 24])
+  const diff = sigma.diffArtboard({ drawn: picture([]), shot: picture(line), scale: 1, leftOut: { top: 10, bottom: 0, left: 0, right: 0 }, slots: [{ x: 0, y: 30, width: 20, height: 10 }], quiet: [{ x: 20, y: 18, width: 20, height: 22 }], faded })
+  assert.deepEqual(diff.shown, ['status bar', 'tiny', 'shown', 'on a slot'])
 })
 
 test('runs glued in the drawing join with no space: `Hel` then `lo` reads Hello, and a run after a space or in another block is a word apart', () => {
@@ -594,7 +613,7 @@ test('the region limit holds on a dense paragraph: fourteen lines 18 points apar
   const { hub, design, artboard, tree, shot, state } = await articleHub()
   const [, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', state, '--json')
   const result = JSON.parse(stdout)
-  assert.deepEqual([result.texts, result.regionsOver, result.elements.over], [{ checked: 2, missing: [], misplaced: [], recoloured: [] }, [], []])
+  assert.deepEqual([result.texts, result.regionsOver, result.elements.over], [{ checked: 2, unseen: [], missing: [], misplaced: [], recoloured: [] }, [], []])
   // Only the share is over: said to be glyph drift, so the model stops redrawing. It still fails.
   assert.deepEqual([result.under, result.passes, result.shareOnly], [false, false, true])
   const [status, text] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', state)
