@@ -12,6 +12,7 @@ A canvas drew each screen at one size: the window of the one iPhone simulator th
   - A slip takes no drawing away: a view that is not valid in the config refuses every write of the canvas, and a capture that fails keeps the frame there is.
 - **The chain has one more step, `views`,** after `twins`. `sigma init --status` counts each view's states, and `--cleanup` deletes the views' pictures too, once the canvas is written with them.
 - **`compare-artboard`, `sigma_resolve` and `sigma_find`** read a view's state in its own capture. The compare leaves out the view's status box.
+- **The compare no longer gives an invisible copy another box's words.** Where boxes side by side hold the same text, each with the faded copy that sizes it (a loading row), a copy took the next box's text, and the texts between counted as missing. It now leaves them (`checkTexts` in `src/sigma/canvas/artboard-compare.ts`).
 
 **Tests** (`tools/sigma/tests/rn-views.test.mjs`, new): the config's views and each problem in them; the lit screen read from `devicectl` in both postures; the other posture refused; the screenshot of one display; a state in another window failed.
 

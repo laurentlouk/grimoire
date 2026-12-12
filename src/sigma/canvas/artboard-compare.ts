@@ -494,8 +494,8 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
       missing.push({ ref: entry.ref, text: entry.text, box: entry.box })
       continue
     }
-    cursor = at + words.length
-    const covering = spans.filter((span) => span.start < cursor && span.end > at).map((span) => span.run)
+    const end = at + words.length
+    const covering = spans.filter((span) => span.start < end && span.end > at).map((span) => span.run)
     const x0 = Math.min(...covering.map((run) => run.x))
     const y0 = Math.min(...covering.map((run) => run.y))
     const x1 = Math.max(...covering.map((run) => run.x + run.width))
@@ -505,8 +505,11 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
     const { box } = entry
     if (cx < box.x - slack || cx > box.x + box.width + slack || cy < box.y - slack || cy > box.y + box.height + slack) {
       misplaced.push({ ref: entry.ref, text: entry.text, box, drawn: { x: acRound(x0), y: acRound(y0), width: acRound(x1 - x0), height: acRound(y1 - y0) } })
+      // A faded text out of its box found another's words (the next box's, the same): they stay that one's.
+      if (entry.faded !== true) cursor = end
       continue
     }
+    cursor = end
     placed.push(entry)
     // In place, in the tree's colour: one of its runs is (a nested run may have its own), unless none could be read.
     const colours = covering.map((run) => (run.color === undefined ? null : parseCssColor(run.color)))
