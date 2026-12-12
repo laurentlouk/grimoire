@@ -38,7 +38,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | review | 16 | 1 | 1 | 14 |
 | roast | 12 | 1 | 1 | 10 |
 | setup | 20 | 1 | 2 | 17 |
-| sigma | 8 | 1 | 1 | 6 |
+| sigma | 9 | 1 | 1 | 7 |
 | tdd | 10 | 1 | 1 | 8 |
 | to-issues | 6 | 1 | 1 | 4 |
 | to-plan | 4 | 1 | 1 | 2 |

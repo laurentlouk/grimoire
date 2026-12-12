@@ -229,8 +229,8 @@ test('an image on another host is never fetched nor copied: the brief says so, a
     { address: elsewhere, file: null, why },
     { address: lookalike, file: null, why },
   ])
-  // Neither address is written into the canvas or the system; neither is copied.
-  for (const file of filesUnder(design).filter((file) => file !== 'sigma.json')) assert.equal(readFileSync(path.join(design, file), 'latin1').includes('elsewhere'), false, file)
+  // Neither address is written into the canvas or the system (the record and the kept tree name them); neither is copied.
+  for (const file of filesUnder(design).filter((file) => file !== 'sigma.json' && !file.startsWith('trees'))) assert.equal(readFileSync(path.join(design, file), 'latin1').includes('elsewhere'), false, file)
   assert.equal(existsSync(path.join(design, 'system/project/assets/cdn')), false)
   const sidecar = JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8'))
   assert.deepEqual(sidecar.missingImages, [
@@ -526,6 +526,31 @@ test('sigma init --platform ios captures a React Native app on that platform alo
   assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture it whole, on android, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
   const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
   for (const args of [['--platform', 'web'], ['--platform', 'both'], ['--platform'], ['--cleanup', '--platform', 'ios']]) assert.deepEqual([run(...args).status, run(...args).stderr], [2, usage], args.join(' '))
+})
+
+test('the Design System is the canvas’s platform’s alone: what only another platform’s captures draw is no token of it', { skip: NEEDS_DEPS }, async () => {
+  const written = async (both) => {
+    const app = initApp()
+    const { hub, dir } = initHub(app)
+    const capture = initCapture(dir, app, [])
+    // The device's own density rounds a gap on Android to what iOS never draws.
+    const twoPlatforms = async (args) => {
+      const code = await capture(args)
+      const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+      const id = 'atoms-pill--time'
+      const entry = story(id, TITLES[id][0], TITLES[id][1], 'android', { status: 'captured', hash: `${id}-android` })
+      const root = structuredClone(TREES[id])
+      root.children[0].style = { ...root.children[0].style, paddingTop: 135.18182373046875, backgroundColor: '#123456' }
+      json(path.join(dir, entry.tree), { storyId: id, platform: 'android', window: WINDOW, root })
+      json(path.join(dir, 'manifest.json'), { ...manifest, platforms: { ...manifest.platforms, android: manifest.platforms.ios }, stories: [entry, ...manifest.stories] })
+      return code
+    }
+    const { report } = await init(hub, both ? twoPlatforms : capture)
+    assert.equal(report.status, 'done')
+    const head = git(app, 'rev-parse', 'HEAD')
+    return [...bytesUnder(path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project'))].map(([file, bytes]) => [file, bytes.toString('latin1').replaceAll(head, '@SHA@').replaceAll(head.slice(0, 7), '@SHORT@')])
+  }
+  assert.deepEqual(await written(true), await written(false))
 })
 
 test('sigma init --only on code no capture took: every other state of the canvas is carried through as drawn; one the capture folder no longer holds is named, and nothing is captured', { skip: NEEDS_DEPS }, async () => {

@@ -2,8 +2,10 @@ import React from "react";
 import { Image, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, {
+  Circle,
   Defs,
   LinearGradient as SvgLinearGradient,
+  Path,
   RadialGradient as SvgRadialGradient,
   Rect,
   Stop,
@@ -163,6 +165,80 @@ describe("collectTree and paints", () => {
       nodesOf(cta as TreeNode)
         .slice(1)
         .filter((n) => n.gradients !== undefined),
+    ).toEqual([]);
+  });
+
+  /** The marks of every svg element under an icon, its outline aside. */
+  const coloursIn = (tree: TreeNode, testID: string) => {
+    const icon = nodesOf(tree).find((n) => n.testID === testID);
+    return nodesOf(icon as TreeNode).flatMap((n) => {
+      const { shape: _shape, ...colours } = n.svg ?? {};
+      return Object.keys(colours).length === 0 ? [] : [{ type: n.type, ...colours }];
+    });
+  };
+  const shapesIn = (tree: TreeNode, testID: string) =>
+    nodesOf(nodesOf(tree).find((n) => n.testID === testID) as TreeNode).map(
+      (n) => n.svg?.shape,
+    );
+
+  it("notes on each svg element the colours the code states, a gradient without its id, and nothing where the code is silent", async () => {
+    await render(
+      <View testID="paint-root">
+        <Svg testID="icon" width={24} height={24} color="#FF0000" fill="none">
+          <Path d="M0 0h24" stroke="#1B17FC" strokeWidth={2} />
+          <Path d="M0 4h24" fill="rgba(0, 0, 0, 0.5)" />
+          <Circle cx={12} cy={12} r={4} fill="currentColor" />
+          <Rect width={24} height={2} fill="url(#cold)" />
+          <Path d="M0 9h24" />
+        </Svg>
+      </View>,
+    );
+
+    expect(coloursIn(await collect(), "icon")).toEqual([
+      { type: "RNSVGSvgView", color: "#FF0000" },
+      { type: "RNSVGGroup", fill: "none" },
+      { type: "RNSVGPath", stroke: "#1b17fc" },
+      { type: "RNSVGPath", fill: "#00000080" },
+      { type: "RNSVGCircle", fill: "currentColor" },
+      { type: "RNSVGRect", fill: "url" },
+    ]);
+  });
+
+  it("gives an icon another outline when its path changes, and the same one when only its colour does", async () => {
+    await render(
+      <View testID="paint-root">
+        <Svg testID="cross" width={24} height={24}>
+          <Path d="M18 6 6 18" stroke="#000000" />
+        </Svg>
+        <Svg testID="blue-cross" width={24} height={24}>
+          <Path d="M18 6 6 18" stroke="#1B17FC" />
+        </Svg>
+        <Svg testID="bar" width={24} height={24}>
+          <Path d="M18 6 6 6" stroke="#000000" />
+        </Svg>
+      </View>,
+    );
+
+    const tree = await collect();
+    const cross = shapesIn(tree, "cross");
+
+    expect(cross[cross.length - 1]).toMatch(/^[0-9a-f]{16}$/);
+    expect(shapesIn(tree, "blue-cross")).toEqual(cross);
+    expect(shapesIn(tree, "bar").slice(0, -1)).toEqual(cross.slice(0, -1));
+    expect(shapesIn(tree, "bar")[cross.length - 1]).not.toBe(
+      cross[cross.length - 1],
+    );
+  });
+
+  it("notes no svg on an element outside one", async () => {
+    await render(
+      <View testID="paint-root">
+        <View testID="plain" />
+      </View>,
+    );
+
+    expect(
+      nodesOf(await collect()).filter((n) => n.svg !== undefined),
     ).toEqual([]);
   });
 

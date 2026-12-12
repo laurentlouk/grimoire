@@ -62,7 +62,8 @@ A line of `tree.json`:
 - `source`: the `file:line` that renders it, a key of `sources.json`;
 - `box`: `[x, y, width, height]` in points, in the window;
 - `style`: as the app set it;
-- `asset`, `images`, `gradients`: the bundled image, the CDN images and the gradients it draws, each image with its `file` in the system.
+- `asset`, `images`, `gradients`: the bundled image, the CDN images and the gradients it draws, each image with its `file` in the system;
+- `svg`: on an icon's elements, the `fill` and `stroke` it draws with, and a gradient stop's colour (`stop`).
 
 `system.json`'s paths are relative to the artboard: `ds/<app>/…` from `screens/project/`, `../../…` from a component's preview. Use them as they are.
 
@@ -72,15 +73,20 @@ Edit only the artboard `index.json` names, and only its frame: the element with 
 
 - **Keep the file's skeleton.** The head, its links and the rest of the file stay as they are. Another state's frame in the same file is not yours.
 - **Write everything inside the frame.** Its styles go inline. The frame keeps `data-sigma-state`; drop `data-sigma-draw="to draw"`: that is how `sigma to-draw` knows it is drawn.
-- **The frame's size is `frame`'s width and height,** in CSS pixels, one per point. A screen's frame is the window; a component's sits at `frame`'s `x` and `y` in the story's window, so take them off each element's box.
+- **The frame's size is `frame`'s width and height,** in CSS pixels, one per point. A screen's frame is the window; a component's sits at `frame`'s `x` and `y` in the story's window, so take them off each element's box. A frame is whole points around its element: a box at 663.55 in a frame at 663 is drawn at 0.55.
+- **The colour behind:**
+  - a web page: the fill of `html`, else of `body`, covers the whole window in a browser, past that element's own box. Give it to the frame too;
+  - a web component: `index.json`'s `backdrop`, the colour its page draws behind it. Give it to the frame.
 - **One element per line of the tree, each with its `data-sigma-ref`,** copied from the line. Never invent a reference, and never drop one. An element that draws nothing of its own is a plain container that still carries its reference.
 - **Check every reference before you compare.** Each `ref` of `tree.json` is in the frame once, and the frame holds no other. Count them.
 - **Lay out as the code does.** Flexbox with the code's paddings, margins and gaps, not a box placed by its coordinates. Check each box against the tree's.
 - **Text is live markup:** the captured text, as written, escaped. Never a picture of text. The compare looks for each text of the tree in your drawing.
 - **Fonts:**
   - a family `system.fonts` lists: by that family name, at that weight;
+  - a family it does not list is the machine's own (Helvetica, Arial): its `--font-…` variable from the tokens stylesheet, else the `fontFamily` of the tree;
   - text with no font family: the platform's system font, `system-ui, -apple-system, sans-serif`.
 - **Colours:** a token's variable from the tokens stylesheet when one matches; otherwise the value as captured.
+- **An icon is an inline `<svg>`,** its outline from the code. Write each `fill`, `stroke` and `stop-color` the tree gives as a value, never `currentColor`: an update then changes that colour alone.
 - **Images:** only the files `system.images` lists, by the path given. An image whose `file` is null is a grey box of its size, labelled with its name.
 - **A native view** (a map, a video, a picker, a switch): a labelled placeholder of its box.
 - **A seed** is where you start: the frame a model drew before the tree changed. Keep what still matches the tree and the screenshot; redraw the rest.
@@ -102,16 +108,17 @@ When `leftOut` and `statusBar` are both null on a screen, pass `--insets <top>,<
 It draws your frame in Chromium at the device's size and density, and compares it with the screenshot:
 
 - **The share** of pixels that differ, against the target, 1.5%.
-- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing. A text the tree itself gives an opacity near 0, its own or an ancestor's, is looked for only when the screenshot shows it: draw it as the screenshot does. A text in place in another colour than the tree's `color` is named too, with both colours.
+- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing. A text the tree itself gives an opacity near 0, its own or an ancestor's, is looked for only when the screenshot shows it: draw it as the screenshot does. A text in place in another colour than the tree's `color` is named too, with both colours: they are read as values, so a shade off is named.
 - **The regions** that differ, in points, the largest first. A region past 2,000 square points of difference is a block you left out, whatever the share.
 - **The elements that paint:** each element of the tree with a fill, an image, an asset or a gradient. One with more than 25% of its own box differing is named with its `ref`, what it paints and its box: you left it out, or drew it wrong. An icon, a hairline or a divider is the usual one. Drawn a point off, it is not named. A neighbour of the same colour does not hide one you left out.
+- **The fills:** an element whose `background-color` in your drawing is not its `backgroundColor` in the tree is named with both colours, even when the two look alike (`#ffffff` for `#f9fafb`).
 - **The overlay** at `overlay`: the screenshot faded, what differs in magenta, the rows left out tinted.
-- **Its verdict:** `passes`, exit `0`, when the share is under the target, every text is in place in its colour, and no region and no element that paints is past its limit. Otherwise `fails`, exit `1`. A frame still marked to draw always fails. Exit `2` is a bad call.
+- **Its verdict:** `passes`, exit `0`, when the share is under the target, every text is in place, each text and fill is in the tree's colour, and no region and no element that paints is past its limit. Otherwise `fails`, exit `1`. A frame still marked to draw always fails. Exit `2` is a bad call.
 
 The first compare, after your first drawing, is round 1. Each round:
 
 1. **Run the compare,** and open the overlay with the Read tool.
-2. **Fix each text and each element it names,** its colour too, then the largest region. Read the region in the overlay:
+2. **Fix each text, element and fill it names,** its colour too, then the largest region. Read the region in the overlay:
    - a whole box in magenta: a size, a colour or a radius is wrong, or the element is missing;
    - a whole run of text in magenta: its inset or line height is off by a point or more;
    - every glyph doubled at its edges: the text is off by a fraction of a point. Move it with `transform: translate(…)` in thirds of a point. `top` and `left` on a relative element snap to whole points;
@@ -122,7 +129,7 @@ Stop as soon as a run passes: under the target, every text in place, no region a
 
 **When the compare says only the share fails** (the line `only the share fails`, `shareOnly` in JSON), it is probably glyph drift. Along a long line, Chromium's glyph advances drift from the device's by fractions of a point, and no spacing fixes it. But a wrong weight or size, or a thin border or a shadow left out, can look the same. So, in that round:
 
-1. **Check each text** against its `tree.json` line: its `fontWeight` and `fontSize`. The compare already checks its colour.
+1. **Check each text** against its `tree.json` line: its `fontWeight` and `fontSize`. The compare already checks the colours.
 2. **Check each border and shadow** the tree gives (`borderWidth`, `borderColor`, `shadow…`) in the overlay: a thin magenta outline where one should be.
 3. **Fix what does not match,** and run the compare again. When everything matches, stop at once, whatever the round: redrawing burns rounds for nothing.
 

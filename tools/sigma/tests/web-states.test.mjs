@@ -93,6 +93,20 @@ test('planWebStates lists a page with a locale segment as not captured when the 
   assert.deepEqual(plan.skipped.map((skipped) => skipped.reason), ['needs data: no data scenario names /[lng]/about (its path has [lng])'])
 })
 
+test("a client router's paths, named in the config, are pages drawn by the app's entry; one a file already declares is listed once", () => {
+  const home = { route: '/', file: 'src/main.tsx', reaches: ['src/Home.tsx', 'src/main.tsx'], renders: ['src/main.tsx'] }
+  const pages = sigma.withPaths([home], ['/post/1', '/', '/about'])
+  assert.deepEqual(pages, [home, { ...home, route: '/about' }, { ...home, route: '/post/1' }])
+  const plan = sigma.planWebStates({ pages, dataSources: [], locales: null, viewports: [PHONE], exclude: [] })
+  assert.deepEqual(plan.states.map((state) => [state.id, state.title, state.path, state.file]), [
+    ['index--390x844', 'Pages/', '/', 'src/main.tsx'],
+    ['about--390x844', 'Pages/about', '/about', 'src/main.tsx'],
+    ['post-1--390x844', 'Pages/post/1', '/post/1', 'src/main.tsx'],
+  ])
+  // With no page at /, nothing says what draws a path.
+  assert.throws(() => sigma.withPaths([], ['/about']), /^Error: paths names \/about, and the app has no page at \/ to draw it$/)
+})
+
 const DATA_APP = path.join(FIXTURES, 'web-data-app')
 
 /** The data scenarios of the data fixture: the guild page filled and empty, a team member filled, and one scenario that leaves a member out. */

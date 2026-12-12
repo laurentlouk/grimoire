@@ -5,6 +5,8 @@
 //  For each app of the hub's `sigma` block:
 //  1. The changed files: those that differ from a git ref (committed or not), and new files git
 //     does not ignore, from the app root. Or the files given.
+//     An app never captured on this machine starts from the trees its canvas keeps in git
+//     (canvas/trees.ts), and one `sigma init` just captured needs no board built first.
 //  2. The states their imports reach (reach.ts), from the app's built board (its catalog). A changed
 //     file that reaches none yet may still change what renders (package.json, a config: reach.ts)
 //     is warned about: the states not captured again keep a capture that may be stale.
@@ -37,7 +39,8 @@
 //  and gone ones (dropped from the board, never captured).
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { catalogFromCode, runHubBuild, type HubBuildOthers } from './build.ts'
 import { isWebCaptureConfig, readBuildConfig, type SigmaBuildConfig } from './config.ts'
@@ -55,9 +58,13 @@ import {
   type RecaptureSelection,
   type SelectedState,
 } from './reach.ts'
+import type { ArtboardDrawer } from './canvas/artboard-compare.ts'
 import type { CdnFetch } from './canvas/cdn.ts'
 import { treeHashesOf } from './canvas/hash.ts'
-import { canvasPathOf, readCanvasRecord, rewriteCanvas, type CanvasRecord, type CanvasRewrite } from './canvas/rewrite.ts'
+import { canvasCommitOf, canvasPathOf, designDirOf, readCanvasRecord, type CanvasRecord } from './canvas/record.ts'
+import { rewriteCanvas, rewriteLine, type CanvasRewrite } from './canvas/rewrite.ts'
+import { sameTreeHash } from './canvas/tree-hash.ts'
+import { keptCapture } from './canvas/trees.ts'
 import type { Catalog } from './catalog/types.ts'
 import { createFsStore } from './capture/store.ts'
 import type { GitInfo } from './capture/git.ts'
@@ -124,10 +131,13 @@ export async function looksOf(
   )
 }
 
-/** The fonts a saved catalog declares: what a tree hash matches text to. */
+/** The fonts a catalog declares: what a tree hash matches text to. */
+const fontsIn = (catalog: object): Catalog['tokens']['fonts'] => (catalog as Partial<Pick<Catalog, 'tokens'>>).tokens?.fonts ?? []
+
+/** The fonts a saved catalog declares. */
 export const catalogFontsOf = (file: string): Catalog['tokens']['fonts'] => {
   try {
-    return (JSON.parse(readFileSync(file, 'utf8')) as Partial<Pick<Catalog, 'tokens'>>).tokens?.fonts ?? []
+    return fontsIn(JSON.parse(readFileSync(file, 'utf8')) as object)
   } catch {
     return []
   }
@@ -390,7 +400,7 @@ export function selectionRecord(input: { selection: RecaptureSelection; before: 
           via: state.via,
           ...sides,
           status: is?.status ?? 'missing',
-          changed: !(is?.status === 'captured' && sides.trees.before !== null && sides.trees.before === sides.trees.after),
+          changed: !(is?.status === 'captured' && sameTreeHash(sides.trees.before, sides.trees.after)),
         },
       ]
     }),
@@ -437,7 +447,16 @@ async function previewCatalogOf(app: HubApp, layout: SigmaBuildConfig, saved: Pr
  * how the asset CDN's images a tree hash covers are read (Node's own by default).
  * `baseline`: the hub whose recorded baseline each app's board starts from.
  */
-export async function runRecapture(options: {
+export async function runRecapture(options: RecaptureOptions): Promise<RecaptureReport> {
+  const scratch: string[] = []
+  try {
+    return await recaptureApps(options, scratch)
+  } finally {
+    for (const dir of scratch) rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+export type RecaptureOptions = {
   hub: string
   app: string | null
   since: string
@@ -456,7 +475,12 @@ export async function runRecapture(options: {
   baseline?: string | null
   /** How long the canvas rewrite waits for another run's hold on the app's design folder, in ms (canvas/rewrite.ts). */
   folderWait?: number
-}): Promise<RecaptureReport> {
+  /** The browser each drawing the change reached is corrected in (canvas/atomic.ts); none: each is left to draw. */
+  drawer?: () => ArtboardDrawer
+}
+
+/** `scratch`: the folders a dry run reads a canvas's kept trees in, for the caller to delete. */
+async function recaptureApps(options: RecaptureOptions, scratch: string[]): Promise<RecaptureReport> {
   const { since, dryRun, capture, now } = options
   const log = options.log ?? (() => {})
   const fetchOf: CdnFetch = options.fetch ?? ((url, init) => fetch(url, init))
@@ -465,6 +489,7 @@ export async function runRecapture(options: {
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   const reports: RecaptureAppReport[] = []
   const rebuilt = new Set<string>()
+  const catalogOf: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog> = options.catalogOf ?? ((of, config) => catalogFromCode(of, config))
   for (const app of apps) {
     const changed = options.files === null ? changedFiles(app.root, since) : [...new Set(options.files)].sort(byCodePoint)
     const baseline = baselineHub === null ? null : readBaseline(baselineHub.out, app.name)
@@ -479,20 +504,32 @@ export async function runRecapture(options: {
       rmSync(recaptureRecordFile(app.captureDir), { force: true })
       rebuilt.add(app.name)
     }
-    const board: HubApp = baseline !== null && dryRun ? { ...app, captureDir: baseline.dir } : app
+    let board: HubApp = baseline !== null && dryRun ? { ...app, captureDir: baseline.dir } : app
+    // Never captured on this machine: the board starts from the trees the app's canvas keeps (canvas/trees.ts).
+    if (board === app && !existsSync(path.join(app.captureDir, 'manifest.json'))) {
+      const drawn = readCanvasRecord(hub.design, app.name)
+      const into = dryRun ? mkdtempSync(path.join(tmpdir(), 'sigma-recapture-')) : app.captureDir
+      if (dryRun) scratch.push(into)
+      const manifest = drawn === null ? null : keptCapture(designDirOf(hub.design, app.name), into, canvasCommitOf(drawn))
+      if (manifest !== null) {
+        log(`${app.name}: no capture folder here: starting from the trees its canvas keeps, main's as of ${manifest.commit.slice(0, 7)}`)
+        if (dryRun) board = { ...app, captureDir: into }
+      }
+    }
     const catalogFile = board === app ? path.join(app.captureDir, 'site', 'data', 'catalog.json') : path.join(board.captureDir, 'catalog.json')
-    if (!existsSync(path.join(board.captureDir, 'manifest.json')) || !existsSync(catalogFile)) {
-      reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `its board is not built: run sigma build --hub ${hub.hub}` })
+    if (!existsSync(path.join(board.captureDir, 'manifest.json'))) {
+      reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `it has no capture yet: run sigma init --hub ${hub.hub}, or sigma capture then sigma build` })
       continue
     }
     const layout = readBuildConfig(app.buildConfig)
-    const saved = JSON.parse(readFileSync(catalogFile, 'utf8')) as PreviewCatalog
+    // `sigma init` captures and builds no board: its catalog is then read from the code.
+    const saved = existsSync(catalogFile) ? (JSON.parse(readFileSync(catalogFile, 'utf8')) as PreviewCatalog) : await catalogOf(board, layout)
     const manifest = readManifestOf(board)
     let selection: RecaptureSelection
     let previewed: RecaptureAppReport['preview']
     if (options.preview !== undefined && options.preview !== null) {
       const platform = previewPlatformOf(app, options.platform ?? null, hub.preview.platform)
-      const placed = await previewCatalogOf(board, layout, saved, options.catalogOf ?? catalogFromCode)
+      const placed = await previewCatalogOf(board, layout, saved, catalogOf)
       if (!placed.current) log(`${app.name}: the catalog could not be rebuilt from the code (${placed.note.slice('saved: '.length)}): the preview uses file reach`)
       selection = previewSelection({ root: app.root, layout, catalog: placed.catalog, manifest, changed, platform, max: hub.preview.max, named: options.preview.named, catalogCurrent: placed.current })
       previewed = { platform, max: hub.preview.max, catalog: placed.note }
@@ -516,7 +553,7 @@ export async function runRecapture(options: {
     // Every other feature's pictures deleted, `pictures.json` naming this one's; each state before, as the app's canvas records it, else its tree now.
     useFeaturePictures(app.root, app.captureDir)
     const canvasRecord = readCanvasRecord(hub.design, app.name)
-    const fonts = catalogFontsOf(catalogFile)
+    const fonts = fontsIn(saved)
     const keys = [...selection.states, ...selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
     const recorded = (key: string): string | null => {
       const id = key.slice(key.indexOf('/') + 1)
@@ -547,11 +584,11 @@ export async function runRecapture(options: {
     let canvas: CanvasRewrite | null = null
     if (canvasRecord !== null) {
       try {
-        canvas = await rewriteCanvas(app, hub.design, { fetch: fetchOf, ...(options.folderWait === undefined ? {} : { wait: options.folderWait }) })
+        canvas = await rewriteCanvas(app, hub.design, { fetch: fetchOf, ...(options.drawer === undefined ? {} : { drawer: options.drawer }), ...(options.folderWait === undefined ? {} : { wait: options.folderWait }) })
       } catch (error) {
         canvas = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
       }
-      log(`${app.name}: canvas: ${'skipped' in canvas ? canvas.skipped : `${canvas.changed.length === 0 ? 'no state changed' : `changed: ${canvas.changed.join(', ')}`}; ${canvas.written.length} files written, ${canvas.removed.length} removed${canvas.toDraw.length === 0 ? '' : `; to draw by the model pass: ${canvas.toDraw.join(', ')}`}`}`)
+      log(`${app.name}: canvas: ${'skipped' in canvas ? canvas.skipped : `${canvas.changed.length === 0 ? 'no state changed' : `changed: ${canvas.changed.join(', ')}`}; ${rewriteLine(canvas)}`}`)
     }
     reports.push({ ...report, captured: true, exit: done.exit, record: file, ...(canvas === null ? {} : { canvas }) })
   }

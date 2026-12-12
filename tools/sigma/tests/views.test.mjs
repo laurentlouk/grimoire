@@ -158,7 +158,7 @@ test('with no capture of a view at hand, its frames are kept as a model drew the
   const file = path.join(hub, 'sigma', 'mobile', 'capture.json')
   json(file, { ...JSON.parse(readFileSync(file, 'utf8')), views: [CLOSED] })
   const [{ rewrite, takenOut }] = await write(hub)
-  assert.deepEqual([takenOut, rewrite.changed, rewrite.removed], [['duo-open'], [`${HOME}--duo-open`], [`screens/project/${HOME}--duo-open.dc.html`]])
+  assert.deepEqual([takenOut, rewrite.changed, rewrite.removed], [['duo-open'], [`${HOME}--duo-open`], [`screens/project/${HOME}--duo-open.dc.html`, `trees/${HOME}--duo-open.json`]])
   assert.deepEqual(bytesUnder(design).get(`screens/project/${HOME}--duo-closed.dc.html`), drawn.get(`screens/project/${HOME}--duo-closed.dc.html`))
   json(file, { ...JSON.parse(readFileSync(file, 'utf8')), views: [] })
   await write(hub)
@@ -177,7 +177,7 @@ test("a screen that changed leaves its view's frame as it is, stale, until the v
   // The screen changes: its tree does, in the app's capture folder, and the recapture's rewrite draws it again.
   const tree = { storyId: HOME, platform: 'ios', window: WINDOW, root: { ...TREES[HOME], style: { flex: 1, backgroundColor: '#000000' } } }
   json(path.join(dir, 'trees', 'ios', `${HOME}.json`), tree)
-  assert.match((await write(hub))[0].rewrite.skipped, /^the capture folder holds other trees than the canvas: 1 state of the app itself would change \(screens-home--default\)\. Run sigma recapture first$/)
+  assert.match((await write(hub))[0].rewrite.skipped, /^the capture folder holds other trees than the canvas: 1 state of the app itself would change \(screens-home--default\)\. Run sigma update first$/)
   assert.deepEqual(readFileSync(path.join(design, was.artboard)), artboard)
   const [hubApp] = sigma.readHub(hub).apps
   assert.deepEqual((await sigma.rewriteCanvas(hubApp, path.join(hub, 'sigma', 'design'), { fetch: cdnFetch(IMAGES) })).changed, [HOME])
@@ -283,8 +283,8 @@ test('a capture that stopped keeps what it took, and goes on with the rest; the 
   assert.match(dirty.report.message, /^mobile has uncommitted changes/)
   git(app, 'add', '.')
   git(app, 'commit', '-qm', 'moved')
-  assert.match((await capture(hub, app, 'duo-closed', { only: [HOME] })).report.message, /^mobile is at [0-9a-f]{7}, and its canvas was written from [0-9a-f]{7}/)
-  assert.match((await write(hub))[0].rewrite.skipped, /Run sigma recapture/)
+  assert.match((await capture(hub, app, 'duo-closed', { only: [HOME] })).report.message, /^mobile is at [0-9a-f]{7}, and its canvas stands for [0-9a-f]{7}: a screen and its views show the same code\. Run sigma update/)
+  assert.match((await write(hub))[0].rewrite.skipped, /Run sigma update/)
 })
 
 test("a view's reference resolves in its own capture, and sigma_find names its elements", { skip: NEEDS_DEPS }, async () => {

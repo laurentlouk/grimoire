@@ -264,10 +264,21 @@ test('a capture that fails records nothing and rebuilds nothing: the report carr
   assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
 })
 
-test('an app with no capture config or no board yet is skipped with why', { skip: NEEDS_DEPS }, async () => {
-  const { hub } = writeHub()
+test('an app never captured, with no canvas either, is skipped with why', { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = writeHub()
+  rmSync(path.join(dir, 'manifest.json'))
   const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['components/atoms/pill/pill.tsx'], dryRun: true, capture: async () => 0, now: () => AT })
-  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['components/atoms/pill/pill.tsx'], selection: null, captured: false, skipped: `its board is not built: run sigma build --hub ${hub}` }])
+  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['components/atoms/pill/pill.tsx'], selection: null, captured: false, skipped: `it has no capture yet: run sigma init --hub ${hub}, or sigma capture then sigma build` }])
+})
+
+test('an app captured and with no board built, as sigma init leaves it, is selected from its code’s own catalog', { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = writeHub()
+  const options = { hub, app: null, since: 'HEAD', files: ['components/molecules/toggle-tabs/toggle-tabs.tsx'], dryRun: true, capture: async () => 0, now: () => AT }
+  const unbuilt = await sigma.runRecapture(options)
+  assert.equal(existsSync(path.join(dir, 'site')), false, 'a dry run builds nothing')
+  assert.deepEqual(unbuilt.apps[0].selection.states, [{ id: 'molecules-toggletabs--first-active', platforms: ['ios'], via: ['components/molecules/toggle-tabs/toggle-tabs.tsx'] }])
+  await sigma.runHubBuild({ hub })
+  assert.deepEqual(unbuilt, await sigma.runRecapture(options))
 })
 
 test('sigma states prints the selection as JSON; sigma recapture without --hub prints its usage', { skip: NEEDS_DEPS }, async () => {

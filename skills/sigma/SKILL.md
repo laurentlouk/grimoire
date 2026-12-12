@@ -1,6 +1,6 @@
 ---
 name: sigma
-description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, writes each app's components and screens as Claude Design files in git (sigma init), has a model draw each screen from its code and screenshot, captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, gates a UI PR (main's baseline, a stamp, other open PRs), and commits the app's canvas to the hub before a merge. Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "sigma init", "write the canvas", "draw the screens", "sigma to-draw", "compare the artboard", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "refresh the baseline", "commit the canvas", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
+description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, writes each app's components and screens as Claude Design files in git (sigma init), has a model draw each screen from its code and screenshot, brings the design files to main's code by changing only what changed (sigma update), captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, gates a UI PR (main's baseline, a stamp, other open PRs), and commits the app's canvas to the hub before a merge. Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "sigma init", "update the design", "sigma update", "write the canvas", "draw the screens", "sigma to-draw", "compare the artboard", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "refresh the baseline", "commit the canvas", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
 ---
 
 # Sigma: the design board, built from the code
@@ -11,6 +11,7 @@ What it does, each in a section below:
 
 - **Set up** a hub, and run setup again to update it.
 - **Init**: each app's components and screens written as Claude Design files in git, with no picture kept; a model then draws each screen from its code and its screenshot.
+- **Update**: the design files brought to main's code after a change. Only what shows the change is captured, and each drawing is corrected in place: one colour changed is one colour changed.
 - **Capture** each app: a React Native app's Storybook stories and its own routes on its pinned devices, a web app's pages in Chromium.
 - **Data**, recorded once with the owner's yes, then replayed at every capture.
 - **One board for every app**, with a "copy for Claude" reference on every element.
@@ -51,7 +52,7 @@ When the owner asks for init, the session runs every step, in this order, until 
 2. **Show the owner the estimate** before the first draw: the frames, the agents and the tokens, per app. Go on at their word.
 3. **Run the app's next step,** then read the status again:
    - `init`: `sigma init --app <name>`. With no canvas yet, it captures the app whole. When frames left to draw have no brief, `--only <those states>` captures them alone.
-   - `recapture`: the app's code moved on since its capture. `sigma recapture --app <name> --since <captured>` captures only what changed; the canvas is rewritten there.
+   - `update`: the app's code moved on since the commit the canvas stands for. `sigma update --app <name>` captures only what changed and corrects it in place (see "Update", below).
    - `draw`: the draw workflow (below).
    - `twins`: `sigma twins --app <name>`.
    - `views`: the app's screens at its device views (below): each view captured, then all written. Their frames then go back to `draw`.
@@ -61,6 +62,8 @@ When the owner asks for init, the session runs every step, in this order, until 
 4. **Report each step in a line** as it ends: what ran, what it left.
 
 A step that fails stops the chain for that app: report it, with what the status says next. Never skip a step to reach the next.
+
+The same chain runs after each change of the app: the status says `update`, then only the steps that change left. Never run a whole `sigma init` again to follow the code.
 
 #### The draw workflow
 
@@ -102,7 +105,11 @@ node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> --app <name> --reco
 2. **Then the screens canvas.** Plan again: the staged `canvas.json` now names the Design System just published. Send and record its `screens` document the same way, with the `Design` type.
 3. **A document the plan says is `current`** is not sent. A `refused` one is past its type's cap: say why to the owner.
 4. **A document already published by hand:** record it once without `--plan` (its slug, url and version). The next plan then sends only what differs from its record: every file, the first time.
-5. **Read every file you did not write before you send it,** as the publish tools ask. Pictures and fonts go as files, never as uploads: the previews link them by path.
+5. **A document whose live version is newer than the one recorded** is refused with a conflict. Its own page saves its index when someone opens it, so this is usual and no one's edit.
+   - Read the live version with `get_artifact`, and the live index with `read_file`.
+   - Only its saved layout differs: send the same batches with that version as `base_version`.
+   - A file you send was edited there: show the owner both sides, and send only at their word.
+6. **Read every file you did not write before you send it,** as the publish tools ask. Pictures and fonts go as files, never as uploads: the previews link them by path.
 
 - **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state the canvas holds is carried through as it was drawn, from the tree the capture folder's journal keeps of it, whatever code that capture was taken from.
   - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`, or run init whole.
@@ -119,7 +126,8 @@ node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> --app <name> --reco
     - Each component's preview holds a frame per story, "to draw" too: the size of the box the story shows the component in, else the story's window.
     - A screen that wasn't captured is named in a note on its page.
     - The canvas opens on its first page that has a screen drawn.
-  - `sigma.json`: per state, its artboard or component, the hash of its tree, and the `file:line` that draws it.
+  - `sigma.json`: per state, its artboard or component, the hash of its tree, and the `file:line` that draws it. `upTo` is the commit the canvas stands for, when an update moved it past the one it was written from.
+  - `trees/<state>.json` and `trees.json`: the tree each frame was drawn from, one element a line, and where each state lives in the code. An update starts from them. Commit them; they are never published.
 - **It writes a brief per frame to draw,** in the capture folder's `draw/<state>/` (git ignores the capture folder). A brief holds the state's tree, each element's reference and the `file:line` that renders it, the code there, the screenshot, and the system's tokens, fonts and images. `skills/sigma/draw.md` says how it is read.
   - It is split to be read a page at a time: a short `index.json` names `system.json`, `tree.json` (one element a line) and `sources.json`, in that order, with their line counts.
   - An excerpt runs from the declaration to its end, the JSX it returns kept past 160 lines.
@@ -153,6 +161,34 @@ node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> --app <name> --reco
 - **Files are written whole or not at all.** A capture that stops keeps its pictures: run init again with `--resume`.
 - **Commit the design folder.** Setup stops when git ignores it, naming the rule: remove the rule, or set another `design` folder.
 
+### Update: only what changed, corrected in place
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs update --hub <hub> [--app <name>] --dry-run     # the states it would capture; nothing is captured or written
+node <plugin root>/tools/sigma/sigma.mjs update --hub <hub> [--app <name>] [--accept <file>[,<file>…]] [--resume] [--lock-wait <seconds>]
+```
+
+It brings each app's canvas to its code on main. Its spec is `docs/specs/2026-12-12-sigma-atomic-update-design.md` in the plugin. When a button's colour changes, the states that show that button are captured, and that colour alone changes in their drawings.
+
+1. **It starts from the trees the canvas keeps in git,** never from a capture folder: any machine can run it.
+2. **It captures only the states whose code shows the change,** with the new ones. It follows names: a comment, a type or an untouched neighbour in the same file captures nothing. A story deleted leaves the canvas.
+3. **It corrects each drawing with no model:** the value that changed is written where the drawing states it, as a token when the system has one. Every other byte stays.
+   - It corrects a colour, a text, an image, a gradient's stop, an icon's colour, a size, a place, and a component's new name.
+   - Each correction is drawn offline and checked against the new tree and screenshot before it is kept.
+4. **Only the rest is left to draw:** an element added or removed, an icon's new outline, a shadow, or a correction that did not pass. The output names each with why. Its brief starts from the correction: run the model pass on it.
+5. **It records the commit the canvas stands for,** changed or not. Then read the status: `draw` when a frame is left, else `publish`, which sends only the files that changed.
+
+- **It needs main with a clean tree,** as init does. For work in progress, use `sigma recapture`.
+- **It never captures an app whole by itself.** It stops before any capture when main changed a file tied to no state that may still change what renders (`babel.config.js`, a dependency in `package.json`), and names it. Read the file:
+  - it changes no drawing: run again with `--accept <file>`;
+  - it may change any: tell the owner, then run `sigma init` on the app.
+  - A version bump alone stops nothing: a note says so.
+- **A capture that stops changes nothing on the canvas.** Run the update again: it goes on from the states it took.
+- **A canvas written before 0.126.0 keeps no trees.** Its first update writes them, when the capture folder still holds those it was drawn from. Else it says to run `sigma init` once; drawings whose tree did not change are kept.
+- **It commits nothing.** Commit the design folder when the chain says `done`.
+
+Exit codes: `0` when every app was updated or already current, `1` when one was skipped, stopped or failed, `2` on a bad call.
+
 ### The model pass: each frame drawn from its code and its screenshot
 
 ```sh
@@ -176,7 +212,7 @@ The draw workflow runs it (above), after init and after each rewrite that leaves
 5. **Run `sigma twins`,** then publish, then `sigma init --cleanup`, as the chain says.
    - `twins` copies a drawn component's frame into its screen, its links into the system made the canvas's (`ds/<folder>/`). When the component is drawn in a box that is not its window, the brief places it in the window. It never writes over a drawn screen. The cleanup deletes the screenshots `draw/pictures.json` lists and the `draw/` folder; then commit the design folder.
    - While a frame is still to draw, it deletes nothing and names those frames, exit `1`: their briefs and screenshots are what draws them.
-   - `--force` deletes them anyway and names the frames left to draw with no brief. Init or a recapture writes their briefs again.
+   - `--force` deletes them anyway and names the frames left to draw with no brief. Init, an update or a recapture writes their briefs again.
    - Until then, the capture folder keeps each frame's screenshot, its brief and its last overlay.
 
 ### Device views: each screen at more than one size
@@ -202,7 +238,7 @@ node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --writ
 1. **Draw the screens first.** A view's brief starts from its screen's drawing (`seed.html`), so the sizes stay one design.
 2. **Set the posture, then capture that view.** No command of Xcode folds a simulator. Use the desktop app's simulator tool (`set_posture`) when the session has it. Else ask the owner to fold it in the Simulator. A capture whose lit screen is not the view's is refused before it starts, with both sizes.
 3. **Do the same for each other view,** one at a time: they share the simulator and Metro.
-4. **Write them:** `sigma views --write`. It refuses when the app's own screens would change too: run `sigma recapture` first.
+4. **Write them:** `sigma views --write`. It refuses when the app's own screens would change too: run `sigma update` first.
 5. **Draw their frames** with the draw workflow, as any other.
 
 - **Only the screens have views,** on iOS: the component stories stay at the pinned size, and the gate captures the pinned device alone.
@@ -227,11 +263,11 @@ node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --writ
   - A text no one sees is missing: transparent, hidden, or under an opacity of 0.05 or less.
   - A text the tree itself fades out that far (the hidden back of a card that flips, an invisible copy that sizes a box) is looked for only when the screenshot shows it there. The compare names each one it did not look for. One it cannot measure (in the rows left out, on an image slot) stays looked for.
   - Runs of one block with no space between them are one word (`Hel<b>lo</b>`).
-- **The regions** that differ, in points. One holding more than 2,000 square points of difference is a block left out, whatever the share. The glyphs of each text in place grow no region, and neither does an image slot the drawing leaves grey.
+- **The regions** that differ, in points. One holding more than 2,000 square points of difference is a block left out, whatever the share. The glyphs of each text in place grow no region, and neither does an image slot the drawing leaves grey. A web button holds its own words: only the words are set aside, never its whole box.
 - **The elements that paint:** a fill, an image, an asset or a gradient, its box over 16 square points. One with more than 25% of its own box differing is left out or drawn wrong, and is named by its reference. An icon left out is under the region limit and lost in the share; this check catches it.
   - A pixel counts only when the drawing holds its colour nowhere within 1 point, in the element itself or its background, never in a neighbour or a child. So a hairline or a divider drawn half a point or a point off passes, and one left out fails, even beside one of the same colour.
-- **It passes** when the share is under the target, every text is in place, no region is past the limit and no element that paints is past its own. A frame still marked to draw never passes.
-- **A text in another colour** than the tree's `color`, in place, is named by its reference with both colours, and fails the frame.
+- **It passes** when the share is under the target, every text is in place, each text and fill is in the tree's colour, no region is past the limit and no element that paints is past its own. A frame still marked to draw never passes.
+- **A text or a fill in another colour** than the tree's (`color`, `backgroundColor`) is named by its reference with both colours, and fails the frame. Both are read as values, 2 of 255 apart at most: near-white on white differs by no pixel. A fill the drawing gives to another element is left to the pixels.
 - **When only the share fails,** it says so in a line before its verdict (`shareOnly` in JSON). It is probably glyph drift: the browser and the device space the same type apart along a line. A wrong weight or size, or a thin border or shadow left out, looks the same: the model checks those against the tree, then stops and returns `DONE_WITH_CONCERNS` with the share. The frame still fails.
 - **Measured** on the fixture `tools/sigma/tests/fixtures/model-canvas/`, a sign-in screen whose screenshot CoreText drew:
   - the model pass's drawing: 0.62%, its largest region 161 pt². What is left is glyph edges, where Chromium and the device set one font apart;
@@ -278,6 +314,10 @@ node <plugin root>/tools/sigma/sigma.mjs build <capture> --app <app root> --conf
 
 - **Ask before the download.** Chromium is about 250 MB. Run `install-browser` without `--yes`, show the user what it says, and pass `--yes` only after a yes.
 - **Sigma starts the app's dev server itself** and stops it at the end. It refuses a production build: component names are minified there.
+- **A Vite app's pages are its html files:** `index.html` is `/`, `admin/index.html` is `/admin/`, `legal.html` is `/legal.html`. Each draws the module its script loads.
+  - Vite ignores `PORT`, so setup drafts the server's command with it: `npm run dev -- --port {port} --strictPort`.
+  - A client router (React Router, TanStack Router, Wouter) draws its paths from code, and no file names them. Name each one to capture in the capture config's `paths`, like `["/about", "/orders/42"]`. Setup leaves the list empty, with a `$todo`. Read the router's code, propose the list to the owner, then fill it in.
+- **React may draw the whole document (Next) or one element of it (Vite's `#root`).** The page's own elements around that root are captured too.
 - **Each page is captured in each locale and viewport.** A page that needs data is captured in each data scenario that names it. A page that reaches a folder the board leaves out, or data nothing replays, is listed with why and not captured.
 - **The board's components come from the pages,** each look a variant, with every state it is seen in.
 
@@ -341,6 +381,8 @@ When the user pastes a reference, use the `sigma` MCP tools (`mcp__plugin_grimoi
 
 ## Recapture what a change reaches
 
+For work in progress, on any branch, with before and after. To bring the canvas to main after a change, use `sigma update` (above).
+
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs states --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]     # as JSON
 node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]
@@ -354,11 +396,14 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
 - **The others keep their capture.** Out of the change's reach, they are carried into the new code version.
 - **A warning names a changed file that reaches no state but may still change what renders** (`package.json`, a config). The others' capture may then be stale: capture the app whole, or run the gate.
 - **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt. The changes canvas and the review video show before and after: the board does not.
+- **With no capture folder,** it starts from the trees the app's canvas keeps in git.
 - **Changed means the tree changed,** never the pixels. A state changed when its tree hash differs: the tree, plus the bytes of each bundled image, font and asset CDN image it names. So an image replaced under the same name counts.
+  - An icon's colours and outline count too. A tree captured before Sigma read them matches one that has them.
 - **Main keeps no picture.** A state's before is its file in `sigma/design/<app>/`.
 - **The app's canvas is rewritten where its trees changed,** once `sigma init` wrote it. Only the files whose bytes differ are written; every other file stays byte for byte. Leave them uncommitted: `land` offers to commit the PR's canvas before the merge, and the refresh after it draws main's back (see "Commit the canvas", below).
   - A screen whose tree did not change keeps what the model drew.
-  - A screen whose tree changed is to draw again, with a new brief and the recapture's screenshot. Its report line names it: run the model pass on it.
+  - A screen whose tree changed is corrected in place when it can be, as an update does.
+  - Otherwise it is to draw again, with a new brief and the recapture's screenshot. Its report line names it, with why: run the model pass on it.
   - A tree that comes back to one the hub's last 20 commits of the design folder drew gets that drawing back.
 - **Pictures and clips belong to the feature that took them:** the app repo's branch, by its exact name. A detached HEAD's are its commit's.
   - They sit in the capture folder's `images/` and `clips/`. `pictures.json` names their branch.
@@ -463,7 +508,7 @@ node <plugin root>/tools/sigma/sigma.mjs canvas --hub <hub> --pr <branch or comm
 - **`--write`** draws those states from the gate's capture and writes only the files whose bytes differ. No capture runs.
 - **`--commit`** makes one local commit in the hub: `sigma: canvas of <app> at <sha7> (<branch>)`. It stages only the apps' design folders. It refuses, writing nothing, when the hub has other staged changes. A hub in no git repository is written, not committed, and it says so.
 - **Pushing is the owner's.** Nothing here pushes.
-- **`sigma baseline --refresh` after a merge is the safety net.** It draws the canvas from main by tree hash. What main changed is rewritten, its screens to draw again. A PR committed with a yes and then closed unmerged gets main's bytes back, what the model drew included, from the hub's history. One commit names each app's main commit, and none is made when nothing changed.
+- **`sigma baseline --refresh` after a merge is the safety net.** It draws the canvas from main by tree hash. What main changed is corrected in place, or left to draw when it cannot be. A PR committed with a yes and then closed unmerged gets main's bytes back, what the model drew included, from the hub's history. One commit names each app's main commit, and none is made when nothing changed.
 
 Exit codes of `canvas`: `0` when every app was measured, `1` when one was skipped, had no gate capture, or the commit was refused, `2` on a bad call.
 

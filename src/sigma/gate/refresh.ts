@@ -39,9 +39,11 @@
 import { readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { runHubBuild } from '../build.ts'
+import type { ArtboardDrawer } from '../canvas/artboard-compare.ts'
 import type { CdnFetch } from '../canvas/cdn.ts'
 import { commitCanvas, type DrawnApp, type HubCommit } from '../canvas/commit.ts'
-import { canvasChanges, designDirOf, readCanvasRecord, takeDesignFolder, type CanvasRewrite } from '../canvas/rewrite.ts'
+import { designDirOf, readCanvasRecord } from '../canvas/record.ts'
+import { canvasChanges, takeDesignFolder, type CanvasRewrite } from '../canvas/rewrite.ts'
 import { failedStates } from '../capture/manifest.ts'
 import { clearOtherPictures } from '../capture/pictures.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
@@ -90,6 +92,8 @@ export type RefreshOptions = {
   fetch?: CdnFetch
   /** How long the canvas rewrite waits for another run's hold on an app's design folder, in ms (canvas/rewrite.ts). */
   folderWait?: number
+  /** The browser each drawing main changed is corrected in (canvas/atomic.ts); none: each is left to draw. */
+  drawer?: () => ArtboardDrawer
 }
 
 type Baseline = NonNullable<ReturnType<typeof readBaseline>>
@@ -191,7 +195,7 @@ async function settleCanvas(hub: { hub: string; design: string; out: string }, a
         try {
           releases.push(takeDesignFolder(hub.design, app.name, options.folderWait === undefined ? {} : { wait: options.folderWait }))
           // main's baseline is a capture folder of main's HEAD: its manifest, journal and trees.
-          rewrite = (await canvasChanges({ ...app, captureDir: baseline }, hub.design, { fetch: options.fetch ?? ((url, init) => fetch(url, init)), held: true })).rewrite
+          rewrite = (await canvasChanges({ ...app, captureDir: baseline }, hub.design, { fetch: options.fetch ?? ((url, init) => fetch(url, init)), held: true, picturesIn: app.captureDir, upTo: commit, ...(options.drawer === undefined ? {} : { drawer: options.drawer }) })).rewrite
         } catch (error) {
           rewrite = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
         }

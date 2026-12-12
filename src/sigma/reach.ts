@@ -25,8 +25,8 @@ import path from 'node:path'
 import type { SigmaBuildConfig } from './config.ts'
 import { PLATFORMS, byCodePoint, type Platform } from './types.ts'
 
-/** Every file of the app and, for each source file, the app files it imports (sorted). */
-export type ImportGraph = { files: Set<string>; imports: Map<string, string[]> }
+/** Every file of the app and, for each source file, the app files it imports (sorted). `resolve`: the app files an import of `specifier` in `file` may load. */
+export type ImportGraph = { files: Set<string>; imports: Map<string, string[]>; resolve: (file: string, specifier: string) => string[] }
 
 const REACH_SKIPPED = new Set(['node_modules', '.git', '.next', '.expo', '.turbo', '.vercel', 'dist', 'build', 'coverage', 'Pods', '.worktrees', '.grimoire'])
 const REACH_NATIVE = new Set(['ios', 'android'])
@@ -132,6 +132,15 @@ export function buildImportGraph(root: string, options: { importAlias: string | 
   const files = new Set([...onDisk, ...before.keys()])
   const list = [...files].sort(byCodePoint)
   const aliases = importAliases(root, options.importAlias)
+  const resolve = (file: string, specifier: string): string[] => {
+    const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
+    const bases = specifier.startsWith('.')
+      ? [path.posix.join(path.posix.dirname(file), specifier)]
+      : alias === undefined
+        ? []
+        : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
+    return bases.map((entry) => path.posix.normalize(entry)).flatMap((base) => (base.startsWith('..') ? [] : candidatesOf(base, files)))
+  }
   const imports = new Map<string, string[]>()
   for (const file of list) {
     if (!REACH_SOURCE.test(file)) continue
@@ -147,21 +156,10 @@ export function buildImportGraph(root: string, options: { importAlias: string | 
     if (then !== undefined) texts.push(then)
     if (texts.length === 0) continue
     const targets = new Set<string>()
-    for (const specifier of texts.flatMap(importSpecifiers)) {
-      const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
-      const bases = specifier.startsWith('.')
-        ? [path.posix.join(path.posix.dirname(file), specifier)]
-        : alias === undefined
-          ? []
-          : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
-      for (const base of bases.map((entry) => path.posix.normalize(entry))) {
-        if (base.startsWith('..')) continue
-        for (const target of candidatesOf(base, files)) if (target !== file) targets.add(target)
-      }
-    }
+    for (const specifier of texts.flatMap(importSpecifiers)) for (const target of resolve(file, specifier)) if (target !== file) targets.add(target)
     imports.set(file, [...targets].sort(byCodePoint))
   }
-  return { files, imports }
+  return { files, imports, resolve }
 }
 
 /** The changed files and every file that imports one of them, directly or not. */
@@ -221,6 +219,8 @@ export type RecaptureSelection = {
    * so off the new board until a whole capture or the gate takes them. Absent when there are none.
    */
   stale?: SelectedState[]
+  /** With `showing`: the states the change reaches through a file and that show none of what changed there: not captured again. Absent otherwise. */
+  unseen?: string[]
 }
 
 /** A web page's layouts and templates, from its folder up to the routes folder. */
@@ -238,6 +238,8 @@ const layoutsAbove = (page: string, routesDir: string, files: ReadonlySet<string
  * `before`: the changed files that existed before the change, with their text then (buildImportGraph). `current`: the states
  * the changed code declares, and the platforms a new one is captured on; given, a reached state it
  * no longer declares is gone, and a reached one that neither the capture nor the catalog knew is new.
+ * `showing`: for each changed file, the files whose code shows its change (reach-names.ts): a captured
+ * state none of whose files is one is `unseen`, and left out.
  */
 export function recaptureSelection(input: {
   root: string
@@ -247,6 +249,7 @@ export function recaptureSelection(input: {
   changed: readonly string[]
   before?: ReadonlyMap<string, string>
   current?: { declared: readonly DeclaredState[]; platforms: readonly Platform[] }
+  showing?: (graph: ImportGraph) => ReadonlyMap<string, ReadonlySet<string>>
 }): RecaptureSelection {
   const { root, layout, catalog, manifest, current } = input
   const changed = [...new Set(input.changed)].sort(byCodePoint)
@@ -280,6 +283,9 @@ export function recaptureSelection(input: {
   const states: SelectedState[] = []
   const gone: SelectedState[] = []
   const unmapped: string[] = []
+  const unseen: string[] = []
+  const showing = input.showing?.(graph)
+  const isShown = (own: ReadonlySet<string>, via: readonly string[]): boolean => showing === undefined || via.some((file) => everywhere.includes(file) || [...own].some((entry) => showing.get(file)?.has(entry) === true))
   const reaching = new Set<string>()
   for (const [id, platforms] of [...platformsOf].sort(([a], [b]) => byCodePoint(a, b))) {
     const own = entries.get(id)
@@ -292,7 +298,9 @@ export function recaptureSelection(input: {
     via.forEach((file) => reaching.add(file))
     const state: SelectedState = { id, platforms: PLATFORMS.filter((platform) => platforms.includes(platform)), via }
     if (current !== undefined && !declared.has(id)) gone.push(state)
-    else states.push(manifest.stories.some((story) => story.id === id) ? state : { ...state, added: true })
+    else if (!manifest.stories.some((story) => story.id === id)) states.push({ ...state, added: true })
+    else if (isShown(own, via)) states.push(state)
+    else unseen.push(id)
   }
   // A state the catalog knew and the capture holds none of: reached, it is neither captured again nor new.
   const uncaptured: { id: string; via: string[] }[] = []
@@ -302,7 +310,7 @@ export function recaptureSelection(input: {
     via.forEach((file) => reaching.add(file))
     if (via.length > 0 && (current === undefined || declared.has(id))) uncaptured.push({ id, via })
   }
-  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured }
+  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured, ...(showing === undefined ? {} : { unseen }) }
 }
 
 // ── a selection on one platform ──

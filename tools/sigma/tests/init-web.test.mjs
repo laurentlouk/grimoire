@@ -217,6 +217,7 @@ const COMPONENT_PAGES = {
     tree: pageTree('en-about--40x30', 60, [
       node('div', ['About', 'Container'], [1, 2], { x: 0, y: 0, width: 40, height: 60 }, {
         className: 'mx-auto max-w-2xl p-6',
+        style: { backgroundColor: 'rgb(250, 250, 250)' },
         children: [
           heading(['About', 'Container'], [1, 2, 3], 'About us'),
           button(['About', 'Container'], [1, 2, 4], 12, 'Join', false),
@@ -281,6 +282,8 @@ test("sigma init on a web app draws each component's looks as variants, each its
   const brief = briefIn(dir, 'en-about--40x30--button-2')
   assert.deepEqual([brief.index.kind, brief.index.frame, brief.index.screenshot, brief.index.leftOut], ['component', { x: 2, y: 22, width: 20, height: 8, scale: 2 }, page.index.screenshot, null])
   assert.deepEqual(brief.tree.map((line) => [line.depth, line.ref, line.text]), [[0, refAt(later.box), 'Later']])
+  // The colour the page draws behind it: the container's, which the button's own tree does not say. Nothing is behind the container.
+  assert.deepEqual([brief.index.backdrop, briefIn(dir, 'en-about--40x30--container').index.backdrop, page.index.backdrop], ['rgb(250, 250, 250)', undefined, undefined])
   const whole = briefIn(dir, 'en-about--40x30--container')
   assert.deepEqual(whole.tree.map((line) => [line.depth, line.ref]), [[0, refAt(container.box)], [1, refAt(aboutHeading.box)], [1, refAt(join.box)], [1, refAt(later.box)]])
 

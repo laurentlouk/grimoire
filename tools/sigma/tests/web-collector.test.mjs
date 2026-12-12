@@ -122,10 +122,49 @@ test('the collector reads the whitelisted computed styles of each element', { sk
   assert.deepEqual(Object.keys(card.css).sort(), [...sigma.WEB_CSS_PROPERTIES].sort())
 })
 
+test("the collector reads an svg element's computed paints, and its outline as its attributes write it", { skip: NEEDS_DEPS }, () => {
+  const window = pageWithCollector('<!doctype html><html><head></head><body><svg viewBox="0 0 24 24"><path d="M18 6 6 18" stroke-width="2" class="line"></path></svg><p>text</p></body></html>')
+  const { document } = window
+  const hook = window.__REACT_DEVTOOLS_GLOBAL_HOOK__
+  const rendererId = hook.inject({ bundleType: 1, version: '19.3.0', rendererPackageName: 'react-dom' })
+  const svg = link(fiber(5, 'svg', document.querySelector('svg')), fiber(5, 'path', document.querySelector('path')))
+  const html = link(fiber(27, 'html', document.documentElement), link(fiber(27, 'body', document.body), svg, fiber(5, 'p', document.querySelector('p'))))
+  hook.onCommitFiberRoot(rendererId, { containerInfo: document, current: link(fiber(3, null), html) })
+  const [icon, text] = collected(window).root.children[0].children
+  assert.deepEqual([icon.outline, icon.children[0].outline, 'outline' in text], ['viewBox=0 0 24 24', 'd=M18 6 6 18', false])
+  assert.deepEqual(Object.keys(icon.children[0].css).filter((property) => !sigma.WEB_CSS_PROPERTIES.includes(property)), ['fill', 'stroke', 'fill-rule', 'fill-opacity', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stop-color', 'stop-opacity'], 'an svg element says what it paints with')
+  assert.deepEqual(Object.keys(text.css).sort(), [...sigma.WEB_CSS_PROPERTIES].sort(), 'no other element does')
+})
+
 test('the collector says which renderer drew the page: a production build is told apart', { skip: NEEDS_DEPS }, () => {
   const window = pageWithCollector(PAGE)
   commitPage(window, { bundleType: 0 })
   assert.deepEqual(collected(window).renderer, { bundleType: 0, version: '19.3.0' })
+})
+
+test("an app mounted in elements of a page it does not draw: the page's own elements, each root's fibers in its container, a portal's once", { skip: NEEDS_DEPS }, () => {
+  const window = pageWithCollector(`<!doctype html><html lang="fr"><head><title>t</title></head><body class="page">
+<header>Static</header><div id="root"><main><button class="btn">Go</button></main></div><script>1</script><aside id="side"><p>Aside</p></aside><dialog open>Portal</dialog></body></html>`)
+  const { document } = window
+  const hook = window.__REACT_DEVTOOLS_GLOBAL_HOOK__
+  const rendererId = hook.inject({ bundleType: 1, version: '19.3.0', rendererPackageName: 'react-dom' })
+  const $ = (selector) => document.querySelector(selector)
+  // React marks each element it made: the dialog is one, put in the body through a portal.
+  $('dialog').__reactFiber$abc = {}
+  const portal = link(fiber(4, null), fiber(5, 'dialog', $('dialog')))
+  const main = link(fiber(5, 'main', $('main')), link(fiber(0, function Button() {}), fiber(5, 'button', $('button'))), portal)
+  hook.onCommitFiberRoot(rendererId, { containerInfo: $('#root'), current: link(fiber(3, null), link(fiber(0, function App() {}), main)) })
+  hook.onCommitFiberRoot(rendererId, { containerInfo: $('#side'), current: link(fiber(3, null), link(fiber(0, function Side() {}), fiber(5, 'p', $('p')))) })
+  const { root, renderer } = collected(window)
+  assert.deepEqual(renderer, { bundleType: 1, version: '19.3.0' })
+  const shape = (node) => [node.tag, node.className, node.text, node.owners.map((o) => o.name), node.children.map(shape)]
+  assert.deepEqual(shape(root), ['html', null, null, [], [
+    ['body', 'page', null, [], [
+      ['header', null, 'Static', [], []],
+      ['div', null, null, [], [['main', null, null, ['App'], [['button', 'btn', 'Go', ['App', 'Button'], []], ['dialog', null, 'Portal', ['App'], []]]]]],
+      ['aside', null, null, [], [['p', null, 'Aside', ['Side'], []]]],
+    ]],
+  ]])
 })
 
 test('the collector reports no root when React never committed one', { skip: NEEDS_DEPS }, () => {

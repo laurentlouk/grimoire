@@ -18,6 +18,7 @@ import type { CollectedTree, ManifestStory, Platform, TreeNode } from '../types.
 import { excerptOf } from './brief.ts'
 import type { CdnFetch } from './cdn.ts'
 import { stateTreeHash, treeHashInputs, webFontsOf } from './hash.ts'
+import { sameTreeHash } from './tree-hash.ts'
 import type { CanvasDrawing, CanvasInput, CanvasLimits, CanvasView } from './types.ts'
 import { heldOnView } from './view-folder.ts'
 
@@ -59,7 +60,7 @@ export async function canvasInputOf(app: HubApp, input: { platform: Platform; co
   if (guarded !== null) throw new Error(guarded)
   const config = readBuildConfig(app.buildConfig)
   const manifest = readCaptureManifest(app.captureDir)
-  const code = await catalogFromCode(app, config, input.platform === 'web' ? (input.also ?? []) : [])
+  const code = await catalogFromCode(app, config, input.platform === 'web' ? (input.also ?? []) : [], input.platform)
   const stories = [...manifest.stories.filter((story) => story.platform === input.platform), ...(input.also ?? [])]
   const treeOf = readTreeOf(app.captureDir)
   const trees = new Map<string, CollectedTree>()
@@ -77,7 +78,7 @@ export async function canvasInputOf(app: HubApp, input: { platform: Platform; co
     const held = heldOnView(view)
     const fresh = held.filter(({ story, base }) => {
       const screen = trees.get(story.id)
-      return screen !== undefined && base === stateTreeHash(screen, screens)
+      return screen !== undefined && sameTreeHash(base, stateTreeHash(screen, screens))
     })
     return {
       name: view.name,
@@ -139,6 +140,7 @@ export async function canvasInputOf(app: HubApp, input: { platform: Platform; co
     assets,
     fonts,
     cdnImages,
+    ...(manifest.platforms[input.platform]?.device === undefined ? {} : { device: manifest.platforms[input.platform]?.device as string }),
     sources,
     declared: declaredAt,
     excerpts,

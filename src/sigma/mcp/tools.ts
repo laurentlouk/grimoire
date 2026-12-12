@@ -166,7 +166,7 @@ function canvasOf(hub: Hub, app: HubApp, platform: Platform, stateId: string): {
   if (sidecar === null || typeof sidecar !== 'object' || !Array.isArray(sidecar.states)) return none('sigma.json could not be read: it holds no states')
   if (sidecar.platform !== platform) return none(`the canvas is drawn from ${typeof sidecar.platform === 'string' ? sidecar.platform : 'another platform'}`)
   const state = (sidecar.states as CanvasStateLike[]).find((entry) => entry !== null && typeof entry === 'object' && entry.id === stateId)
-  if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma init again`)
+  if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma update`)
   if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { canvas: { folder, file: state.artboard }, canvasNote: null } : none(`the canvas names no artboard for ${stateId}`)
   if (typeof state.component !== 'string' || state.component === '') return none(`the canvas names no component for ${stateId}`)
   return { canvas: { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }, canvasNote: null }

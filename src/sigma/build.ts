@@ -28,7 +28,7 @@ import { listOpenPrs, othersFor, type GhRunner, type ListedPrs } from './gate/ot
 import { repoState } from './gate/repo.ts'
 import { readHub, type HubApp } from './hub.ts'
 import { loadToolchain } from './toolchain.ts'
-import { PLATFORMS, type ManifestStory } from './types.ts'
+import { PLATFORMS, type ManifestStory, type Platform } from './types.ts'
 
 export type BuildResult = {
   catalog: Catalog
@@ -101,12 +101,14 @@ export async function runBuild({
  * The catalog of the app as its code is now, built without a device and written nowhere: what a
  * preview places changed files with (spec D12), when the board's saved one may be older than the code.
  * `also`: states beside the manifest's, from the capture's journal (a canvas carries them through);
- * a web app's components are found on them too.
+ * a web app's components are found on them too. `platform`: only that platform's captures are read. A
+ * canvas is drawn from one: another's density rounds sizes to what the canvas never draws.
  */
-export async function catalogFromCode(app: HubApp, config: SigmaBuildConfig, also: readonly ManifestStory[] = []): Promise<Catalog> {
+export async function catalogFromCode(app: HubApp, config: SigmaBuildConfig, also: readonly ManifestStory[] = [], platform?: Platform): Promise<Catalog> {
   await loadTypeScript()
   const dir = app.captureDir
-  const manifest = readCaptureManifest(dir)
+  const whole = readCaptureManifest(dir)
+  const manifest = platform === undefined ? whole : { ...whole, stories: whole.stories.filter((story) => story.platform === platform) }
   if (manifest.platforms.web !== undefined) {
     const pages = also.length === 0 ? manifest : { ...manifest, stories: [...manifest.stories, ...also] }
     return buildWebCatalog({ root: app.root, layout: config, toolchain: await loadWebToolchain(app.root, config.tokens.themeCss ?? []), manifest: pages, treeOf: readTreeOf(dir) })

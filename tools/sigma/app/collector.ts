@@ -15,6 +15,7 @@ import {
   expoGradientOf,
   gradientRefOf,
   svgGradientOf,
+  svgMarksOf,
 } from "./paint";
 import type { Box, TreeNode } from "./types";
 
@@ -131,6 +132,8 @@ export const collectTree = async (
       if (images.length > 0) node.images = images;
       const asset = bundledAssetOf(props.source, props.resizeMode);
       if (asset) node.asset = asset;
+      const svg = svgMarksOf(node.type, props);
+      if (svg) node.svg = svg;
       if (state.pendingGradient) node.gradients = [state.pendingGradient];
       noteRefs(props, state.svg);
       const text = textOf(fiber, isTextHost(node.type));

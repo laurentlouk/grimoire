@@ -64,6 +64,13 @@ test('sigma publish plans each document: every file the first time, in calls, th
   ])
 })
 
+test('a dot file is no part of a document: the Finder’s .DS_Store in the design folder is never sent', { skip: NEEDS_DEPS }, () => {
+  const { hub, file } = publishHub()
+  const plan = cli('publish', '--hub', hub, '--json')
+  for (const at of ['.DS_Store', 'system/.DS_Store', 'system/project/.DS_Store', 'system/project/assets/.DS_Store', 'screens/project/.DS_Store']) write(file(at), 'finder')
+  assert.deepEqual(cli('publish', '--hub', hub, '--json'), plan)
+})
+
 test('a component no captured story draws is left out of the Design System sent: its card would hold no drawing', { skip: NEEDS_DEPS }, () => {
   const { hub, design, file } = publishHub()
   const record = JSON.parse(readFileSync(file('sigma.json'), 'utf8'))

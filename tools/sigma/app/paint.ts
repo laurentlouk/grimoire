@@ -202,6 +202,123 @@ export const gradientRefOf = (value: unknown): string | null => {
   return match?.[1] ?? null;
 };
 
+/**
+ * What an element inside an svg draws: its colours as the code states them
+ * (`#rrggbb`, `#rrggbbaa`, `currentColor`, `url` for a gradient), and a digest
+ * of its outline (its path, its points, its place). An icon has no other style,
+ * so without this a recoloured or redrawn icon would leave the tree as it was.
+ */
+export type SvgMarks = {
+  fill?: string;
+  stroke?: string;
+  /** What `currentColor` is, on the svg itself, as the code writes it. */
+  color?: string;
+  shape?: string;
+};
+
+/** The props of react-native-svg's host elements that place or outline what they draw. */
+const SHAPE_PROPS = [
+  "align",
+  "cx",
+  "cy",
+  "d",
+  "fillOpacity",
+  "fillRule",
+  "height",
+  "matrix",
+  "meetOrSlice",
+  "minX",
+  "minY",
+  "opacity",
+  "points",
+  "r",
+  "rx",
+  "ry",
+  "strokeDasharray",
+  "strokeLinecap",
+  "strokeLinejoin",
+  "strokeOpacity",
+  "strokeWidth",
+  "vbHeight",
+  "vbWidth",
+  "width",
+  "x",
+  "x1",
+  "x2",
+  "y",
+  "y1",
+  "y2",
+];
+
+const hex2 = (value: number): string => value.toString(16).padStart(2, "0");
+
+/** A colour as React Native hands it to the native side (`0xAARRGGBB`, signed on Android). */
+const nativeColor = (value: unknown): string | null => {
+  if (typeof value === "string") return value;
+  if (typeof value !== "number")
+    return value === null || value === undefined ? null : JSON.stringify(value);
+  const argb = value >>> 0;
+  const alpha = argb >>> 24;
+  const rgb = [(argb >>> 16) & 255, (argb >>> 8) & 255, argb & 255]
+    .map(hex2)
+    .join("");
+  return `#${rgb}${alpha === 255 ? "" : hex2(alpha)}`;
+};
+
+/** A react-native-svg brush (`extractBrush`): a colour, a reference, or the context's. */
+const brushColor = (brush: unknown): string | null => {
+  if (typeof brush !== "object" || brush === null) return nativeColor(brush);
+  const { type, payload } = brush as { type?: unknown; payload?: unknown };
+  if (type === 1) return "url";
+  if (type === 2) return "currentColor";
+  if (type === 3) return "context-fill";
+  if (type === 4) return "context-stroke";
+  return nativeColor(payload);
+};
+
+/** A value with its numbers to the thousandth, so a rounding of the layout is no change. */
+const rounded = (value: unknown): unknown =>
+  typeof value === "number"
+    ? Math.round(value * 1000) / 1000
+    : Array.isArray(value)
+      ? value.map(rounded)
+      : value;
+
+/** 64 bits of a text, as 16 hexadecimal digits (FNV-1a, twice): enough to tell two outlines apart. */
+const digest = (text: string): string => {
+  let a = 0x811c9dc5;
+  let b = 0x9dc5811c;
+  for (let at = 0; at < text.length; at++) {
+    a = Math.imul(a ^ text.charCodeAt(at), 0x01000193);
+    b = Math.imul(b ^ text.charCodeAt(at), 0x01000197);
+  }
+  return [a, b].map((half) => (half >>> 0).toString(16).padStart(8, "0")).join("");
+};
+
+/** What a react-native-svg host element draws, from its props; null for any other element, or one that states nothing. */
+export const svgMarksOf = (
+  type: string,
+  props: Record<string, unknown>,
+): SvgMarks | null => {
+  if (!type.startsWith("RNSVG")) return null;
+  const marks: SvgMarks = {};
+  // react-native-svg fills every element with black unless the code says otherwise: `propList` names what it says.
+  const stated = Array.isArray(props.propList)
+    ? (props.propList as unknown[])
+    : [];
+  for (const use of ["fill", "stroke"] as const) {
+    if (!stated.includes(use)) continue;
+    marks[use] = brushColor(props[use]) ?? "none";
+  }
+  const color = nativeColor(props.color ?? props.tintColor);
+  if (color !== null) marks.color = color;
+  const outline = SHAPE_PROPS.filter(
+    (name) => props[name] !== undefined && props[name] !== null,
+  ).map((name) => [name, rounded(props[name])]);
+  if (outline.length > 0) marks.shape = digest(JSON.stringify(outline));
+  return Object.keys(marks).length === 0 ? null : marks;
+};
+
 const IMAGE_FILE = /([^/?#]+\.(?:png|jpe?g|webp|gif))(?:[?#]|$)/i;
 
 /**

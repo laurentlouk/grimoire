@@ -30,7 +30,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import path from 'node:path'
 import { hubApp, readHub } from '../hub.ts'
 import { byCodePoint } from '../types.ts'
-import { designDirOf, readCanvasRecord } from './rewrite.ts'
+import { designDirOf, readCanvasRecord } from './record.ts'
 import { COVER_FOLDER, PUBLISHED_FILE } from './types.ts'
 
 
@@ -93,10 +93,11 @@ export function withPublished<T extends { path: string; bytes: Buffer }>(design:
   return [...files, { path: PUBLISHED_FILE, bytes: readFileSync(file) }]
 }
 
-/** The files under a folder, relative to it, `/`-separated, sorted. */
+/** The files under a folder, relative to it, `/`-separated, sorted. Dot files are not the document's: the Finder's `.DS_Store` is never published. */
 function docFilesUnder(dir: string, under = ''): string[] {
   if (!existsSync(path.join(dir, under))) return []
   return readdirSync(path.join(dir, under), { withFileTypes: true })
+    .filter((entry) => !entry.name.startsWith('.'))
     .flatMap((entry) => (entry.isDirectory() ? docFilesUnder(dir, path.posix.join(under, entry.name)) : entry.isFile() ? [path.posix.join(under, entry.name)] : []))
     .sort(byCodePoint)
 }

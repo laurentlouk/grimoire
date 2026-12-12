@@ -417,20 +417,25 @@ const LOCALE_SEGMENT = /^\[(lng|locale|lang|language)\]$/
 export function draftWebCaptureConfig(app: DiscoveredApp, hasDevScript: boolean, exclude: readonly string[], outDir: string): Record<string, unknown> {
   const todo: string[] = []
   const framework = app.kind === 'web-vite' ? 'vite' : 'next dev'
+  // Vite reads no PORT: its own flag says where to listen, and fails rather than take another.
+  const port = app.kind === 'web-vite' ? '--port {port} --strictPort' : null
+  const command = hasDevScript ? `npm run dev${port === null ? '' : ` -- ${port}`}` : `npx ${framework}${port === null ? '' : ` ${port}`}`
   if (!hasDevScript) todo.push(`server.command: the app's package.json has no dev script; \`npx ${framework}\` is the framework's own`)
   if (app.routes === null) todo.push('routes: no file router was found; a capture lists no page until there is one')
+  if (app.routes?.clientRouter !== undefined) todo.push(`paths: ${app.routes.clientRouter} draws paths from code, and no file names them: list each one to capture, like '/about'`)
   const segment = app.routes?.dynamicSegments.find((candidate) => LOCALE_SEGMENT.test(candidate)) ?? null
   if (segment !== null) todo.push(`locales.values: the values of ${segment} each page is captured in; 'en' is a guess`)
   return {
     $comment: `${app.name}'s capture config for grimoire's sigma capture (the web driver), drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
     ...(todo.length > 0 ? { $todo: todo } : {}),
     platform: 'web',
-    server: { command: hasDevScript ? 'npm run dev' : `npx ${framework}`, port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
+    server: { command, port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
     viewports: [
       { width: 390, height: 844, scale: 2 },
       { width: 1440, height: 900, scale: 1 },
     ],
     locales: segment === null ? null : { segment, values: ['en'] },
+    ...(app.routes?.clientRouter === undefined ? {} : { paths: [] }),
     exclude: [...exclude].sort(),
     network: { allow: [], ignore: [] },
     settle: { intervalMs: 200, timeoutMs: 20000, identical: 3 },

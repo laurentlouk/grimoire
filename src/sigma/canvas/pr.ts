@@ -20,16 +20,18 @@ import { readHub, hubApp } from '../hub.ts'
 import { commitOf, repoState } from '../gate/repo.ts'
 import { STAMP_FILE, parseStamp } from '../gate/stamp.ts'
 import type { Manifest } from '../types.ts'
+import type { ArtboardDrawer } from './artboard-compare.ts'
 import type { CdnFetch } from './cdn.ts'
 import { canvasCommitBlock, commitCanvas, type DrawnApp, type HubCommit } from './commit.ts'
-import { canvasChanges, designDirOf, readCanvasRecord, takeDesignFolder } from './rewrite.ts'
+import { designDirOf, readCanvasRecord } from './record.ts'
+import { canvasChanges, takeDesignFolder } from './rewrite.ts'
 import type { CanvasState } from './types.ts'
 
 /** One app: skipped (with why), not gated at the PR's head, or what its canvas changes on (and, written, the files). */
 export type CanvasPrApp =
   | { name: string; skipped: string }
   | { name: string; ungated: string }
-  | { name: string; head: string; changed: { id: string; kind: CanvasState['kind'] }[]; written: string[]; removed: string[]; toDraw: string[]; wrote: boolean }
+  | { name: string; head: string; changed: { id: string; kind: CanvasState['kind'] }[]; written: string[]; removed: string[]; patched?: string[]; toDraw: string[]; left?: { id: string; why: string }[]; wrote: boolean }
 
 export type CanvasPrReport = {
   /** `refused`: the hub has other staged changes, and nothing was written. */
@@ -50,6 +52,8 @@ export type CanvasPrOptions = {
   fetch?: CdnFetch
   /** How long writing waits for another run's hold on an app's design folder, in ms (canvas/rewrite.ts). */
   folderWait?: number
+  /** The browser each drawing the PR changes is corrected in as it is written (atomic.ts); none: each is left to draw. */
+  drawer?: () => ArtboardDrawer
 }
 
 /** The capture folder's manifest; null when it has none. */
@@ -117,12 +121,12 @@ export async function runCanvasPr(options: CanvasPrOptions): Promise<CanvasPrRep
           continue
         }
       }
-      const { rewrite, kinds } = await canvasChanges(app, hub.design, { fetch: fetchOf, write: options.write, held: options.write })
+      const { rewrite, kinds } = await canvasChanges(app, hub.design, { fetch: fetchOf, write: options.write, held: options.write, upTo: head, ...(options.write && options.drawer !== undefined ? { drawer: options.drawer } : {}) })
       if ('skipped' in rewrite) {
         report.push({ name: app.name, skipped: rewrite.skipped })
         continue
       }
-      report.push({ name: app.name, head, changed: rewrite.changed.map((id) => ({ id, kind: kinds.get(id) ?? 'screen' })), written: rewrite.written, removed: rewrite.removed, toDraw: rewrite.toDraw, wrote: options.write })
+      report.push({ name: app.name, head, changed: rewrite.changed.map((id) => ({ id, kind: kinds.get(id) ?? 'screen' })), written: rewrite.written, removed: rewrite.removed, ...(rewrite.patched === undefined ? {} : { patched: rewrite.patched }), toDraw: rewrite.toDraw, ...(rewrite.left === undefined ? {} : { left: rewrite.left }), wrote: options.write })
       drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit: head })
     }
     const changed = report.some((entry) => 'wrote' in entry && entry.wrote && entry.written.length + entry.removed.length > 0)

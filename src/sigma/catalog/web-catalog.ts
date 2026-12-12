@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { SigmaBuildConfig } from '../config.ts'
 import { elementPaths } from '../refs.ts'
-import { aliasOf, discoverPages } from '../setup/discover.ts'
+import { aliasOf, discoverPages, withPaths } from '../setup/discover.ts'
 import { byCodePoint, type CollectedTree, type Manifest, type ManifestStory, type TreeNode } from '../types.ts'
 import { componentEntries, type CatalogLayout } from './build-catalog.ts'
 import { findComponents, type FoundComponent } from './components.ts'
@@ -87,11 +87,15 @@ export const buildWebCatalog = (options: WebCatalogOptions): Catalog => {
   const found: FoundComponent[] = [
     ...findComponents(project, layout.components),
     ...findComponents(project, { dir: layout.routes.dir, levels: [] })
-      .filter((component) => !ROUTER_FILE.test(path.posix.basename(component.file)))
+      // Vite's pages folder is the whole source folder: what the components folder holds is already found.
+      .filter((component) => !ROUTER_FILE.test(path.posix.basename(component.file)) && !component.file.startsWith(`${layout.components.dir}/`))
       .map((component) => ({ ...component, level: ROUTE_LEVEL, group: path.posix.dirname(component.file).slice(layout.routes.dir.length + 1) })),
   ].filter((component) => !excluded(component.file))
   const { entries, foundOf } = componentEntries(project, found, layout.importAlias, aliasOf(root)?.target ?? '')
-  const { pages } = discoverPages(root)
+  const discovered = discoverPages(root)
+  // A Vite app's client router draws paths no file names: the capture's say which were opened.
+  const opened = manifest.stories.flatMap((story) => (story.platform === 'web' && story.title.startsWith('Pages/') ? [story.title.slice('Pages'.length)] : []))
+  const pages = discovered.router === 'vite-html' ? withPaths(discovered.pages, opened) : discovered.pages
   const pageByTitle = new Map(pages.map((page) => [`Pages${page.route}`, page]))
 
   // Every name an owner may carry, to its components (several apps' worth of names can clash).

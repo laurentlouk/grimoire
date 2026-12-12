@@ -291,8 +291,45 @@ function sigmaHookOf(preview: string | null, sources: readonly SourceFile[], res
 const isGroupSegment = (segment: string): boolean => /^\(.+\)$/.test(segment)
 const dynamicSegmentsOf = (routes: readonly string[]): string[] => sortedUnique(routes.flatMap((route) => route.split('/').filter((segment) => /^\[.+\]$/.test(segment))))
 
+/** The packages that draw a page's paths from code: no file names them. */
+const CLIENT_ROUTERS = ['react-router-dom', 'react-router', '@tanstack/react-router', 'wouter']
+
+/** The module an html entry loads (`<script type="module" src="/src/main.tsx">`), from the app root; null when it loads none of the app's. */
+function entryModuleOf(html: string, text: string, base: string, known: ReadonlySet<string>): string | null {
+  for (const [tag] of text.matchAll(/<script\b[^>]*>/gi)) {
+    const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+    if (src === undefined || !/\btype\s*=\s*["']module["']/i.test(tag) || /^(?:[a-z]+:)?\/\//i.test(src)) continue
+    const file = path.posix.join(src.startsWith('/') ? base : path.posix.dirname(html), src)
+    if (SOURCE_FILE.test(file) && known.has(file)) return file
+  }
+  return null
+}
+
+/**
+ * A Vite app's pages: its html entries, as its dev server serves them, each drawn by the module it
+ * loads. `index.html` is its folder's path, any other its own name. They count from the folder of the
+ * first one, Vite's `root`.
+ */
+function viteRoutesOf(files: readonly string[], read: (file: string) => string): { dir: string; router: 'vite-html'; pages: { file: string; route: string }[] } | null {
+  const known = new Set(files)
+  const depth = (file: string): number => file.split('/').length
+  const html = files.filter((file) => file.endsWith('.html') && file.split('/')[0] !== 'public').sort((a, b) => depth(a) - depth(b) || byCodePoint(a, b))
+  const base = html.filter((file) => path.posix.basename(file) === 'index.html').map((file) => path.posix.dirname(file)).find((dir) => entryModuleOf(path.posix.join(dir, 'index.html'), read(path.posix.join(dir, 'index.html')), dir, known) !== null)
+  if (base === undefined) return null
+  const pages = html.flatMap((file) => {
+    const rel = path.posix.relative(base, file)
+    const module = rel.startsWith('../') ? null : entryModuleOf(file, read(file), base, known)
+    return module === null ? [] : [{ file: module, route: `/${rel.replace(/(^|\/)index\.html$/, '$1')}` }]
+  })
+  // The folder that holds every entry's module.
+  const [first = [], ...others] = pages.map((page) => path.posix.dirname(page.file).split('/'))
+  const shared = first.filter((_, index) => others.every((other) => first.slice(0, index + 1).every((segment, at) => other[at] === segment)))
+  return { dir: shared.join('/') || '.', router: 'vite-html', pages }
+}
+
 /** The router's folder and the route files in it: the screens, without layouts, `+` files, tests and stories. */
-function routeFilesOf(files: readonly string[], kind: AppKind, deps: ReadonlySet<string>): { dir: string; router: 'expo-router' | 'next-app'; pages: { file: string; route: string }[] } | null {
+function routeFilesOf(files: readonly string[], kind: AppKind, deps: ReadonlySet<string>, read: (file: string) => string): { dir: string; router: DiscoveredRoutes['router']; pages: { file: string; route: string }[] } | null {
+  if (kind === 'web-vite') return viteRoutesOf(files, read)
   if (kind === 'react-native' && deps.has('expo-router')) {
     const dir = ['app', 'src/app'].find((candidate) => files.some((file) => file.startsWith(`${candidate}/`)))
     if (dir === undefined) return null
@@ -570,12 +607,13 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
   // The project's tooling (release scripts, gates) reads env vars too, but it is not where the app gets its data.
   const appSources = sources.filter((source) => source.file.includes('/') && !TOOLING_AT_ROOT.has(source.file.split('/')[0] ?? ''))
   const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
-  const routeFiles = routeFilesOf(files, kind, pkg.deps)
+  const routeFiles = routeFilesOf(files, kind, pkg.deps, (file) => readText(path.join(root, file)) ?? '')
   const routeList = routeFiles === null ? [] : sortedUnique(routeFiles.pages.map((page) => page.route))
   // A route a story renders: a story file that imports the route's file (what `sigma build` ties first).
   const storyImports = new Set(sources.filter((source) => /\.stories\.[jt]sx?$/.test(source.file)).flatMap((source) => source.imports.map((spec) => resolveFrom(source.file, spec))))
   const withStory = routeFiles === null ? [] : sortedUnique(routeFiles.pages.filter((page) => storyImports.has(page.file)).map((page) => page.route))
-  const routes: DiscoveredRoutes | null = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList), withStory }
+  const clientRouter = routeFiles?.router === 'vite-html' ? CLIENT_ROUTERS.find((name) => pkg.deps.has(name)) : undefined
+  const routes: DiscoveredRoutes | null = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList), withStory, ...(clientRouter === undefined ? {} : { clientRouter }) }
   const components = componentsOf(root)
   // A folder whose only sources are tests (a native library's) is not app code.
   const codeDirs = new Set(files.filter((file) => file.includes('/') && SOURCE_FILE.test(file) && !isTestSource(file)).map((file) => file.split('/')[0] ?? ''))
@@ -600,7 +638,7 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
 // ── a web app's pages, and what each reaches ──
 
 /**
- * One page of a file router: every app file it reaches through imports, its layouts' included
+ * One page of a file router, or one html entry of a Vite app: every app file it reaches through imports, its layouts' included
  * (`reaches`), and the files it renders: itself, its layouts, and what they import directly
  * (`renders`). A folder left out of the board leaves out a page that renders from it, not one whose
  * shared UI borrows a helper from it.
@@ -613,7 +651,7 @@ export type DiscoveredPage = { route: string; file: string; reaches: string[]; r
  * from, and the React Native driver its route states. A page reaches what it imports, and what
  * the layouts and templates of its folders import (they wrap it), transitively.
  */
-export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSources: DataSource[]; routesDir: string } {
+export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSources: DataSource[]; routesDir: string; router: DiscoveredRoutes['router'] } {
   const pkg = readPackageJson(root)
   if (pkg === null) throw new Error(`no package.json at ${root}`)
   const kind = appKindOf(pkg.deps)
@@ -627,7 +665,7 @@ export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSour
       const text = readText(path.join(root, file)) ?? ''
       return { file, text, imports: importsIn(text), env: envReadsIn(text) }
     })
-  const routeFiles = routeFilesOf(files, kind, pkg.deps)
+  const routeFiles = routeFilesOf(files, kind, pkg.deps, (file) => readText(path.join(root, file)) ?? '')
   if (routeFiles === null) throw new Error(`no file router at ${root}`)
   const importsOf = new Map(sources.map((source) => [source.file, source.imports.map((spec) => resolveFrom(source.file, spec)).filter((file): file is string => file !== null)]))
   const wrappers = (page: string): string[] => {
@@ -661,7 +699,21 @@ export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSour
       }).sort((a, b) => byCodePoint(a.route, b.route) || byCodePoint(a.file, b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
     routesDir: routeFiles.dir,
+    router: routeFiles.router,
   }
+}
+
+/**
+ * `pages` with the paths the capture config names beside them: what a client router draws, which no
+ * file declares. Each is the page at `/`, opened elsewhere: its module draws them all.
+ */
+export function withPaths(pages: readonly DiscoveredPage[], paths: readonly string[]): DiscoveredPage[] {
+  const known = new Set(pages.map((page) => page.route))
+  const added = sortedUnique(paths.filter((route) => !known.has(route)))
+  const home = pages.find((page) => page.route === '/')
+  if (added.length === 0) return [...pages]
+  if (home === undefined) throw new Error(`paths names ${added.join(', ')}, and the app has no page at / to draw ${added.length === 1 ? 'it' : 'them'}`)
+  return [...pages, ...added.map((route) => ({ ...home, route }))].sort((a, b) => byCodePoint(a.route, b.route) || byCodePoint(a.file, b.file))
 }
 
 const COMPONENT_DECLARATION = /\b(?:function|class)\s+([A-Z][A-Za-z0-9_]*)|\b(?:const|let|var)\s+([A-Z][A-Za-z0-9_]*)\s*[:=]/g
