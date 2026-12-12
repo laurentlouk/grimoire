@@ -36,7 +36,7 @@ import { codeImprovements, instancesIn, renderedLookOf, styledBoxOf, type LookCo
 import { screensFiles, type ScreenState } from './screens.ts'
 import { canvasEscape, canvasFaceOf, type CanvasFontFace } from './style.ts'
 import { systemFiles, type SystemComponent } from './system.ts'
-import type { CanvasDrawing, CanvasFile, CanvasInput, CanvasOutput, CanvasState, CdnMissing } from './types.ts'
+import { COVER_FOLDER, type CanvasDrawing, type CanvasFile, type CanvasInput, type CanvasOutput, type CanvasState, type CdnMissing } from './types.ts'
 
 /** `mobile-app` → `MobileApp`: the bundle's global, a JS identifier. */
 export const namespaceOf = (app: string): string => {
@@ -158,7 +158,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   const levelRank = (level: string): number => (input.levels.includes(level) ? input.levels.indexOf(level) : input.levels.length)
   const ordered = [...catalog.components].sort((a, b) => levelRank(a.level) - levelRank(b.level) || byCodePoint(a.level, b.level) || byCodePoint(a.group, b.group) || byCodePoint(a.name, b.name) || byCodePoint(a.id, b.id))
   const designNames = new Map<string, string>()
-  const taken = new Set(['Cover'])
+  const taken = new Set([COVER_FOLDER])
   for (const entry of ordered) {
     const plain = dcIdentifier(entry.name)
     let name = taken.has(plain) ? dcIdentifier(`${entry.name}_${entry.level}_${entry.group}`) : plain

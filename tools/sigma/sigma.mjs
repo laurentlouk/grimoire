@@ -11239,6 +11239,9 @@ const MAX_CDN_IMAGE_BYTES = 8 * 1024 * 1024
 /** The file beside `sigma.json` that records each document's publish to Claude Design (publish.ts). */
 const PUBLISHED_FILE = 'published.json'
 
+/** The folder of the Design System's cover, beside its components': its title card, no component. */
+const COVER_FOLDER = 'Cover'
+
 // ── src/sigma/canvas/cdn.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · canvas · the asset CDN's images a capture shows, read once for the system to copy
@@ -14735,7 +14738,7 @@ function systemFiles(input) {
     text('tokens.css', tokensCss(input, tables)),
     text('components/bundle.js', bundleJs(input)),
     ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component, input.improvements)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
-    text('components/Cover/preview.html', coverHtml(input, tables)),
+    text(`components/${COVER_FOLDER}/preview.html`, coverHtml(input, tables)),
     ...input.fonts.map((font) => ({ path: font.file, bytes: font.bytes })),
     ...input.images.map((image) => ({ path: `assets/Images/${image.name}`, bytes: image.bytes })),
   ]
@@ -14892,7 +14895,7 @@ function writeCanvas(input) {
   const levelRank = (level) => (input.levels.includes(level) ? input.levels.indexOf(level) : input.levels.length)
   const ordered = [...catalog.components].sort((a, b) => levelRank(a.level) - levelRank(b.level) || byCodePoint(a.level, b.level) || byCodePoint(a.group, b.group) || byCodePoint(a.name, b.name) || byCodePoint(a.id, b.id))
   const designNames = new Map()
-  const taken = new Set(['Cover'])
+  const taken = new Set([COVER_FOLDER])
   for (const entry of ordered) {
     const plain = dcIdentifier(entry.name)
     let name = taken.has(plain) ? dcIdentifier(`${entry.name}_${entry.level}_${entry.group}`) : plain
@@ -14972,26 +14975,31 @@ function writeCanvas(input) {
     if (!read.has(file)) read.set(file, drawing.file(file)?.toString('utf8') ?? null)
     return read.get(file) ?? null
   }
-  /** The frame a drawing holds of a state, when a model drew it; with `same`, only from the same tree. */
-  const drawnIn = (drawing, id, same) => {
+  /**
+   * The frame a drawing holds of a state, when a model drew it; with `same`, only from the same tree.
+   * A component's is the one in its preview, a screen's the one in its artboard: each links the system
+   * from where it is, so neither is ever written in the other's file (`sigma twins` makes that copy).
+   */
+  const drawnIn = (drawing, id, kind, same) => {
     const was = drawing.states.get(id)
     if (was === undefined || (same && was.treeHash !== hashOf(id))) return null
-    const html = fileOf(drawing, was.artboard)
+    const file = kind === 'component' ? was.preview : was.artboard === was.preview ? undefined : was.artboard
+    const html = file === undefined ? null : fileOf(drawing, file)
     const frame = html === null ? null : frameOf(html, id)
     return frame === null || frameToDraw(frame, id) ? null : frame
   }
   /** A state's frame as a model drew it from this same tree, now or in the hub's history; null when none did. */
-  const keptFrame = (id) => {
+  const keptFrame = (id, kind) => {
     for (const drawing of drawings()) {
-      const frame = drawnIn(drawing, id, true)
+      const frame = drawnIn(drawing, id, kind, true)
       if (frame !== null) return frame
     }
     return null
   }
   /** The last frame a model drew of a state whose tree has since changed: the seed of its brief. */
-  const seedOf = (id) => {
+  const seedOf = (id, kind) => {
     for (const drawing of drawings()) {
-      const frame = drawnIn(drawing, id, false)
+      const frame = drawnIn(drawing, id, kind, false) ?? drawnIn(drawing, id, kind === 'component' ? 'screen' : 'component', false)
       if (frame !== null) return frame
     }
     return null
@@ -15096,7 +15104,7 @@ function writeCanvas(input) {
         look = renderedLookOf(first, lookContext)
         fromDefault = isDefault
       }
-      const frame = keptFrame(id) ?? toDrawFrame(id, `${name} · ${variant.name}`, box.width, box.height)
+      const frame = keptFrame(id, 'component') ?? toDrawFrame(id, `${name} · ${variant.name}`, box.width, box.height)
       variants.push({ name: variant.name, storyId: id, frame, width: box.width, height: box.height })
       states.push({ id, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(id) })
       componentFrames.push({ id, title: `${name} · ${variant.name}`, artboard, tree, box, base: '../../', ...(refs === undefined ? {} : { refs, capturedIn: variant.storyId }) })
@@ -15153,7 +15161,7 @@ function writeCanvas(input) {
     }
     return null
   }
-  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep, frame: keptFrame })
+  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep, frame: (id) => keptFrame(id, 'screen') })
   const screenFrames = []
   for (const state of screenStates) {
     const onView = viewed.get(state.id)
@@ -15174,10 +15182,10 @@ function writeCanvas(input) {
   }
 
   /** What a brief starts from: the state's own last drawing, else, on a device view, its screen's drawing with the state and the references made the view's. */
-  const seedsOf = (id) => {
-    const own = seedOf(id)
+  const seedsOf = (id, kind) => {
+    const own = seedOf(id, kind)
     const of = viewed.get(id)?.of
-    const drawn = own !== null || of === undefined ? null : keptFrame(of)
+    const drawn = own !== null || of === undefined ? null : keptFrame(of, 'screen')
     if (drawn === null || of === undefined) return { seed: own }
     const refsOf = (state) => formatRef({ app: input.app, platform, state, path: '' })
     const named = (state) => `data-sigma-state="${canvasEscape(state)}"`
@@ -15212,7 +15220,7 @@ function writeCanvas(input) {
           const held = input.assets.get(name)
           return held === null || held === undefined ? null : `assets/Images/${name}`
         },
-        ...seedsOf(framed.id),
+        ...seedsOf(framed.id, framed.base === '../../' ? 'component' : 'screen'),
         statusBar: viewed.get(framed.id)?.statusBar ?? null,
         ...(framed.refs === undefined ? {} : { refs: framed.refs }),
         ...(framed.capturedIn === undefined ? {} : { capturedIn: framed.capturedIn }),
@@ -15943,9 +15951,26 @@ function readCanvasRecord(design, app) {
   }
 }
 
-/** Each state of a record with its tree hash and the file its frame is in; a device view's with its screen's hash and its window too. */
-const drawnStatesOf = (record) =>
-  new Map(record.states.map((state) => [state.id, { treeHash: state.treeHash, artboard: artboardOfState(state), ...(state.kind === 'screen' && state.base !== undefined ? { base: state.base, ...(state.window === undefined ? {} : { window: state.window }) } : {}) }]))
+/**
+ * Each state of a record with its tree hash and the file its frame is in; a device view's with its
+ * screen's hash and its window too. A twin (twins.ts), listed twice, has its screen's artboard and its
+ * component's preview: each holds a drawing of its own, whose links are that file's.
+ */
+function drawnStatesOf(record) {
+  const previews = new Map(record.states.flatMap((state) => (state.kind === 'component' ? [[state.id, artboardOfState(state)]] : [])))
+  const drawn = new Map()
+  for (const state of record.states) {
+    const preview = previews.get(state.id)
+    if (state.kind === 'component' && drawn.has(state.id)) continue
+    drawn.set(state.id, {
+      treeHash: state.treeHash,
+      artboard: artboardOfState(state),
+      ...(preview === undefined ? {} : { preview }),
+      ...(state.kind === 'screen' && state.base !== undefined ? { base: state.base, ...(state.window === undefined ? {} : { window: state.window }) } : {}),
+    })
+  }
+  return drawn
+}
 
 /** Whether a path names an image the writer copied into the system. */
 const isSystemImage = (file) => /^system\/project\/assets\/(?:cdn|Images)\/[^./\\][^/\\]*$/.test(file)
@@ -16577,6 +16602,8 @@ async function runRecapture(options
 //  2. The screens canvas installs the published system: the `canvas.json` it sends names the
 //     system's address and version in its `designSystems` record. That copy is staged in the
 //     capture folder's `publish/screens/`, never written into the design folder.
+//     A component no captured story draws is left out of the Design System sent: its card would hold
+//     no drawing. Its files stay in the design folder.
 //  3. A document past its type's cap (a Design System 4,080 files, a canvas 512) is refused,
 //     before anything is sent.
 //  4. `sigma publish --record` writes `published.json` beside `sigma.json`: per document, its slug,
@@ -16683,13 +16710,19 @@ function docTitleOf(index) {
 }
 
 /** What to send of one document of an app. */
-function planDoc(doc, design, captureDir, published, stage) {
+function planDoc(doc, design, captureDir, published, stage, drawn) {
   const { folder, type, index, cap } = DOCS[doc]
   const dir = path.join(design, folder)
   const record = published[doc]
   const indexed = doc === 'screens' ? stagedCanvasIndex(design, captureDir, published.system, stage) : { file: path.join(dir, index), bytes: readFileSync(path.join(dir, index)) }
-  const head = { doc, type, title: docTitleOf(indexed.bytes), slug: record?.slug ?? null, url: record?.url ?? null, version: record?.version ?? null }
-  const all = docFilesUnder(dir)
+  const undrawn = new Set()
+  const all = docFilesUnder(dir).filter((relative) => {
+    const name = doc === 'system' ? /^components\/([^/]+)\//.exec(relative)?.[1] : undefined
+    if (name === undefined || name === COVER_FOLDER || drawn.has(name)) return true
+    undrawn.add(name)
+    return false
+  })
+  const head = { doc, type, title: docTitleOf(indexed.bytes), slug: record?.slug ?? null, url: record?.url ?? null, version: record?.version ?? null, ...(undrawn.size === 0 ? {} : { undrawn: undrawn.size }) }
   if (all.length > cap) return { ...head, batches: [], remove: [], unchanged: 0, refused: `its ${all.length} files are past the ${cap} a ${type === 'Design' ? 'Design canvas' : type} holds` }
   const known = record?.files ?? {}
   const entryOf = (relative, file, bytes = readFileSync(file)) => ({ as: `project/${relative}`, path: file, sha256: hashOfBytes(bytes), bytes: bytes.length })
@@ -16716,10 +16749,12 @@ function planPublish(options) {
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   return apps.map((app) => {
-    if (readCanvasRecord(hub.design, app.name) === null) return { name: app.name, skipped: 'no sigma.json: run sigma init first' }
+    const canvas = readCanvasRecord(hub.design, app.name)
+    if (canvas === null) return { name: app.name, skipped: 'no sigma.json: run sigma init first' }
     const design = designDirOf(hub.design, app.name)
     const published = readPublished(design)
-    return { name: app.name, docs: PUBLISH_DOCS.map((doc) => planDoc(doc, design, app.captureDir, published, options.stage ?? true)) }
+    const drawn = new Set(canvas.states.flatMap((state) => (state.kind === 'component' ? [state.component] : [])))
+    return { name: app.name, docs: PUBLISH_DOCS.map((doc) => planDoc(doc, design, app.captureDir, published, options.stage ?? true, drawn)) }
   })
 }
 
@@ -16735,12 +16770,13 @@ function formatPublishPlan(apps) {
         if (doc.refused !== undefined) return `${head}: refused: ${doc.refused}\n`
         const sending = doc.batches.reduce((sum, batch) => sum + batch.length, 0)
         const calls = publishCount(doc.batches.length, 'call', 'calls')
-        if (doc.slug === null) return `${head}: to create: ${publishCount(sending, 'file', 'files')} in ${calls}, the index last\n`
-        if (sending === 0 && doc.remove.length === 0) return `${head}: current\n`
+        const left = doc.undrawn === undefined ? '' : `; ${publishCount(doc.undrawn, 'component', 'components')} with no captured story left out`
+        if (doc.slug === null) return `${head}: to create: ${publishCount(sending, 'file', 'files')} in ${calls}, the index last${left}\n`
+        if (sending === 0 && doc.remove.length === 0) return `${head}: current${left}\n`
         const parts = [sending === 0 ? 'nothing changed' : `${publishCount(sending, 'file', 'files')} changed in ${calls}`]
         if (doc.remove.length > 0) parts.push(`${doc.remove.length} removed`)
         if (doc.unchanged > 0) parts.push(`${doc.unchanged} unchanged`)
-        return `${head}: ${parts.join(', ')}\n`
+        return `${head}: ${parts.join(', ')}${left}\n`
       })
     })
     .join('')
@@ -21403,4 +21439,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 ba55a602c93e7c64b28103c45100546f4764f24031d505b0b0524f24f9c91969 · body aa76b782cb8aec60988c36057a4448533804b2fcc8de72e5ae3a716f15a5e05c · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 29a00af9a684531bab9fef5f3a2ee8274a804285053bbe79ddf3220fec5a3e8c · body f20088f225a2a306fb377b01245a7d3bbf0b082308336b82f47f1042192cbdf8 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

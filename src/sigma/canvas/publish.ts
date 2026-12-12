@@ -15,6 +15,8 @@
 //  2. The screens canvas installs the published system: the `canvas.json` it sends names the
 //     system's address and version in its `designSystems` record. That copy is staged in the
 //     capture folder's `publish/screens/`, never written into the design folder.
+//     A component no captured story draws is left out of the Design System sent: its card would hold
+//     no drawing. Its files stay in the design folder.
 //  3. A document past its type's cap (a Design System 4,080 files, a canvas 512) is refused,
 //     before anything is sent.
 //  4. `sigma publish --record` writes `published.json` beside `sigma.json`: per document, its slug,
@@ -29,7 +31,7 @@ import path from 'node:path'
 import { hubApp, readHub } from '../hub.ts'
 import { byCodePoint } from '../types.ts'
 import { designDirOf, readCanvasRecord } from './rewrite.ts'
-import { PUBLISHED_FILE } from './types.ts'
+import { COVER_FOLDER, PUBLISHED_FILE } from './types.ts'
 
 
 /** The documents of an app's canvas. */
@@ -64,6 +66,8 @@ export type PublishPlanDoc = {
   batches: PublishFile[][]
   remove: string[]
   unchanged: number
+  /** The components left out of the Design System: no captured story draws them. Absent when none. */
+  undrawn?: number
   refused?: string
 }
 
@@ -153,13 +157,19 @@ function docTitleOf(index: Uint8Array): string {
 }
 
 /** What to send of one document of an app. */
-function planDoc(doc: PublishDoc, design: string, captureDir: string, published: Published, stage: boolean): PublishPlanDoc {
+function planDoc(doc: PublishDoc, design: string, captureDir: string, published: Published, stage: boolean, drawn: ReadonlySet<string>): PublishPlanDoc {
   const { folder, type, index, cap } = DOCS[doc]
   const dir = path.join(design, folder)
   const record = published[doc]
   const indexed = doc === 'screens' ? stagedCanvasIndex(design, captureDir, published.system, stage) : { file: path.join(dir, index), bytes: readFileSync(path.join(dir, index)) }
-  const head = { doc, type, title: docTitleOf(indexed.bytes), slug: record?.slug ?? null, url: record?.url ?? null, version: record?.version ?? null }
-  const all = docFilesUnder(dir)
+  const undrawn = new Set<string>()
+  const all = docFilesUnder(dir).filter((relative) => {
+    const name = doc === 'system' ? /^components\/([^/]+)\//.exec(relative)?.[1] : undefined
+    if (name === undefined || name === COVER_FOLDER || drawn.has(name)) return true
+    undrawn.add(name)
+    return false
+  })
+  const head = { doc, type, title: docTitleOf(indexed.bytes), slug: record?.slug ?? null, url: record?.url ?? null, version: record?.version ?? null, ...(undrawn.size === 0 ? {} : { undrawn: undrawn.size }) }
   if (all.length > cap) return { ...head, batches: [], remove: [], unchanged: 0, refused: `its ${all.length} files are past the ${cap} a ${type === 'Design' ? 'Design canvas' : type} holds` }
   const known = record?.files ?? {}
   const entryOf = (relative: string, file: string, bytes: Uint8Array = readFileSync(file)): PublishFile & { bytes: number } => ({ as: `project/${relative}`, path: file, sha256: hashOfBytes(bytes), bytes: bytes.length })
@@ -186,10 +196,12 @@ export function planPublish(options: { hub: string; app: string | null; stage?: 
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   return apps.map((app): PublishPlanApp => {
-    if (readCanvasRecord(hub.design, app.name) === null) return { name: app.name, skipped: 'no sigma.json: run sigma init first' }
+    const canvas = readCanvasRecord(hub.design, app.name)
+    if (canvas === null) return { name: app.name, skipped: 'no sigma.json: run sigma init first' }
     const design = designDirOf(hub.design, app.name)
     const published = readPublished(design)
-    return { name: app.name, docs: PUBLISH_DOCS.map((doc) => planDoc(doc, design, app.captureDir, published, options.stage ?? true)) }
+    const drawn = new Set(canvas.states.flatMap((state) => (state.kind === 'component' ? [state.component] : [])))
+    return { name: app.name, docs: PUBLISH_DOCS.map((doc) => planDoc(doc, design, app.captureDir, published, options.stage ?? true, drawn)) }
   })
 }
 
@@ -205,12 +217,13 @@ export function formatPublishPlan(apps: readonly PublishPlanApp[]): string {
         if (doc.refused !== undefined) return `${head}: refused: ${doc.refused}\n`
         const sending = doc.batches.reduce((sum, batch) => sum + batch.length, 0)
         const calls = publishCount(doc.batches.length, 'call', 'calls')
-        if (doc.slug === null) return `${head}: to create: ${publishCount(sending, 'file', 'files')} in ${calls}, the index last\n`
-        if (sending === 0 && doc.remove.length === 0) return `${head}: current\n`
+        const left = doc.undrawn === undefined ? '' : `; ${publishCount(doc.undrawn, 'component', 'components')} with no captured story left out`
+        if (doc.slug === null) return `${head}: to create: ${publishCount(sending, 'file', 'files')} in ${calls}, the index last${left}\n`
+        if (sending === 0 && doc.remove.length === 0) return `${head}: current${left}\n`
         const parts = [sending === 0 ? 'nothing changed' : `${publishCount(sending, 'file', 'files')} changed in ${calls}`]
         if (doc.remove.length > 0) parts.push(`${doc.remove.length} removed`)
         if (doc.unchanged > 0) parts.push(`${doc.unchanged} unchanged`)
-        return `${head}: ${parts.join(', ')}\n`
+        return `${head}: ${parts.join(', ')}${left}\n`
       })
     })
     .join('')
