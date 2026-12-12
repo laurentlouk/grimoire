@@ -518,17 +518,46 @@ test('a text no one sees is missing: faded out, transparent or hidden; runs adja
   assert.deepEqual(result.texts.missing.map((finding) => [finding.ref, finding.text]), [1, 2, 3, 5].map((at) => [refs[at + 1], rows[at]]))
 })
 
-test('on the web, a text the page itself fades out is not looked for: its own computed opacity times each ancestor\'s, 0.05 or less; a React Native tree keeps every text', () => {
+test('a text the tree fades out is marked so: its own opacity times each ancestor\'s, 0.05 or less', () => {
   const box = (y) => ({ x: 0, y, width: 100, height: 20 })
   const leaf = (ref, y, opacity = 1) => ({ type: 'span', text: ref, box: box(y), ref, paints: null, slot: false, color: null, opacity, children: [] })
   const group = (ref, opacity, children) => ({ type: 'section', text: null, box: { x: 0, y: 0, width: 100, height: 200 }, ref, paints: null, slot: false, color: null, opacity, children })
   const root = group('card', 1, [leaf('front', 0), group('back', 0, [leaf('hidden', 20), group('tab', 1, [leaf('hidden deeper', 40)])]), group('dim', 0.2, [leaf('faint', 60, 0.2), leaf('seen', 80, 0.5)]), leaf('edge', 100, 0.05)])
-  const frame = { x: 0, y: 0, width: 100, height: 200 }
-  assert.deepEqual(sigma.expectedTextsOf(root, frame, true), [
+  assert.deepEqual(sigma.expectedTextsOf(root, { x: 0, y: 0, width: 100, height: 200 }, true), [
     { ref: 'front', text: 'front', box: box(0) },
+    { ref: 'hidden', text: 'hidden', box: box(20), faded: true },
+    { ref: 'hidden deeper', text: 'hidden deeper', box: box(40), faded: true },
+    { ref: 'faint', text: 'faint', box: box(60), faded: true },
     { ref: 'seen', text: 'seen', box: box(80) },
+    { ref: 'edge', text: 'edge', box: box(100), faded: true },
   ])
-  assert.deepEqual(sigma.expectedTextsOf(root, frame).map((text) => text.ref), ['front', 'hidden', 'hidden deeper', 'faint', 'seen', 'edge'])
+})
+
+test('a text the tree fades out is looked for only when the screenshot shows it: an invisible sizing copy is not, one an animation brought in is', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const rows = [['Hello there', 1], ['Sizing copy', 0], ['Faded in', 0]]
+  const tree = node('RCTView', ['Home'], { flex: 1, backgroundColor: '#ffffff' }, {
+    box: { x: 0, y: 0, width: 390, height: 844 },
+    children: rows.map(([value, opacity], at) => node('RCTView', ['Home'], { opacity }, { box: { x: 24, y: 100 + at * 40, width: 80, height: 20 }, children: [text(['Home', 'Text'], value, { x: 24, y: 100 + at * 40, width: 80, height: 20 })] })),
+  })
+  const { hub, dir, design, artboard } = await initialised({ [HOME]: tree, [PILL]: TREES[PILL] })
+  const lines = briefIn(dir, HOME).tree
+  const refOf = (value) => lines.find((line) => line.text === value).ref
+  const drawing = (values) =>
+    [
+      `<div data-sigma-state="${HOME}" data-sigma-ref="${lines[0].ref}" style="width: 390px; height: 844px; position: relative; background-color: #ffffff">`,
+      ...rows.flatMap(([value], at) => (value in values ? [`  <div data-sigma-ref="${refOf(value)}" style="position: absolute; left: 24px; top: ${100 + at * 40}px; width: 80px; font: 16px/20px system-ui, sans-serif; color: #111111; opacity: ${values[value]}">${value}</div>`] : [])),
+      '</div>',
+    ].join('\n')
+  const compare = () => {
+    const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--json')
+    const { texts, elements, regionsOver, passes } = JSON.parse(stdout)
+    return { status, passes, checked: texts.checked, missing: texts.missing.map((finding) => finding.text), misplaced: texts.misplaced, over: elements.over, regionsOver }
+  }
+  drawFrameIn(artboard, HOME, drawing({ 'Hello there': 1, 'Sizing copy': 0, 'Faded in': 1 }))
+  writeFileSync(path.join(dir, 'images', `${HOME}-image.png`), await rendered(design, artboard, HOME))
+  assert.deepEqual(compare(), { status: 0, passes: true, checked: 2, missing: [], misplaced: [], over: [], regionsOver: [] })
+  redrawFrame(artboard, HOME, drawing({ 'Hello there': 1 }))
+  assert.deepEqual(compare(), { status: 1, passes: false, checked: 2, missing: ['Faded in'], misplaced: [], over: [], regionsOver: [] })
 })
 
 test('runs glued in the drawing join with no space: `Hel` then `lo` reads Hello, and a run after a space or in another block is a word apart', () => {
