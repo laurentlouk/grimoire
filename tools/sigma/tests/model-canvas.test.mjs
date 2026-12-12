@@ -518,6 +518,19 @@ test('a text no one sees is missing: faded out, transparent or hidden; runs adja
   assert.deepEqual(result.texts.missing.map((finding) => [finding.ref, finding.text]), [1, 2, 3, 5].map((at) => [refs[at + 1], rows[at]]))
 })
 
+test('on the web, a text the page itself fades out is not looked for: its own computed opacity times each ancestor\'s, 0.05 or less; a React Native tree keeps every text', () => {
+  const box = (y) => ({ x: 0, y, width: 100, height: 20 })
+  const leaf = (ref, y, opacity = 1) => ({ type: 'span', text: ref, box: box(y), ref, paints: null, slot: false, color: null, opacity, children: [] })
+  const group = (ref, opacity, children) => ({ type: 'section', text: null, box: { x: 0, y: 0, width: 100, height: 200 }, ref, paints: null, slot: false, color: null, opacity, children })
+  const root = group('card', 1, [leaf('front', 0), group('back', 0, [leaf('hidden', 20), group('tab', 1, [leaf('hidden deeper', 40)])]), group('dim', 0.2, [leaf('faint', 60, 0.2), leaf('seen', 80, 0.5)]), leaf('edge', 100, 0.05)])
+  const frame = { x: 0, y: 0, width: 100, height: 200 }
+  assert.deepEqual(sigma.expectedTextsOf(root, frame, true), [
+    { ref: 'front', text: 'front', box: box(0) },
+    { ref: 'seen', text: 'seen', box: box(80) },
+  ])
+  assert.deepEqual(sigma.expectedTextsOf(root, frame).map((text) => text.ref), ['front', 'hidden', 'hidden deeper', 'faint', 'seen', 'edge'])
+})
+
 test('runs glued in the drawing join with no space: `Hel` then `lo` reads Hello, and a run after a space or in another block is a word apart', () => {
   const run = (value, x, extra = {}) => ({ text: value, x, y: 0, width: 20, height: 20, ...extra })
   const box = { x: 0, y: 0, width: 200, height: 20 }

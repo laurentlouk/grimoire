@@ -31,6 +31,7 @@ A canvas drew each screen at one size: the window of the one iPhone simulator th
 - **`sigma publish`** plans what to send of each app's Design System and screens canvas: the type by its title, the slug recorded, the files whose bytes changed in batches of at most 255 paths and 15 MiB, the index last, and the paths to remove. The screens' index is staged to name the published Design System. A document past its type's cap (4,080 files, 512) is refused before anything is sent (`src/sigma/canvas/publish.ts`).
   - **`sigma publish --record`** writes each publish in `<design>/<app>/published.json`: its slug, url, version, time, and each file's hash. The next plan sends only what changed. Without `--plan`, it adopts a document published by hand.
   - Init's whole write and every rewrite keep `published.json` byte for byte.
+- **`sigma compare-artboard` no longer looks for a text a web page hides itself.** A text whose computed opacity, its own times each ancestor's, is 0.05 or less (the back of a card that flips) counted as missing however it was drawn, so every page and component with one failed. On the web app measured, 16 of 136 frames failed for that alone. A React Native tree keeps every text: its style may lag an animation.
 - **The sigma skill's Init section is the chain:** read the status, show the owner the estimate, run the next step, until `done`. The draw workflow is copied into the hub's `.grimoire/` and run with the Workflow tool. The publish sends the Design System first, then the canvas that names it, with pictures and fonts as files.
 - **`sigma to-draw --by-file`** counts, per app and file, the frames a model draws there, then the copies and the frames with no brief. **`--app <name> --file <artboard>`** lists one file's frames. The listing moved into `src/sigma/canvas/to-draw.ts`, shared by the CLI and the status.
 
@@ -41,6 +42,8 @@ A canvas drew each screen at one size: the window of the one iPhone simulator th
 **Tests** (`tools/sigma/tests/init-status.test.mjs`, new): an app walked through draw, twins, publish, cleanup and done, from the files alone; a change once published sends it back to publish; no canvas, a frame with no brief, and a moved HEAD.
 
 **Tests** (`tools/sigma/tests/init.test.mjs`), new: `published.json` survives a recapture and a second init, byte for byte.
+
+**Tests** (`tools/sigma/tests/model-canvas.test.mjs`), new: on the web, a text faded out by its own opacity or an ancestor's is not looked for, and in a React Native tree it is.
 
 **Tests** (`workflows/tests/sigma-draw.test.mjs`, new): one agent per file, told to list its file's frames and draw the first few; a file of many frames drawn by agents in turn, a blocked frame left to no other, never past the concurrency, never one file twice at once; a dead agent named with its file; bad arguments refused.
 
