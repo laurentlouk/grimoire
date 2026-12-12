@@ -146,6 +146,7 @@ const raw = (overrides = {}, css = {}) => ({
     'line-height': 'normal',
     'letter-spacing': 'normal',
     'box-shadow': 'none',
+    '-webkit-font-smoothing': 'auto',
     ...css,
   },
 })
@@ -245,6 +246,13 @@ test("webTreeNode gives a text element its text style and colour, and a box with
       },
     ],
   })
+})
+
+test("webTreeNode keeps a text's font smoothing when the page sets one, and leaves the browser's default and a box without text out", () => {
+  const ink = { color: 'rgb(0, 0, 0)', fontFamily: 'Inter', fontSize: 16, fontWeight: '400' }
+  assert.deepEqual(webTreeNode(raw({ tag: 'p', text: 'Hi' }, { '-webkit-font-smoothing': 'antialiased' }), OPTIONS).style, { ...ink, fontSmoothing: 'antialiased' })
+  assert.deepEqual(webTreeNode(raw({ tag: 'p', text: 'Hi' }), OPTIONS).style, ink)
+  assert.deepEqual(webTreeNode(raw({}, { '-webkit-font-smoothing': 'antialiased' }), OPTIONS).style, {})
 })
 
 test('webTreeNode keeps sides that differ apart, and names images and gradients, same-origin addresses as paths', () => {

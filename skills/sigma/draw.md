@@ -26,6 +26,7 @@ When `index.json`'s `platform` is `web`, the frame is a page of a web app, drawn
 - **There is no status bar and no home indicator:** `leftOut` is null, and the compare needs no `--insets`.
 - **An element's `text` is its own text only.** A paragraph with a link in it is two lines of `tree.json`: the paragraph's words and the link's. Write each where it is, the link inside the paragraph.
 - **Text is in the page's own fonts,** the families `system.fonts` lists, as the page named them.
+  Each weight the page loaded is its own face, a variable font's too: `font-weight` alone draws it. A text whose style has `fontSmoothing` sets `-webkit-font-smoothing` to it: without `antialiased`, Chromium on a Mac draws every stroke heavier.
 - **Images come from the system,** each `images` entry's `file`: the page's own images, copied there by content.
 
 ## Read the brief

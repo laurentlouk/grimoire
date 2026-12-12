@@ -55,8 +55,10 @@ export function webFontsOf(trees: Iterable<CollectedTree>): FontToken[] {
   const fonts = new Map<string, FontToken>()
   for (const tree of trees) {
     for (const font of tree.web?.fonts ?? []) {
-      const token = fonts.get(font.file) ?? { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: [], use: { count: {}, components: [], stories: [] } }
-      fonts.set(font.file, token)
+      // One token per face the page loaded: a variable font's one file is several faces, one per weight.
+      const key = `${font.family}\n${font.weight}\n${font.italic}\n${font.file}`
+      const token = fonts.get(key) ?? { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: [], use: { count: {}, components: [], stories: [] } }
+      fonts.set(key, token)
       const set = hashNodes(tree.root).filter((node) => node.text !== null && node.style['fontFamily'] === font.family && Number.parseInt(String(node.style['fontWeight'] ?? '400'), 10) === font.weight && (node.style['fontStyle'] === 'italic') === font.italic).length
       if (set === 0) continue
       token.use.count['web'] = (token.use.count['web'] ?? 0) + set

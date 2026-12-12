@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, needsChromium, sigma, testPng } from './support.mjs'
 import { git, versionKeyOf, webHubOver } from './gate-support.mjs'
@@ -141,6 +141,24 @@ test('sigma init writes a web app: each captured page a frame to draw, the viewp
     `site: wrote ${design} from ${commit.slice(0, 7)} on web: 3 components, 2 artboards on 2 pages`,
   )
   assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
+})
+
+test('a variable font a page loads at several weights is one file in the system, with an @font-face per weight naming it, so each weight draws as the page drew it', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = webInitHub()
+  const faces = [400, 600].map((weight) => ({ family: 'Montserrat', weight, italic: false, file: FONT_FILE }))
+  const pages = {
+    'terms--40x30': { title: 'Pages/terms', name: '40×30', tree: pageTree('terms--40x30', 30, [node('main', ['Terms'], [7], { x: 0, y: 0, width: 40, height: 30 }, { text: 'Terms', style: { ...ink, fontWeight: '600' } })], { images: {}, fonts: faces }) },
+  }
+  const { report, text } = await initWeb(hub, webInitCapture(dir, app, [], pages))
+  assert.equal(report.status, 'done', text)
+  const system = path.join(hub, 'sigma', 'design', 'site', 'system/project')
+  const file = `fonts/${sha256(MONTSERRAT).slice(0, 16)}.woff2`
+  assert.deepEqual(readdirSync(path.join(system, 'fonts')), [path.basename(file)])
+  assert.deepEqual(
+    readFileSync(path.join(system, 'tokens.css'), 'utf8').split('\n').filter((line) => line.startsWith('@font-face')),
+    [400, 600].map((weight) => `@font-face { font-family: 'Montserrat'; src: url('${file}'); font-weight: ${weight}; font-style: normal; }`),
+  )
+  assert.deepEqual(briefIn(dir, 'terms--40x30').system.fonts, [400, 600].map((weight) => ({ family: 'Montserrat', weight, italic: false, file: `ds/site/${file}` })))
 })
 
 test('a web app with no Chromium is refused before its capture, naming sigma install-browser: nothing is captured or written', { skip: NEEDS_DEPS }, async () => {
