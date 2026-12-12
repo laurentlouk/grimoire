@@ -224,7 +224,7 @@ node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --writ
 - **The texts:** each text of the tree must be live text in the drawing, in order, its glyphs within its captured box grown by 8 points. Each one missing or out of place is named by its reference.
   - On the web, an element's text is its own: a paragraph and the link inside it are two texts.
   - A text no one sees is missing: transparent, hidden, or under an opacity of 0.05 or less.
-  - On a web page, a text the page itself fades out that far is not looked for: the hidden back of a card that flips.
+  - A text the tree itself fades out that far (the hidden back of a card that flips, an invisible copy that sizes a box) is looked for only when the screenshot shows it there. The compare names each one it did not look for. One it cannot measure (in the rows left out, on an image slot) stays looked for.
   - Runs of one block with no space between them are one word (`Hel<b>lo</b>`).
 - **The regions** that differ, in points. One holding more than 2,000 square points of difference is a block left out, whatever the share. The glyphs of each text in place grow no region, and neither does an image slot the drawing leaves grey.
 - **The elements that paint:** a fill, an image, an asset or a gradient, its box over 16 square points. One with more than 25% of its own box differing is left out or drawn wrong, and is named by its reference. An icon left out is under the region limit and lost in the share; this check catches it.

@@ -129,8 +129,18 @@ export const ARTBOARD_ELEMENT_MIN = 16
  */
 export const ARTBOARD_ELEMENT_SLACK = 1
 
-/** The opacity, the element's own times each ancestor's, at or under which no one sees a text: in a drawing, and on a web page. */
+/** The opacity, the element's own times each ancestor's, at or under which a text is faded out: in a drawing no one sees it. */
 export const ARTBOARD_FAINT = 0.05
+
+/**
+ * The share of a text's own box that may differ for a text the tree fades out and the drawing does
+ * not hold in place: at or under it the screenshot shows no such text there, so it is not looked for.
+ * The tree alone cannot say so: an animation may have shown the text after its style was read. The
+ * share is the element check's (a differing pixel whose colour is nowhere near in the drawing).
+ * Measured on 77 frames of a React Native app: 69 texts the app keeps at opacity 0 to size a box, left
+ * out or drawn faded, differ by 1.82% at most; three that show, left out on purpose, by 2.38% at least.
+ */
+export const ARTBOARD_FADED_LIMIT = 0.02
 
 /** A text of the captured tree the drawing does not hold in place: its reference, its text, its box in the frame, and where it was drawn when it was. */
 export type TextFinding = { ref: string; text: string; box: Box; drawn?: Box }
@@ -166,8 +176,8 @@ export type ArtboardCompare = {
   under: boolean
   /** Whether the frame is still the one Sigma wrote to draw. */
   toDraw: boolean
-  /** The tree's texts looked for, those missing (or out of the tree's order), those out of place, and those in place in another colour. */
-  texts: { checked: number; missing: TextFinding[]; misplaced: TextFinding[]; recoloured: ColourFinding[] }
+  /** The tree's texts looked for, those it fades out and the screenshot does not show (`unseen`, not looked for), those missing (or out of the tree's order), those out of place, and those in place in another colour. */
+  texts: { checked: number; unseen: TextFinding[]; missing: TextFinding[]; misplaced: TextFinding[]; recoloured: ColourFinding[] }
   /** The elements that paint looked at in their own box, those past `ARTBOARD_ELEMENT_LIMIT`, and the one with most of its box differing. */
   elements: { checked: number; over: ElementFinding[]; limit: number; largest: ElementFinding | null }
   /** The differing regions, in points, the largest first: at most 12. */
@@ -191,7 +201,7 @@ export type ArtboardCompare = {
 export type ArtboardRegion = { box: Box; area: number }
 
 /** What the comparison of two pictures finds, and the overlay it paints. */
-export type ArtboardDiff = { compared: number; differing: number; regions: ArtboardRegion[]; overlay: Raster; elements: ElementShare[] }
+export type ArtboardDiff = { compared: number; differing: number; regions: ArtboardRegion[]; overlay: Raster; elements: ElementShare[]; shown: string[] }
 
 /** An element that paints, as the diff reads it: its box in the frame's points. */
 export type PaintedElement = { ref: string; paints: Paint; box: Box }
@@ -266,12 +276,16 @@ const insideBoxes = (boxes: readonly Box[], scale: number) => {
  * `drawn` against `shot` (the screenshot), over the screenshot less the rows and columns `leftOut`
  * names: the pixels compared, those that differ, their regions in points, the share of each
  * element's box that differs, and the overlay. A differing pixel inside `quiet` (the glyphs of a
- * text in place, a picture slot) counts in the share, never in a region nor an element. `without`: a
- * box the device draws its status in, on a device view, left out like those rows.
+ * text in place) or `slots` (a picture the system holds no file for) counts in the share, never in a
+ * region nor an element. `shown`: the
+ * texts of `faded` the screenshot shows where the drawing does not (`ARTBOARD_FADED_LIMIT`), or whose
+ * box it cannot measure. `without`: a box the device draws its status in, on a device view, left out
+ * like those rows.
  */
-export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number; leftOut: LeftOut | null; tolerance?: number; quiet?: readonly Box[]; elements?: readonly PaintedElement[]; without?: Box }): ArtboardDiff {
+export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number; leftOut: LeftOut | null; tolerance?: number; quiet?: readonly Box[]; slots?: readonly Box[]; elements?: readonly PaintedElement[]; faded?: readonly { ref: string; box: Box }[]; without?: Box }): ArtboardDiff {
   const { drawn, shot, scale, leftOut } = input
   const quiet = insideBoxes(input.quiet ?? [], scale)
+  const slot = insideBoxes(input.slots ?? [], scale)
   const without = insideBoxes(input.without === undefined ? [] : [input.without], scale)
   const tolerance = input.tolerance ?? ARTBOARD_TOLERANCE
   const { width, height } = shot
@@ -282,6 +296,9 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
   // The differing pixels that grow regions and count against an element, and the pixels that count at all.
   const marks = new Uint8Array(width * height)
   const counted = new Uint8Array(width * height)
+  // The same for a faded text, which another text in place may cover: the glyphs' pixels too.
+  const fadedMarks = new Uint8Array(width * height)
+  const fadedCounted = new Uint8Array(width * height)
   const overlay = new Uint8Array(width * height * 4)
   let compared = 0
   let differing = 0
@@ -300,7 +317,9 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
         continue
       }
       compared += 1
-      const loud = !quiet(x, y)
+      const read = !slot(x, y)
+      const loud = read && !quiet(x, y)
+      if (read) fadedCounted[y * width + x] = 1
       if (loud) counted[y * width + x] = 1
       let differs = x >= drawn.width || y >= drawn.height
       if (!differs) {
@@ -309,6 +328,7 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
       }
       if (differs) {
         differing += 1
+        if (read) fadedMarks[y * width + x] = 1
         if (loud) marks[y * width + x] = 1
         overlay[at] = 255
         overlay[at + 1] = 0
@@ -322,12 +342,16 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
     }
   }
   const reach = Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale))
+  const pictures = { drawn, shot, scale, reach, tolerance }
   return {
     compared,
     differing,
     regions: acRegions(marks, width, height, scale),
     overlay: { width, height, rgba: overlay },
-    elements: acElementShares(input.elements ?? [], { marks, counted, drawn, shot, scale, reach, tolerance }),
+    elements: acElementShares(input.elements ?? [], { marks, counted, ...pictures }),
+    // Each on its own: a faded text is no element of the drawing. One with no share (in the rows left
+    // out, on a slot, too small) cannot be told unseen, so it counts as shown.
+    shown: (input.faded ?? []).filter(({ ref, box }) => (acElementShares([{ ref, paints: 'fill', box }], { marks: fadedMarks, counted: fadedCounted, ...pictures })[0]?.share ?? 1) > ARTBOARD_FADED_LIMIT).map(({ ref }) => ref),
   }
 }
 
@@ -418,8 +442,8 @@ function acElementShares(elements: readonly PaintedElement[], input: { marks: Ui
  */
 export type DrawnText = { text: string; x: number; y: number; width: number; height: number; glued?: boolean; color?: string }
 
-/** A text of the captured tree: its reference, its text, its box in the frame's points, and its colour (0xRRGGBBAA) when the tree gives one. */
-export type ExpectedText = { ref: string; text: string; box: Box; color?: number }
+/** A text of the captured tree: its reference, its text, its box in the frame's points, its colour (0xRRGGBBAA) when the tree gives one, and whether the tree fades it out. */
+export type ExpectedText = { ref: string; text: string; box: Box; color?: number; faded?: boolean }
 
 /** A text in place drawn in another colour than the tree's: both as `#rrggbb`, `#rrggbbaa` when not opaque. */
 export type ColourFinding = { ref: string; text: string; box: Box; color: string; drawnColor: string }
@@ -539,22 +563,20 @@ function nodesOfLines(lines: readonly BriefLine[]): TextNode | null {
  * the web (`web`) an element's text is its own text nodes only, so every element with text is one,
  * and the elements inside it hold their own (spec W9): a paragraph and the link in it are two.
  *
- * On the web a text the page fades out (`ARTBOARD_FAINT`: the hidden back of a card that flips) is not
- * looked for: the tree holds the browser's computed opacity, so the screenshot does not show it
- * either. A React Native tree's style is what the code asks for, which an animation may have moved on
- * from: there every text is looked for.
+ * A text under an opacity of `ARTBOARD_FAINT` or less, its own times each ancestor's, is `faded`: the
+ * hidden back of a card that flips, an invisible copy that sizes a box. Whether the screenshot shows
+ * it is the comparison's to say (`ARTBOARD_FADED_LIMIT`).
  */
 export function expectedTextsOf(root: TextNode, frame: Box, web = false): ExpectedText[] {
   const found: ExpectedText[] = []
   const visit = (node: TextNode, above: number): void => {
     const opacity = above * node.opacity
-    if (web && opacity <= ARTBOARD_FAINT) return
     if (node.text !== null && (web || /Text$/.test(node.type) || node.children.length === 0)) {
       const { box } = node
       if (box !== null && box.width > 0 && box.height > 0 && acWords(node.text) !== '') {
         const cx = box.x + box.width / 2
         const cy = box.y + box.height / 2
-        if (cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height) found.push({ ref: node.ref, text: node.text, box: { x: acRound(box.x - frame.x), y: acRound(box.y - frame.y), width: box.width, height: box.height }, ...(node.color === null ? {} : { color: node.color }) })
+        if (cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height) found.push({ ref: node.ref, text: node.text, box: { x: acRound(box.x - frame.x), y: acRound(box.y - frame.y), width: box.width, height: box.height }, ...(node.color === null ? {} : { color: node.color }), ...(opacity <= ARTBOARD_FAINT ? { faded: true } : {}) })
       }
       // A nested text is part of its paragraph, but on the web.
       if (!web) return
@@ -825,12 +847,20 @@ export async function compareArtboard(options: { hub: string; app: string; state
   const slotRefs = new Set((briefLines ?? []).filter((line) => (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null).map((line) => line.ref))
   const textRoot = tree !== null ? acTextTree(tree.root, elementRefs(app.name, record.platform, options.state, tree), slotRefs) : briefLines === null ? null : nodesOfLines(briefLines)
   const expected = textRoot === null ? [] : expectedTextsOf(textRoot, frame, record.platform === 'web')
-  const texts = checkTexts(expected, drawing.texts)
+  const checked = checkTexts(expected, drawing.texts)
   const painted = textRoot === null ? { elements: [], slots: [] } : paintedOf(textRoot, frame)
   // A text in place is glyph edges, a picture slot a labelled box: neither grows a region nor counts against an element.
-  const quiet = [...texts.placed.map((entry) => ({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 })), ...painted.slots]
+  const quiet = checked.placed.map((entry) => ({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }))
+  // A text the tree fades out, not in place in the drawing: looked for only when the screenshot shows it.
+  const fadedRefs = new Set(expected.filter((entry) => entry.faded === true).map((entry) => entry.ref))
+  const faded = [...checked.missing, ...checked.misplaced].filter((finding) => fadedRefs.has(finding.ref))
+  // Where the same words are in place in the same box, the faded one is the copy that sizes it.
+  const isCopy = ({ text, box }: TextFinding): boolean => checked.placed.some((entry) => acWords(entry.text) === acWords(text) && acHolds({ x: entry.box.x - 1, y: entry.box.y - 1, width: entry.box.width + 2, height: entry.box.height + 2 }, box))
   const statusBar = at.view?.statusBar ?? null
-  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, elements: painted.elements, ...(statusBar === null ? {} : { without: statusBar }) })
+  const diff = diffArtboard({ drawn, shot, scale: window.scale, leftOut, quiet, slots: painted.slots, elements: painted.elements, faded: faded.filter((finding) => !isCopy(finding)), ...(statusBar === null ? {} : { without: statusBar }) })
+  const unseen = faded.filter((finding) => !diff.shown.includes(finding.ref)).map(({ ref, text, box }) => ({ ref, text, box }))
+  const isUnseen = (finding: TextFinding): boolean => unseen.some((entry) => entry.ref === finding.ref)
+  const texts = { checked: expected.length - unseen.length, unseen, missing: checked.missing.filter((finding) => !isUnseen(finding)), misplaced: checked.misplaced.filter((finding) => !isUnseen(finding)), recoloured: checked.recoloured }
   mkdirSync(path.dirname(overlay), { recursive: true })
   writeFileSync(overlay, encodePng(diff.overlay))
   const share = diff.compared === 0 ? 1 : diff.differing / diff.compared
@@ -860,7 +890,7 @@ export async function compareArtboard(options: { hub: string; app: string; state
     target: ARTBOARD_TARGET,
     under,
     toDraw,
-    texts: { checked: expected.length, missing: texts.missing, misplaced: texts.misplaced, recoloured: texts.recoloured },
+    texts,
     elements: { checked: diff.elements.length, over: elementsOver, limit: ARTBOARD_ELEMENT_LIMIT, largest: byShare[0] ?? null },
     regions: diff.regions.map((region) => region.box),
     largestRegion: diff.regions[0]?.area ?? 0,
@@ -882,6 +912,7 @@ export function formatArtboardCompare(result: ArtboardCompare): string {
   if (result.toDraw) lines.push('  still to draw: no model drew this frame yet, so it is over the target whatever it shares')
   const placed = texts.checked - texts.missing.length - texts.misplaced.length
   lines.push(`  texts: ${placed} of ${texts.checked} in place${texts.recoloured.length > 0 ? `, ${texts.recoloured.length} in another colour` : ''}`)
+  if (texts.unseen.length > 0) lines.push(`  not looked for, faded out in the app and not in the screenshot: ${texts.unseen.map((finding) => JSON.stringify(finding.text)).join(', ')}`)
   for (const finding of texts.missing) lines.push(`  missing text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}: not drawn, or not in the tree's order`)
   for (const finding of texts.misplaced) lines.push(`  misplaced text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}, drawn at ${finding.drawn === undefined ? 'nowhere' : acBox(finding.drawn)}`)
   for (const finding of texts.recoloured) lines.push(`  text ${JSON.stringify(finding.text)} (${finding.ref}) drawn in ${finding.drawnColor}, captured in ${finding.color}`)
