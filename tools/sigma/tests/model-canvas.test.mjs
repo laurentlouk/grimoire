@@ -10,7 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, needsChromium, sigma, testPng } from './support.mjs'
 import { git } from './gate-support.mjs'
@@ -110,6 +110,24 @@ test('sigma init --cleanup deletes nothing while a frame is still to draw, unles
   // Once the model drew every frame: nothing left to delete, nothing to draw, no --force needed.
   drawAll(hub)
   assert.deepEqual(cli('init', '--hub', hub, '--app', 'mobile', '--cleanup'), [0, 'mobile: deleted 0 screenshots kept for the model pass, and 0 files of briefs and overlays\n', ''])
+})
+
+test('sigma init --cleanup deletes the kept screenshots when the capture folder is reached through a link, as from a second worktree', { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = await initialised()
+  drawAll(hub)
+  // The screenshots were listed where the folder is; the hub now reaches it through a link.
+  const real = `${dir}-elsewhere`
+  renameSync(dir, real)
+  symlinkSync(real, dir)
+  const list = path.join(real, 'draw', 'pictures.json')
+  const pictures = readdirSync(path.join(real, 'images')).map((name) => path.join(real, 'images', name))
+  // One listed outside images/ is never deleted, link or not.
+  const theirs = path.join(real, 'theirs.png')
+  writeFileSync(theirs, 'theirs')
+  writeFileSync(list, JSON.stringify({ version: 1, pictures: [...pictures, theirs, path.join(real, 'images', '..', 'theirs.png')] }))
+  assert.deepEqual(cli('init', '--hub', hub, '--cleanup'), [0, 'mobile: deleted 2 screenshots kept for the model pass, and 9 files of briefs and overlays\n', ''])
+  assert.equal(existsSync(path.join(real, 'images')), false)
+  assert.equal(readFileSync(theirs, 'utf8'), 'theirs')
 })
 
 test('sigma compare-artboard: a bad call prints the usage; a state the canvas does not name, or no screenshot, fails saying why', { skip: NEEDS_DEPS }, async () => {
