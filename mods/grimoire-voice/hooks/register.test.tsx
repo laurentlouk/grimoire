@@ -5,7 +5,12 @@ import {
   alwaysText,
   argument,
   ASK_NO,
+  askFirst,
+  DOWNLOADING_BOTH,
+  FIRST_NO,
+  FIRST_YES,
   KOKORO_GONE,
+  NO_BOTH,
   ASK_YES,
   BAND_OFF,
   bandLine,
@@ -194,6 +199,8 @@ const SAY_LIST = [
 ].join('\n')
 const KITTEN_VOICES = ['eleanor', 'martha', 'serena', 'iris', 'grace', 'edith', 'diana', 'otis', 'vincent', 'max', 'danny']
 const INSTALLED = { [`${VH}/kitten/installed.json`]: '{}', [`${VH}/kitten/voices.txt`]: `${KITTEN_VOICES.join('\n')}\n` }
+// Parakeet on disk already: the first question is then the natural voice's alone
+const EARS = { [`${VH}/parakeet/installed.json`]: '{}' }
 const MIC = `${VH}/state/mic.json`
 const SPEAKER = `${VH}/state/voice.json`
 const VOICES = `${VH}/state/voices`
@@ -580,17 +587,102 @@ test(`/${COMMAND} with an argument it does not know says what it does, and what 
 const ask = (folder = '~/.claude/grimoire-voice/kitten') => ({ question: `Download the natural voice (Grace, from KittenTTS 2 Mini, Apache 2.0), about 300 MB, into ${folder}?`, header: 'Voice', options: [ASK_YES, ASK_NO] })
 const DOWNLOADING = 'The natural voice (Grace, from Kitten) is downloading; the Mac voice reads replies until it is ready.'
 
-test('the first time voice turns on, the download is asked once; a no is kept and never asked again', async ($, on) => {
-  const seen = world(on, { answer: ASK_NO })
+const askBoth = () => ({
+  question: "Download the natural voice (Grace, from KittenTTS 2 Mini, Apache 2.0), about 300 MB, into ~/.claude/grimoire-voice/kitten, and Parakeet (NVIDIA, CC BY 4.0), about 640 MB, into ~/.claude/grimoire-voice/parakeet, which writes down your answers on this Mac more accurately than Apple's recognizer?",
+  header: 'Voice',
+  options: [FIRST_YES, FIRST_NO],
+})
+const KITTEN_SETUP = ['node', expect.stringMatching(/\/engine\/setup\.mjs$/), '--engine', 'kitten', '--home', VH]
+const EARS_SETUP = ['node', expect.stringMatching(/\/engine\/setup\.mjs$/), '--engine', 'parakeet', '--home', VH]
+
+test('the first time voice turns on, both downloads are asked in one question; a no is kept and never asked again', async ($, on) => {
+  const seen = world(on, { answer: FIRST_NO })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   const r = await run($, 'read')
-  expect(seen.asks).toEqual([ask()])
-  expect(r.text).toMatch(/^Voice on, read-only: .* The Mac voice reads replies; \/talk setup offers the natural voice again\.$/)
+  expect(seen.asks).toEqual([askBoth()])
+  expect(askFirst('~/k', '~/p')).toBe(askBoth().question.replace('~/.claude/grimoire-voice/kitten', '~/k').replace('~/.claude/grimoire-voice/parakeet', '~/p'))
+  expect(r.text).toBe(`Voice on, read-only: each reply now ends with a short paragraph read aloud. Typing a prompt stops the voice; /${COMMAND} off turns it off. ${NO_BOTH}`)
+  expect(NO_BOTH).toBe(`The Mac voice reads replies and Apple's recognizer writes down your answers; /${COMMAND} setup offers the natural voice again, and /${COMMAND} setup parakeet Parakeet.`)
   expect(seen.store).toEqual({ kittenAnswer: 'no' })
   await run($, 'off')
   await run($, 'read')
   expect(seen.asks).toHaveLength(1)
   expect(seen.setups).toEqual([])
+})
+
+test('the first time, a yes installs both, one after the other: Kitten first, then Parakeet; each said once it is in', async ($, on) => {
+  const clock = mock.clock(on)
+  const files: Record<string, string> = {}
+  const seen = world(on, { answer: FIRST_YES, files })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'read')).text).toMatch(new RegExp(`off turns it off\\. ${DOWNLOADING_BOTH.replace(/[.()]/g, '\\$&')}$`))
+  expect(DOWNLOADING_BOTH).toBe("The natural voice (Grace, from Kitten) and Parakeet are downloading, one after the other; until each is ready, the Mac voice reads replies and Apple's recognizer writes down your answers.")
+  expect(seen.store.kittenAnswer).toBe('yes')
+  await clock.settle()
+  expect(seen.setups.map((c) => c.argv)).toEqual([KITTEN_SETUP]) // Parakeet waits for Kitten
+
+  Object.assign(files, INSTALLED)
+  seen.setups[0]!.end(0)
+  await clock.settle()
+  expect(seen.store.engine).toBe('kitten')
+  expect(seen.setups.map((c) => c.argv)).toEqual([KITTEN_SETUP, EARS_SETUP])
+
+  files[`${VH}/parakeet/installed.json`] = '{}'
+  seen.setups[1]!.end(0)
+  await clock.settle()
+  expect(seen.logs).toEqual([
+    `grimoire-voice: the natural voice is installed and reads replies from now on, as grace. /${COMMAND} voices lists the others.`,
+    'grimoire-voice: Parakeet is installed: from your next answer on, it writes down what you say, on this Mac.',
+  ])
+  expect(seen.status.at(-1)).toBeUndefined()
+  await run($, 'off')
+  await run($, 'read')
+  expect(seen.asks).toHaveLength(1)
+  expect(seen.setups).toHaveLength(2)
+})
+
+test('the first time, Kitten failing still installs Parakeet; each outcome said once', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { answer: FIRST_YES })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'read')
+  await clock.settle()
+  seen.setups[0]!.end(1, 'The download of voices_en.npz failed: HTTP 404. Nothing of it was kept.\n')
+  await clock.settle()
+  expect(seen.setups.map((c) => c.argv)).toEqual([KITTEN_SETUP, EARS_SETUP])
+  seen.setups[1]!.end(1, 'uv is not installed.\n')
+  await clock.settle()
+  expect(seen.logs).toEqual([
+    `grimoire-voice: the natural voice was not installed. The download of voices_en.npz failed: HTTP 404. Nothing of it was kept. The Mac voice reads replies; /${COMMAND} setup tries again.`,
+    `grimoire-voice: Parakeet was not installed. uv is not installed. Apple's recognizer writes down your answers; /${COMMAND} setup parakeet tries again.`,
+  ])
+  expect(seen.store.engine).toBeUndefined()
+})
+
+test('the first time, Parakeet installed meanwhile (by another session) is not downloaded again once Kitten is in', async ($, on) => {
+  const clock = mock.clock(on)
+  const files: Record<string, string> = {}
+  const seen = world(on, { answer: FIRST_YES, files })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'read')
+  await clock.settle()
+  Object.assign(files, INSTALLED, EARS)
+  seen.setups[0]!.end(0)
+  await clock.settle()
+  expect(seen.setups.map((c) => c.argv)).toEqual([KITTEN_SETUP])
+  expect(seen.logs).toEqual([`grimoire-voice: the natural voice is installed and reads replies from now on, as grace. /${COMMAND} voices lists the others.`])
+})
+
+test('the first time with Parakeet on disk already, only the natural voice is asked, and only it is downloaded', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { answer: ASK_YES, files: { ...EARS } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'read')).text).toMatch(/off turns it off\. The natural voice \(Grace, from Kitten\) is downloading; the Mac voice reads replies until it is ready\.$/)
+  expect(seen.asks).toEqual([ask()])
+  await clock.settle()
+  seen.setups[0]!.end(0)
+  await clock.settle()
+  expect(seen.setups.map((c) => c.argv)).toEqual([KITTEN_SETUP])
 })
 
 for (const store of [{ kittenAnswer: 'no' }, { kokoroAnswer: 'no' }]) {
@@ -667,7 +759,7 @@ test('someone Kokoro read to who says yes: Grace downloads, the Mac voice reads 
 
 test('a yes installs Kitten: the setup\'s argv, the Mac voice while it runs, then Grace, then the voice picked', async ($, on) => {
   const clock = mock.clock(on)
-  const files: Record<string, string> = {}
+  const files: Record<string, string> = { ...EARS }
   const seen = world(on, { answer: ASK_YES, files, setupLines: ['Making a Python 3.13 environment with uv.', 'Downloading kitten_tts_2_mini.onnx: 40% (32 of 79 MB).'] })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await run($, 'read')).text).toMatch(/The natural voice \(Grace, from Kitten\) is downloading; the Mac voice reads replies until it is ready\.$/)
@@ -774,7 +866,7 @@ test(`/${COMMAND} setup parakeet: a failed install says why, and the listener ke
 
 test('a failed install says why once, keeps the Mac voice, and /talk setup asks again', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { answer: ASK_YES })
+  const seen = world(on, { answer: ASK_YES, files: { ...EARS } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, 'read')
   await clock.settle()
@@ -799,7 +891,7 @@ for (const [name, why] of [
 ] as const) {
   test(`${name} during the install: the reason in the transcript, the Mac voice after`, async ($, on) => {
     const clock = mock.clock(on)
-    const seen = world(on, { answer: ASK_YES })
+    const seen = world(on, { answer: ASK_YES, files: { ...EARS } })
     await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
     await run($, 'read')
     await clock.settle()
@@ -814,7 +906,7 @@ for (const [name, why] of [
 
 test('a setup that cannot start says so', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { answer: ASK_YES, setupFails: 'start' })
+  const seen = world(on, { answer: ASK_YES, setupFails: 'start', files: { ...EARS } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, 'read')
   await clock.settle()
@@ -2175,17 +2267,20 @@ test('only grimoire\'s roast: another skill, another plugin\'s roast and a perso
   expect(seen.asks).toEqual([])
 })
 
-test('the first time voice turns on from the roast\'s dialog, the natural voice\'s question follows it, then the roast goes on while it downloads', async ($, on) => {
+test('the first time voice turns on from the roast\'s dialog, the downloads\' question follows it, then the roast goes on while Kitten, then Parakeet, download', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { roastAnswer: ROAST_TALK, answer: ASK_YES })
+  const seen = world(on, { roastAnswer: ROAST_TALK, answer: FIRST_YES })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect((await roast($)).text).toBe(roastPrompt(ROAST_TEXT, true))
-  expect(seen.asks).toEqual([ROAST_DIALOG, ask()]) // one after the other
-  expect(seen.logs).toEqual([`grimoire-voice: ${TALK_ON} ${DOWNLOADING}`])
+  expect(seen.asks).toEqual([ROAST_DIALOG, askBoth()]) // one after the other
+  expect(seen.logs).toEqual([`grimoire-voice: ${TALK_ON} ${DOWNLOADING_BOTH}`])
   await clock.settle()
   expect(seen.setups).toHaveLength(1) // the roast did not wait for the download
   expect(seen.listeners).toEqual([])
   seen.setups[0]!.end()
+  await clock.settle()
+  expect(seen.setups.map((c) => c.argv)).toEqual([KITTEN_SETUP, EARS_SETUP])
+  seen.setups[1]!.end()
   await clock.settle()
   expect(seen.listeners).toEqual([])
 })

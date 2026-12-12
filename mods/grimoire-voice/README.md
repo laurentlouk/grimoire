@@ -7,7 +7,7 @@ Talk with Claude on a Mac. Each reply ends with a short paragraph written to be 
 This release:
 
 - reads replies aloud, in a natural voice once you have said yes to its download;
-- then listens for your answer and sends it once you pause, waiting longer when your sentence is left open;
+- then listens for your answer and sends it once you pause, waiting longer when your sentence is left open, written down by Parakeet once you have said yes to it;
 - shows what it hears in a band above the prompt;
 - lets you talk over Claude, on speakers too, and stop Claude while it works by saying "stop";
 - offers to talk a roast through when it starts.
@@ -135,7 +135,12 @@ The desktop app may tear the meter down when it is slow to load or to draw. The 
 
 ## The natural voice
 
-The first time you turn voice on, the plugin asks before it downloads the natural voice: Grace, one of the 11 English voices of [KittenTTS 2 Mini](https://huggingface.co/KittenML/kitten-tts-2-mini) (Apache 2.0). That is about 300 MB, into `~/.claude/grimoire-voice/kitten`. If you say no, it never asks again, and `/talk setup` offers it whenever you want. grimoire's video engine (`tools/reel`) speaks with it too.
+The first time you turn voice on, the plugin asks, in one question, before it downloads grimoire's default install: the natural voice and [the ears](#the-ears-parakeet).
+
+- **The natural voice** is Grace, one of the 11 English voices of [KittenTTS 2 Mini](https://huggingface.co/KittenML/kitten-tts-2-mini) (Apache 2.0): about 300 MB, into `~/.claude/grimoire-voice/kitten`.
+- **The ears** are Parakeet: about 640 MB, into `~/.claude/grimoire-voice/parakeet`.
+
+On a yes, Kitten is installed first, so the voice is ready soonest, then Parakeet, whether Kitten's install worked or not. With Parakeet on disk already, the question is the natural voice's alone. If you say no, it never asks again: `/talk setup` and `/talk setup parakeet` offer each whenever you want. grimoire's video engine (`tools/reel`) speaks with Kitten too.
 
 On a yes, `engine/setup.mjs` runs in the background, its progress on the status line:
 
@@ -168,7 +173,7 @@ Nothing of Kitten is part of grimoire or this plugin: it lives in your voice fol
 
 Apple's recognizer hears your answer as you speak. It tells when you have paused, and it catches "stop" and the like at once. Its words are not always right: a name, a technical word, a swallowed word.
 
-`/talk setup parakeet` adds a second pass, on your Mac. It asks before it downloads [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), NVIDIA's speech recognition model (CC BY 4.0). The download is an 8-bit ONNX conversion of it, about 640 MB, into `~/.claude/grimoire-voice/parakeet`. If you say no, nothing is kept, and the command asks again next time.
+Parakeet adds a second pass, on your Mac: [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), NVIDIA's speech recognition model (CC BY 4.0). The download is an 8-bit ONNX conversion of it, about 640 MB, into `~/.claude/grimoire-voice/parakeet`. It is asked for with the natural voice the first time you turn voice on (see [The natural voice](#the-natural-voice)). `/talk setup parakeet` asks for it alone at any time; a no to that is not kept, and the command asks again next time.
 
 On a yes, `engine/setup.mjs --engine parakeet` runs in the background, its progress on the status line:
 
@@ -189,6 +194,38 @@ From the next answer on, the listener uses it:
 - **Private.** The sound of an answer is written into the `state` folder (0600) for the transcriber, and removed once written down. The log says which words were sent and what Apple heard: `sent: … (written down by Parakeet; Apple heard: …)`. The transcriber logs only timings.
 
 Nothing of Parakeet is part of grimoire or this plugin: it lives in your voice folder. Removing `~/.claude/grimoire-voice/parakeet` goes back to Apple's words.
+
+## Licences
+
+grimoire-voice ships none of the models or packages below. The install downloads each one from its source onto your Mac, at a pinned commit or version, and each stays under its own licence. Using them is up to you and those licences.
+
+### Models
+
+| Model | By | Licence | Where it comes from |
+| --- | --- | --- | --- |
+| [KittenTTS 2 Mini](https://huggingface.co/KittenML/kitten-tts-2-mini): the 8-bit model, its English voices, its phoneme alphabet, and the pronouncing dictionary and speller files from the same repository | KittenML | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | `KittenML/kitten-tts-2-mini`, pinned commit `8e89ae2` |
+| [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | NVIDIA | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [`istupakov/parakeet-tdt-0.6b-v3-onnx`](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) (CC BY 4.0), pinned commit `8f23f0c` |
+
+**Attribution for Parakeet (CC BY 4.0).** Parakeet TDT 0.6B v3 is by NVIDIA, under the Creative Commons Attribution 4.0 International licence. It has been changed: istupakov converted it to ONNX and quantized its encoder and decoder to 8 bits. grimoire-voice downloads that conversion as it is. Its own code (`engine/parakeet-hear.py`) runs the model and decodes its output; the weights are not changed.
+
+### Python packages
+
+The installs put these into each engine's own environment (`kitten/.venv`, `parakeet/.venv`) with `uv`, with the packages they depend on:
+
+| Package | Version | Licence | Used by |
+| --- | --- | --- | --- |
+| [onnxruntime](https://github.com/microsoft/onnxruntime) | 1.32.0 | MIT | Kitten, Parakeet |
+| [numpy](https://numpy.org) | 2.5.5 | BSD-3-Clause | Kitten, Parakeet |
+| [misaki](https://github.com/hexgrad/misaki) | 0.9.4 | Apache 2.0 | Kitten |
+| [spaCy](https://spacy.io) | 3.8.21 | MIT | Kitten |
+| [en_core_web_sm](https://github.com/explosion/spacy-models) | 3.8.0 | MIT | Kitten |
+| [num2words](https://github.com/savoirfairelinux/num2words) | 0.5.14 | LGPL-2.1 | Kitten |
+
+num2words is used as an unchanged library, installed as its own package and imported at run time.
+
+### On your Mac
+
+Apple's speech recognizer, its language tagger and the Mac's own voice (`say`) are part of macOS. They are used through the system's frameworks and commands, under macOS's own terms.
 
 ## Requirements
 

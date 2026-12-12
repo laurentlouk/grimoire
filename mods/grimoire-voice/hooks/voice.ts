@@ -178,6 +178,16 @@ export const askKitten = (folder: string, oldKokoro?: string) =>
   oldKokoro
     ? `grimoire-voice no longer uses Kokoro: the natural voice is now Grace, from KittenTTS 2 Mini (Apache 2.0). Download it, about 300 MB, into ${folder}? Until it is ready the Mac voice reads replies. Kokoro's folder, ${oldKokoro}, is no longer used and can be removed.`
     : `Download the natural voice (Grace, from KittenTTS 2 Mini, Apache 2.0), about 300 MB, into ${folder}?`
+// The first time voice turns on, grimoire's default install is both engines: the natural voice and
+// the ears. One question asks for both (Kitten's alone when Parakeet is on disk already), and a yes
+// installs Kitten, then Parakeet.
+export const FIRST_YES = 'Download both'
+export const FIRST_NO = "No, keep the Mac voice and Apple's words"
+export const askFirst = (kitten: string, parakeet: string) =>
+  `Download the natural voice (Grace, from KittenTTS 2 Mini, Apache 2.0), about 300 MB, into ${kitten}, and Parakeet (NVIDIA, CC BY 4.0), about 640 MB, into ${parakeet}, which writes down your answers on this Mac more accurately than Apple's recognizer?`
+export const DOWNLOADING_BOTH =
+  "The natural voice (Grace, from Kitten) and Parakeet are downloading, one after the other; until each is ready, the Mac voice reads replies and Apple's recognizer writes down your answers."
+export const NO_BOTH = `The Mac voice reads replies and Apple's recognizer writes down your answers; /${COMMAND} setup offers the natural voice again, and /${COMMAND} setup parakeet Parakeet.`
 // What someone Kokoro read to is told when Kitten is installed already: it reads from now on.
 export const KOKORO_GONE_KITTEN_READS = (voice: string, oldKokoro: string) =>
   `grimoire-voice no longer uses Kokoro: Kitten, installed already, reads replies from now on, as ${voice}. Kokoro's folder, ${oldKokoro}, is no longer used and can be removed.`

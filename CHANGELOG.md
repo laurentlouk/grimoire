@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.127.0 — grimoire-voice's first `/talk` installs both engines; the licences in the README
+
+grimoire-voice 0.6.0. The first time voice turned on, it offered the natural voice (Kitten) alone, and the ears (Parakeet) waited for `/talk setup parakeet`, which few found. Both are now grimoire's default install.
+
+- **One question for both, the first time.** It names each model, its licence, its size and its folder. A yes installs Kitten, then Parakeet, one after the other, so the status line shows one progress and the voice is ready first. Parakeet is installed even when Kitten's install fails. A no is kept for every session, as before (`mods/grimoire-voice/hooks/register.tsx`, `hooks/voice.ts`).
+  - With Parakeet on disk already, or being installed, the question is Kitten's alone.
+  - Parakeet installed meanwhile, by another session, is not downloaded again.
+  - `/talk setup` and `/talk setup parakeet` still offer each one alone.
+- **The licences, in grimoire-voice's README.** It names each model and its source with its licence and pinned commit: KittenTTS 2 Mini (Apache 2.0), and Parakeet TDT 0.6B v3 (NVIDIA, CC BY 4.0), with the attribution and the changes made to it (an 8-bit ONNX conversion by istupakov). It also lists the pinned Python packages with their licences, num2words (LGPL-2.1) among them. None of it ships with grimoire. The root README's License section points to it.
+
+Tests: five new or changed cases in `hooks/register.test.tsx` (the question, a yes's order, Kitten failing, Parakeet appearing meanwhile, the roast's path), red on 0.126.0's code.
+
 ## 0.126.0 — Sigma update: only what changed, corrected in place
 
 `sigma init` writes an app's design once. Every change of the code after it had a model draw each changed state again, whole, even for one colour. The states were found by file, so a comment in a button's file captured 270 of them. The chain also never ended: after a merge it named `recapture` as the next step, and named it again once that had run. `sigma update` now brings the design to main's code by capturing only the states whose code shows the change, and by writing only what changed into each drawing, with no model. The spec is `docs/specs/2026-12-12-sigma-atomic-update-design.md`.
