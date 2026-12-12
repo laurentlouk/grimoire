@@ -1,9 +1,10 @@
 # Brief · sigma draw: one frame, drawn from the code and its screenshot
 
-The sigma skill sends this to one subagent per frame still to draw, all of them at once. A frame is one captured state: a screen, or a component's story in its Design System preview. The header gives you:
+The sigma skill's draw workflow sends this to one subagent per file still to draw, a few of its frames each. A frame is one captured state: a screen, or a component's story in its Design System preview. The header gives you:
 
 - the plugin root, the hub and the app;
-- the state's id, its kind (`screen` or `component`), and its brief: `<capture folder>/draw/<state>/index.json`;
+- your file, and the `sigma to-draw --file` command that lists its frames still to draw. Each comes with its state's id, its kind (`screen` or `component`) and its brief: `<capture folder>/draw/<state>/index.json`;
+- how many to draw: the first ones that are not copies (`copyOf`), in turn, each to its own compare. Leave the ones the header says an agent before you could not draw;
 - the round cap: 4.
 
 This file is the rest. The brief and this file are all you need: nothing else from the session reaches you.
@@ -99,7 +100,7 @@ When `leftOut` is null on a screen, pass `--insets <top>,<bottom>`: the status b
 It draws your frame in Chromium at the device's size and density, and compares it with the screenshot:
 
 - **The share** of pixels that differ, against the target, 1.5%.
-- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing. A text in place in another colour than the tree's `color` is named too, with both colours.
+- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing. A text the tree itself gives an opacity near 0, its own or an ancestor's, is looked for only when the screenshot shows it: draw it as the screenshot does. A text in place in another colour than the tree's `color` is named too, with both colours.
 - **The regions** that differ, in points, the largest first. A region past 2,000 square points of difference is a block you left out, whatever the share.
 - **The elements that paint:** each element of the tree with a fill, an image, an asset or a gradient. One with more than 25% of its own box differing is named with its `ref`, what it paints and its box: you left it out, or drew it wrong. An icon, a hairline or a divider is the usual one. Drawn a point off, it is not named. A neighbour of the same colour does not hide one you left out.
 - **The overlay** at `overlay`: the screenshot faded, what differs in magenta, the rows left out tinted.
@@ -134,6 +135,7 @@ One line of status, then the numbers:
 
 ## Never
 
+- Never write a script or a picture of your own at the root of the scratch folder: every draw agent shares it, and one agent's script has run another's. Use a folder named after your state, such as `<scratch>/draw-<state>/`.
 - Edit the app's code, `sigma.json`, another frame, or any file but the artboard `index.json` names.
 - Run `sigma init`, a capture or a recapture.
 - Commit, push, or delete a file.

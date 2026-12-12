@@ -50,7 +50,7 @@ import type { CdnFetch } from './cdn.ts'
 import { writeBriefs } from './brief.ts'
 import { artboardOfState, isFramePath } from './frames.ts'
 import { canvasInputOf, screenshotsOf } from './input.ts'
-import { CANVAS_LIMITS, type CanvasDrawing, type CanvasInput, type CanvasLimits, type CanvasState } from './types.ts'
+import { CANVAS_LIMITS, PUBLISHED_FILE, type CanvasDrawing, type CanvasInput, type CanvasLimits, type CanvasState } from './types.ts'
 import { writeCanvas } from './writer.ts'
 
 /** What `sigma.json` says of the files it sits beside: which code and when, on which platform, and each state. */
@@ -226,7 +226,8 @@ async function drawChanges(app: HubApp, design: string, options: CanvasChangesOp
   const kinds = new Map<string, CanvasState['kind']>([...record.states, ...drawn].map((state) => [state.id, state.kind]))
 
   const dir = designDirOf(design, app.name)
-  const produced = new Set(output.files.map((file) => file.path))
+  // The record of what was published is no writer's: never removed (publish.ts).
+  const produced = new Set([...output.files.map((file) => file.path), PUBLISHED_FILE])
   const written: string[] = []
   // sigma.json last: until it is written, the next run still sees what this one did not finish.
   for (const file of [...output.files.filter((entry) => entry.path !== 'sigma.json'), ...(sidecar === undefined ? [] : [sidecar])]) {

@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.124.0 — Sigma init runs to the end: drawn, published and cleaned
+
+`sigma init` left each screen and each component story as an empty box "to draw", and the model pass, the publish and the cleanup were left to the session. An owner who opened the published canvas saw only empty boxes, with no Design System. Init is now one chain that the sigma skill runs to the end: capture and write, draw, copy, publish, clean. Each step reads what is on disk and is skipped when done, so a stopped run resumes where it stopped, and nothing captured is captured again. The spec is `docs/specs/2026-12-11-sigma-init-to-the-end-design.md`.
+
+- **`sigma init --status [--json]`** says where each app stands, from the files alone, and names its next step: `init`, `recapture`, `draw`, `twins`, `publish`, `cleanup` or `done`. It counts the frames to draw, the agents the draw takes and their estimated tokens (210 k an agent, the mean of the first five drawings), the copies, each document's publish state and the pictures kept. It writes nothing (`src/sigma/canvas/status.ts`).
+  - An app whose code moved on since its capture is sent to `recapture --since <captured commit>`: only what changed is captured again, never the whole app.
+- **A workflow draws every frame,** `workflows/sigma-draw.js`. It takes the per-file counts `sigma to-draw --by-file --json` prints, one agent per file, at most 6 frames an agent, `sigma.draw.concurrency` files at once (4 by default, at most 8). Two agents never hold one file at once. Each agent lists its own file's frames with `sigma to-draw --file`, reads `skills/sigma/draw.md`, and returns each frame's status.
+  - The counts stay small whatever the canvas's size: 15 KB for 1,008 frames, where the frames themselves are 434 KB, too much to pass to a workflow.
+  - A drawn frame leaves the list, so a file's next agent takes the next ones. A frame an agent could not draw is left to no other agent of the run. An agent that dies leaves its frames to draw, for the next agent of its file or the next run, and is named.
+  - Every name the workflow puts in an agent's command is checked and quoted: a canvas file's path, an app's name, the plugin root and the hub. A state id an agent returns is passed to the next agent only when it is one. `to-draw --by-file` refuses a frame whose file is not a canvas file, and `--file` refuses a path out of the canvas.
+- **A tree is drawn once.** A state that is both a screen and a component's story, with one tree, is listed once by `sigma to-draw`: its component while that is to draw, then its screen as a copy (`copyOf`). **`sigma twins`** writes that copy: the component's frame in its screen, its links into the system made the canvas's (`ds/<folder>/`). A component drawn in a box that is not its window is placed in the window by its brief. It never writes over a drawn screen (`src/sigma/canvas/twins.ts`). On the app measured, 62 states are twins.
+- **`sigma publish`** plans what to send of each app's Design System and screens canvas: the type by its title, the slug recorded, the files whose bytes changed in batches of at most 255 paths and 15 MiB, the index last, and the paths to remove. The screens' index is staged to name the published Design System. A document past its type's cap (4,080 files, 512) is refused before anything is sent (`src/sigma/canvas/publish.ts`).
+  - **`sigma publish --record`** writes each publish in `<design>/<app>/published.json`: its slug, url, version, time, and each file's hash. The next plan sends only what changed. Without `--plan`, it adopts a document published by hand.
+  - Init's whole write and every rewrite keep `published.json` byte for byte.
+  - A component no captured story draws is left out of the Design System sent, and counted (`undrawn`): its card would hold no drawing. The cover is always sent. On the app measured, 332 of 543 components are left out.
+- **`sigma compare-artboard` no longer looks for a text the app hides.** A text the tree fades out, its own opacity times each ancestor's at 0.05 or less (the back of a card that flips, an invisible copy that sizes a box), counted as missing however it was drawn, so its frame always failed. It is now looked for only when the screenshot shows it: over 2% of its box differs from the drawing, or its box cannot be measured. The compare names each one it did not look for (`texts.unseen` in JSON). On the two apps measured, 16 of 136 web frames and 29 of 77 React Native frames with such a text failed for that alone.
+- **The sigma skill's Init section is the chain:** read the status, show the owner the estimate, run the next step, until `done`. The draw workflow is copied into the hub's `.grimoire/` and run with the Workflow tool. The publish sends the Design System first, then the canvas that names it, with pictures and fonts as files.
+- **Each draw agent keeps its own files in a folder named after its state** (`skills/sigma/draw.md`). Agents share one scratch folder, and some ran a script another had written over theirs.
+- **`sigma to-draw --by-file`** counts, per app and file, the frames a model draws there, then the copies and the frames with no brief. **`--app <name> --file <artboard>`** lists one file's frames. The listing moved into `src/sigma/canvas/to-draw.ts`, shared by the CLI and the status.
+- **`sigma init --cleanup` deletes the screenshots of a capture folder reached through a link.** A second worktree that links to the folder another one captured in had its briefs deleted, its screenshots kept without a word, and the list naming them lost. A file outside the folder's `images/` is still never deleted.
+
+**Tests** (`tools/sigma/tests/twins.test.mjs`, new): a twin listed once, in its component, then its screen as a copy; the copy written with its links made the canvas's, a sheet placed in its window by its brief; a drawn screen kept; a twin with no brief whose sizes differ named, not copied.
+
+**Tests** (`tools/sigma/tests/publish.test.mjs`, new): the first plan lists every file, the index last; a record, then a plan with nothing to send; a document adopted without a plan; batches and caps; `published.json` carried through a rewrite and init; a component with no captured story left out, and listed to remove when it was sent before.
+
+**Tests** (`tools/sigma/tests/init-status.test.mjs`, new): an app walked through draw, twins, publish, cleanup and done, from the files alone; a change once published sends it back to publish; no canvas, a frame with no brief, and a moved HEAD.
+
+**Tests** (`tools/sigma/tests/init.test.mjs`), new: `published.json` survives a recapture and a second init, byte for byte.
+
+**Tests** (`tools/sigma/tests/model-canvas.test.mjs`), new: a text faded out by its own opacity or an ancestor's marked so; one the screenshot does not show not looked for, one it shows missing when left out, one that cannot be measured still looked for; the cleanup through a linked capture folder.
+
+**Tests** (`workflows/tests/sigma-draw.test.mjs`, new): one agent per file, told to list its file's frames and draw the first few; a file of many frames drawn by agents in turn, a blocked frame left to no other, never past the concurrency, never one file twice at once; a dead agent named with its file; bad arguments refused.
+
+**Tests** (`tools/sigma/tests/twins.test.mjs`), new: `to-draw --by-file` counts per file, apart from the copies and the frames with no brief; `--file` lists one file's frames.
+
 ## 0.123.1 — A web page's fonts drawn at their weights, and smoothed as the page smooths them
 
 The model pass drew a Next site's first pages and components, and each one had to work around the system's fonts. Every frame passed in the end, but only with an inline `font-variation-settings` on each medium text and an `-webkit-font-smoothing` the brief never named.

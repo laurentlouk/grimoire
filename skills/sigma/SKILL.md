@@ -36,11 +36,72 @@ node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 ## Init: the app's design files in git
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> --dry-run    # the plan; nothing is captured or written
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] --status [--json]   # where each app stands, and its next step; nothing is written
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> --dry-run    # the capture's plan; nothing is captured or written
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--lock-wait <seconds>]
 ```
 
-Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canvas-design.md` in the plugin. Then run the model pass (below): init leaves each screen and each component story to draw.
+Run it after setup, once per hub. Its specs are `docs/specs/2026-12-10-sigma-canvas-design.md` and `docs/specs/2026-12-11-sigma-init-to-the-end-design.md` in the plugin.
+
+### The chain: init runs to the end
+
+When the owner asks for init, the session runs every step, in this order, until each app's status says `done`. A step already done is skipped, so a stopped run resumes where it stopped, and nothing captured is captured again.
+
+1. **Read the status:** `sigma init --status --json`. Each app names its `next` step, and its numbers: the frames to draw, the agents and the tokens they cost, the copies, each document's publish state, the pictures kept.
+2. **Show the owner the estimate** before the first draw: the frames, the agents and the tokens, per app. Go on at their word.
+3. **Run the app's next step,** then read the status again:
+   - `init`: `sigma init --app <name>`. With no canvas yet, it captures the app whole. When frames left to draw have no brief, `--only <those states>` captures them alone.
+   - `recapture`: the app's code moved on since its capture. `sigma recapture --app <name> --since <captured>` captures only what changed; the canvas is rewritten there.
+   - `draw`: the draw workflow (below).
+   - `twins`: `sigma twins --app <name>`.
+   - `publish`: send the Design System, then the screens canvas (see "Publish to Claude Design", below).
+   - `cleanup`: `sigma init --app <name> --cleanup`.
+   - `done`: nothing is left. Commit the design folder with its `published.json`, and give the owner both links.
+4. **Report each step in a line** as it ends: what ran, what it left.
+
+A step that fails stops the chain for that app: report it, with what the status says next. Never skip a step to reach the next.
+
+#### The draw workflow
+
+The session runs it with the Workflow tool. It draws every frame `sigma to-draw` lists: one agent per file, its frames in turn, a few files at once.
+
+1. **Copy it into the hub:** the Workflow tool only runs a script inside the project.
+
+   ```sh
+   P="<plugin root>"; V=$(node -p "require('$P/.claude-plugin/plugin.json').version")
+   mkdir -p <hub>/.grimoire && cp "$P/workflows/sigma-draw.js" <hub>/.grimoire/sigma-draw-$V.js
+   ```
+
+2. **Count the frames per file** with `sigma to-draw --hub <hub> --by-file --json`. It stays small whatever the canvas's size: each agent lists its own file's frames with `sigma to-draw --file`.
+3. **Launch it:** `Workflow({ scriptPath: "<hub>/.grimoire/sigma-draw-<version>.js", args: { pluginRoot, hub, files, concurrency } })`.
+   - `files` is the `files` object `--by-file` printed, as is, never as a string.
+   - `concurrency` is the hub's `sigma.draw.concurrency`, 4 when it names none, at most 8. Each agent runs Chromium for its compares, so keep it low on a machine that also captures.
+   - A copy is no agent's: `sigma twins` writes it. A frame with no brief is not counted: `--by-file` names it.
+4. **Read its result:** each frame's status, `DONE`, `DONE_WITH_CONCERNS` (with its share) or `BLOCKED`, and the agents that died (`unanswered`). A dead agent's frames stay to draw. Show the owner what still fails.
+5. **Run it again** while the status says `draw`: to-draw counts only what is left. Launch it with a fresh count, never a resume of the last run.
+
+```json
+"sigma": { "draw": { "concurrency": 4 } }
+```
+
+#### Publish to Claude Design
+
+`sigma publish` plans what to send of each app's two documents. The session sends it with the claude-artifacts tools, then records each publish in `<design>/<app>/published.json`, which init and every rewrite keep.
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> [--app <name>] [--json]      # the plan; it stages the screens' index
+node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> --app <name> --record --doc system|screens --slug <slug> --url <url> --version <version> [--plan <file>]
+```
+
+1. **The Design System first.** Save the plan: `sigma publish --app <name> --json > <scratch>/plan.json`. Its `system` document names the type by its title (`Design System`), the slug recorded, and its batches.
+   - A component no captured story draws is left out: its card would hold no drawing. `undrawn` counts them. Tell the owner the number.
+   - **No slug recorded:** find the type's slug with `list_types` by that title, then `create_from_type` with it and the plan's title. The document is private.
+   - **Send each batch** with `publish_files`, mode `patch`: each file's `as` and `path` as the plan gives them, `remove` the plan's `remove` with the first batch, and `base_version` the version the last call returned. The index is in the last batch, last: the type reads it when it lands.
+   - **Record it:** `sigma publish --app <name> --record --doc system --slug <slug> --url <url> --version <the last version> --plan <scratch>/plan.json`.
+2. **Then the screens canvas.** Plan again: the staged `canvas.json` now names the Design System just published. Send and record its `screens` document the same way, with the `Design` type.
+3. **A document the plan says is `current`** is not sent. A `refused` one is past its type's cap: say why to the owner.
+4. **A document already published by hand:** record it once without `--plan` (its slug, url and version). The next plan then sends only what differs from its record: every file, the first time.
+5. **Read every file you did not write before you send it,** as the publish tools ask. Pictures and fonts go as files, never as uploads: the previews link them by path.
 
 - **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state the canvas holds is carried through as it was drawn, from the tree the capture folder's journal keeps of it, whatever code that capture was taken from.
   - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`, or run init whole.
@@ -94,21 +155,25 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 ### The model pass: each frame drawn from its code and its screenshot
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> [--app <name>] [--json]          # the frames still to draw, screens first, each with its brief
+node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> [--app <name> [--file <artboard>]] [--json]   # the frames still to draw, screens first, each with its brief
+node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> [--app <name>] --by-file [--json]               # per file, the frames a model draws there
 node <plugin root>/tools/sigma/sigma.mjs compare-artboard --hub <hub> --app <name> --state <id> [--insets <top>,<bottom>[,<left>,<right>]] [--json]
+node <plugin root>/tools/sigma/sigma.mjs twins --hub <hub> [--app <name>] [--json]            # each screen whose component is drawn gets that drawing
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] --cleanup [--force]  # once drawn: the kept screenshots and the briefs deleted
 ```
 
-The session runs it, after init and after each rewrite that leaves a frame to draw: a screen, or a component's story. Never through `claude -p`: each drawing is a subagent of the session.
+The draw workflow runs it (above), after init and after each rewrite that leaves a frame to draw: a screen, or a component's story. Never through `claude -p`: each drawing is a subagent of the session. For one frame or a few, the session may dispatch the subagents itself, with the same header and brief.
 
 1. **List the frames to draw** with `sigma to-draw --json`. A frame with no brief cannot be drawn: run init again, or capture its state.
-2. **Dispatch one subagent per frame, all in one message,** so they run in parallel. Each gets:
-   - a header: the plugin root, the hub, the app, the state, its kind, the brief's `index.json`, and the round cap, 4;
-   - then `skills/sigma/draw.md` from the plugin, verbatim. It is self-contained: the subagent reads the brief, the screenshot and the code, writes the artboard, then compares, looks and fixes.
-   - Two states that share one file go to one subagent, in turn: two writers never share a file. That is a page past the cap, or a component's stories, which share its preview.
+   - **A tree is drawn once.** A state that is both a screen and a component's story, with one tree, is listed as its component while that is to draw. Once its component is drawn, its screen is listed as a copy (`copyOf`): `sigma twins` writes it, and no model draws it.
+2. **Each agent gets:**
+   - a header: the plugin root, the hub, the app, its file, the states it draws there in turn, each with its kind and its brief's `index.json`, and the round cap, 4;
+   - then `skills/sigma/draw.md` from the plugin. It is self-contained: the agent reads the brief, the screenshot and the code, writes the artboard, then compares, looks and fixes.
+   - Two writers never share a file: a component's stories share its preview, so they go to one agent, in turn, or to agents one after the other.
 3. **Read each return:** `DONE` when its last compare passes, `DONE_WITH_CONCERNS` when it still fails after 4 rounds or stopped on the share alone (with that share), or `BLOCKED`. Run the compare yourself on any you doubt.
 4. **Show the owner** what was drawn, and what still fails, with its texts and largest regions.
-5. **Run `sigma init --cleanup`** once the drawings are in. It deletes the screenshots `draw/pictures.json` lists and the `draw/` folder, then commit the design folder.
+5. **Run `sigma twins`,** then publish, then `sigma init --cleanup`, as the chain says.
+   - `twins` copies a drawn component's frame into its screen, its links into the system made the canvas's (`ds/<folder>/`). When the component is drawn in a box that is not its window, the brief places it in the window. It never writes over a drawn screen. The cleanup deletes the screenshots `draw/pictures.json` lists and the `draw/` folder; then commit the design folder.
    - While a frame is still to draw, it deletes nothing and names those frames, exit `1`: their briefs and screenshots are what draws them.
    - `--force` deletes them anyway and names the frames left to draw with no brief. Init or a recapture writes their briefs again.
    - Until then, the capture folder keeps each frame's screenshot, its brief and its last overlay.
@@ -122,6 +187,7 @@ The session runs it, after init and after each rewrite that leaves a frame to dr
 - **The texts:** each text of the tree must be live text in the drawing, in order, its glyphs within its captured box grown by 8 points. Each one missing or out of place is named by its reference.
   - On the web, an element's text is its own: a paragraph and the link inside it are two texts.
   - A text no one sees is missing: transparent, hidden, or under an opacity of 0.05 or less.
+  - A text the tree itself fades out that far (the hidden back of a card that flips, an invisible copy that sizes a box) is looked for only when the screenshot shows it there. The compare names each one it did not look for. One it cannot measure (in the rows left out, on an image slot) stays looked for.
   - Runs of one block with no space between them are one word (`Hel<b>lo</b>`).
 - **The regions** that differ, in points. One holding more than 2,000 square points of difference is a block left out, whatever the share. The glyphs of each text in place grow no region, and neither does an image slot the drawing leaves grey.
 - **The elements that paint:** a fill, an image, an asset or a gradient, its box over 16 square points. One with more than 25% of its own box differing is left out or drawn wrong, and is named by its reference. An icon left out is under the region limit and lost in the share; this check catches it.

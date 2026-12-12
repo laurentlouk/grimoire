@@ -22,6 +22,7 @@ import type { ComponentEntry } from '../catalog/types.ts'
 import type { ColorToken, ScaleToken, TextStyleToken, TokenInventory } from '../catalog/token-inventory.ts'
 import { improvementsSection, type Improvement } from './improve.ts'
 import { canvasEscape, fontStack } from './style.ts'
+import { COVER_FOLDER } from './types.ts'
 
 /** One component of the system: its design name, its catalog entry, its drawn stories and why the others are not drawn. */
 export type SystemComponent = {
@@ -392,7 +393,7 @@ export function systemFiles(input: SystemInput): { path: string; bytes: Buffer }
     text('tokens.css', tokensCss(input, tables)),
     text('components/bundle.js', bundleJs(input)),
     ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component, input.improvements)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
-    text('components/Cover/preview.html', coverHtml(input, tables)),
+    text(`components/${COVER_FOLDER}/preview.html`, coverHtml(input, tables)),
     // A file once, however many faces name it.
     ...[...new Map(input.fonts.map((font) => [font.file, font.bytes])).entries()].map(([file, bytes]) => ({ path: file, bytes })),
     ...input.images.map((image) => ({ path: `assets/Images/${image.name}`, bytes: image.bytes })),

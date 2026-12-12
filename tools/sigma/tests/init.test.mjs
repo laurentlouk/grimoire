@@ -505,7 +505,7 @@ test('sigma init --only captures just the states it names: the capture is asked 
   assert.deepEqual(JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).states.map((state) => state.id), ['atoms-pill--time', 'screens-home--default'])
 
   const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8' })
-  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
   for (const args of [['--only'], ['--only', ''], ['--only', 'screens-home--default', '--cleanup']]) assert.deepEqual([run(...args).status, run(...args).stderr], [2, usage], args.join(' '))
   const dry = run('--dry-run', '--only', 'screens-home--default,atoms-pill--time')
   assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture only screens-home--default and atoms-pill--time, keeping every other state the canvas holds, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
@@ -524,7 +524,7 @@ test('sigma init --platform ios captures a React Native app on that platform alo
   const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8' })
   const dry = run('--dry-run', '--platform', 'android')
   assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture it whole, on android, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
-  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
   for (const args of [['--platform', 'web'], ['--platform', 'both'], ['--platform'], ['--cleanup', '--platform', 'ios']]) assert.deepEqual([run(...args).status, run(...args).stderr], [2, usage], args.join(' '))
 })
 
@@ -591,7 +591,7 @@ test('--dry-run prints the plan and writes, captures and locks nothing; an app n
   const branch = run('--dry-run')
   assert.deepEqual([branch.status, branch.stdout], [1, 'mobile: skipped: its repo is on feature, not main: check out main, then run sigma init\n'])
   const bad = run('--dry-run', '--lock-wait')
-  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
   assert.deepEqual([bad.status, bad.stderr], [2, usage])
   const mixed = run('--cleanup', '--resume')
   assert.deepEqual([mixed.status, mixed.stderr], [2, usage])
@@ -814,6 +814,24 @@ test('a recapture after init rewrites only what a changed tree reaches: every ot
   // A second recapture that changes no tree writes nothing; the pill's story is still to draw.
   const again = await recapture(hub, [PILL], redraw(dir, [], trees))
   assert.deepEqual(again.apps[0].canvas, { changed: [], written: [], removed: [], toDraw: ['atoms-pill--time'] })
+})
+
+test('published.json, the record of what was published, is carried through a recapture and a second sigma init byte for byte', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, design } = await initialisedOnFeature()
+  const record = '{"version":1,"system":{"slug":"sys-1"}}\n'
+  writeFileSync(path.join(design, 'published.json'), record)
+  const trees = structuredClone(TREES)
+  trees['atoms-pill--time'].children[0].style.backgroundColor = '#ff0000'
+  writeFileSync(path.join(app, PILL), `${readFileSync(path.join(app, PILL), 'utf8')}\n// red\n`)
+  const report = await recapture(hub, [PILL], redraw(dir, [], trees))
+  assert.deepEqual(report.apps[0].canvas.removed, [])
+  assert.equal(readFileSync(path.join(design, 'published.json'), 'utf8'), record)
+
+  // Back on main, init again, whole: the design folder is written whole, the record with it.
+  git(app, 'checkout', '-q', 'main')
+  git(app, 'branch', '-qD', 'pill-red')
+  await init(hub, initCapture(dir, app, []))
+  assert.equal(readFileSync(path.join(design, 'published.json'), 'utf8'), record)
 })
 
 test('a recapture never writes the design folder while another run holds it: refused past its wait, naming the holder, every file as it was; once the holder is done, it writes', { skip: NEEDS_DEPS }, async () => {

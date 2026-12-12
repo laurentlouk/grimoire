@@ -94,6 +94,7 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
   - **what changed:** the elements whose text or style changed, outlined. They come from comparing the two trees, so they are exact.
 - It is written into the feature's design folder, under `changes/`. The video's scenes come from it.
 - **The owner can ask for it:** "give me the changes you made during this run". The session then publishes that folder to Claude Design and gives the link. It publishes nothing unasked (old spec D3).
+  - *Amended on 2026-12-11* (`2026-12-11-sigma-init-to-the-end-design.md` D4): the app's own two documents, its Design System and its screens canvas, are published by `sigma init`'s chain, private, and recorded in `published.json`. A feature's changes canvas is still published only when asked.
 - **Nothing is added to orchestrate's per-task chain.** Today the loop calls Sigma once per run, at video out, for the last run only (`skills/orchestrate/SKILL.md:454-455`). This design keeps it so. No step may add time to the chain.
 - Rejected: **a changes canvas after every build.** It would lengthen every task of an unattended run.
 - **Amended by issue #254 after #283: the changes canvas shows the model's drawings.** *(2026-12-11, the rework of PR #280)* Sigma draws no element any more (D2 as amended). So:

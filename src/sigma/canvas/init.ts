@@ -44,8 +44,9 @@ import { onlyPattern } from '../reach.ts'
 import type { CdnFetch } from './cdn.ts'
 import { canvasInputOf, screenshotsOf } from './input.ts'
 import { baselineDirOf } from '../gate/baseline.ts'
-import { drawDirOf, keptPicturesFileOf, writeBriefs } from './brief.ts'
+import { drawDirOf, inCaptureImages, keptPicturesFileOf, writeBriefs } from './brief.ts'
 import { artboardOfState, frameToDraw } from './frames.ts'
+import { withPublished } from './publish.ts'
 import { designDirOf, earlierCanvasesOf, previousCanvasOf, readCanvasRecord } from './rewrite.ts'
 import { CANVAS_LIMITS, type CanvasLimits, type CanvasReport } from './types.ts'
 import { canvasPlatformOf, writeCanvas } from './writer.ts'
@@ -327,7 +328,8 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const earlier = earlierCanvasesOf(hub.design, app.name, platform)
   const output = writeCanvas(previous === null ? { ...input, earlier } : { ...input, previous, earlier })
   const target = path.join(hub.design, app.name)
-  initWriteWhole(target, output.files, options.pid, options.swapWait ?? 60_000, check)
+  // The record of what was published is no writer's: it is carried through (publish.ts).
+  initWriteWhole(target, withPublished(target, output.files), options.pid, options.swapWait ?? 60_000, check)
   const briefs = writeBriefs(app, target, output.briefs, screenshotsOf(app.captureDir, input.stories))
 
   // The pictures the capture took: measured, then deleted (spec D1), but the screenshots the briefs name.
@@ -442,15 +444,19 @@ export function formatInitReport(report: InitReport): string {
  */
 export type CleanupApp = { name: string; pictures: number; files: number; toDraw: string[]; refused: boolean } | { name: string; skipped: string }
 
-/** The frames of an app's canvas still to draw: each state whose frame's opening tag carries the mark. */
+/**
+ * The frames of an app's canvas still to draw: each state whose frame's opening tag carries the
+ * mark, named once when it has two frames (a screen story that is also a component's story).
+ */
 export function framesToDraw(design: string, app: string): string[] {
-  return (readCanvasRecord(design, app)?.states ?? []).flatMap((state) => {
+  const ids = (readCanvasRecord(design, app)?.states ?? []).flatMap((state) => {
     try {
       return frameToDraw(readFileSync(path.join(designDirOf(design, app), artboardOfState(state)), 'utf8'), state.id) ? [state.id] : []
     } catch {
       return []
     }
   })
+  return [...new Set(ids)]
 }
 
 /**
@@ -473,9 +479,9 @@ export function runInitCleanup(options: { hub: string; app: string | null; force
     try {
       const listed = JSON.parse(readFileSync(keptPicturesFileOf(app.captureDir), 'utf8')) as { pictures?: unknown }
       // Only files of the capture folder's images/: the list is read, never trusted past it.
-      const images = path.join(path.resolve(app.captureDir), 'images') + path.sep
+      const images = path.join(app.captureDir, 'images')
       for (const file of Array.isArray(listed.pictures) ? listed.pictures : []) {
-        if (typeof file !== 'string' || !path.resolve(file).startsWith(images) || !existsSync(file)) continue
+        if (typeof file !== 'string' || !inCaptureImages(app.captureDir, file) || !existsSync(file)) continue
         rmSync(file, { force: true })
         pictures += 1
       }
