@@ -90,7 +90,7 @@ export type CanvasView = { name: string; label: string; width: number; height: n
  * also why each state is not drawn, its images not copied, and the system's copied images by path.
  */
 export type CanvasDrawing = {
-  states: ReadonlyMap<string, { treeHash: string; artboard: string; base?: string }>
+  states: ReadonlyMap<string, { treeHash: string; artboard: string; base?: string; window?: { width: number; height: number } }>
   file: (file: string) => Buffer | null
   uncaptured?: ReadonlyMap<string, string>
   missingImages?: readonly CdnMissing[]
@@ -106,7 +106,7 @@ export type CanvasFile = { path: string; bytes: Buffer }
  * tree hash when the view captured it: another hash now, and the view is stale.
  */
 export type CanvasState =
-  | { id: string; kind: 'screen'; artboard: string; source: string | null; treeHash: string; view?: string; of?: string; base?: string }
+  | { id: string; kind: 'screen'; artboard: string; source: string | null; treeHash: string; view?: string; of?: string; base?: string; window?: { width: number; height: number } }
   | { id: string; kind: 'component'; component: string; variant: string; source: string | null; treeHash: string }
 
 export type CanvasReport = {

@@ -52,7 +52,7 @@ import { byCodePoint, type Platform } from '../types.ts'
 import type { CdnFetch } from './cdn.ts'
 import { writeBriefs } from './brief.ts'
 import { artboardOfState, isFramePath } from './frames.ts'
-import { canvasInputOf, canvasScreenshotsOf } from './input.ts'
+import { canvasInputOf, canvasScreenshotsOf, viewsGuard } from './input.ts'
 import { CANVAS_LIMITS, PUBLISHED_FILE, type CanvasDrawing, type CanvasLimits, type CanvasState, type CdnMissing } from './types.ts'
 import { writeCanvas } from './writer.ts'
 
@@ -78,9 +78,9 @@ export function readCanvasRecord(design: string, app: string): CanvasRecord | nu
   }
 }
 
-/** Each state of a record with its tree hash and the file its frame is in; a device view's with its screen's hash too. */
+/** Each state of a record with its tree hash and the file its frame is in; a device view's with its screen's hash and its window too. */
 const drawnStatesOf = (record: CanvasRecord): CanvasDrawing['states'] =>
-  new Map(record.states.map((state) => [state.id, { treeHash: state.treeHash, artboard: artboardOfState(state), ...(state.kind === 'screen' && state.base !== undefined ? { base: state.base } : {}) }]))
+  new Map(record.states.map((state) => [state.id, { treeHash: state.treeHash, artboard: artboardOfState(state), ...(state.kind === 'screen' && state.base !== undefined ? { base: state.base, ...(state.window === undefined ? {} : { window: state.window }) } : {}) }]))
 
 /** Whether a path names an image the writer copied into the system. */
 const isSystemImage = (file: string): boolean => /^system\/project\/assets\/(?:cdn|Images)\/[^./\\][^/\\]*$/.test(file)
@@ -227,6 +227,8 @@ async function drawChanges(app: HubApp, design: string, options: CanvasChangesOp
     .filter((result) => drawnBefore.has(result.id) && !onBoard.has(result.id))
     .map(({ versionKey: _version, ...story }) => story)
   const previous = previousCanvasOf(design, app.name, record.platform)
+  const guarded = viewsGuard(app, record.platform, previous)
+  if (guarded !== null) return { rewrite: { skipped: guarded }, kinds: new Map() }
   const input = await canvasInputOf(app, { platform: record.platform, commit: record.commit, at: record.at, fetch: options.fetch, limits: options.limits ?? CANVAS_LIMITS, also, previous })
   const earlier = earlierCanvasesOf(design, app.name, record.platform)
   const output = writeCanvas({ ...input, earlier })

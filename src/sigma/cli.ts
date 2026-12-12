@@ -1265,7 +1265,8 @@ async function viewsMain(args: string[]): Promise<number> {
     if (flags.switches.has('--write')) {
       const apps = await writeViews({ hub, app, fetch: (url, init) => fetch(url, init) })
       if (apps.length === 0) process.stdout.write(formatViews([]))
-      for (const { app: name, rewrite } of apps) {
+      for (const { app: name, rewrite, takenOut } of apps) {
+        if (takenOut.length > 0) process.stdout.write(`${name}: taken out of the canvas, the capture config naming them no more: ${takenOut.join(', ')}\n`)
         if ('skipped' in rewrite) process.stderr.write(`sigma views: ${name}: nothing written: ${rewrite.skipped}\n`)
         else process.stdout.write(`${name}: ${rewrite.changed.length} ${rewrite.changed.length === 1 ? 'state' : 'states'} written or taken out, in ${rewrite.written.length} files written and ${rewrite.removed.length} removed; ${rewrite.toDraw.length} ${rewrite.toDraw.length === 1 ? 'frame' : 'frames'} to draw\n`)
       }

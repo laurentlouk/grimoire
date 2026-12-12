@@ -32,16 +32,25 @@ export const viewDirOf = (captureDir: string, view: string): string => `${captur
 /** The state of the screen `state` on a view. */
 export const viewStateId = (state: string, view: string): string => `${state}--${view}`
 
-/** The view and the screen a view's state names; null when `id` is no view's state. */
+/**
+ * The view and the screen a view's state names; null when `id` is no view's state. A story's id and a
+ * route state's hold one `--` (`screens-home--default`), so a story named as a view is, `Default` on
+ * a view `default`, is still the app's own.
+ */
 export function viewStateOf(views: readonly ViewFolder[], id: string): { view: ViewFolder; of: string } | null {
   for (const view of views) {
     const suffix = viewStateId('', view.name)
-    if (id.length > suffix.length && id.endsWith(suffix)) return { view, of: id.slice(0, -suffix.length) }
+    const of = id.endsWith(suffix) ? id.slice(0, -suffix.length) : ''
+    if (of.includes('--')) return { view, of }
   }
   return null
 }
 
-/** The views a capture config names, read without checking the rest (the capture checks it); none when there are none. */
+/**
+ * The views a capture config names, read without checking the rest: one that is not valid is left out.
+ * The capture refuses such a config, and so does every writer of the canvas (config.ts
+ * `viewsProblemsOf`): a view left out by a slip is never taken for one the owner took out.
+ */
 export function viewFoldersOf(config: unknown, captureDir: string): ViewFolder[] {
   const views = typeof config === 'object' && config !== null ? (config as { views?: unknown }).views : undefined
   return (Array.isArray(views) ? views : []).flatMap((value: unknown): ViewFolder[] => {

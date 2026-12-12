@@ -283,19 +283,23 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       const id = viewStateId(of, view.name)
       if (input.trees.has(id) || storyOf(id) !== undefined) throw new Error(`${id} is the view ${view.name} of ${of}, and a state of the app too: name the view otherwise`)
       const at = { id, view: view.name, of, title: `${title} · ${view.label}`, width: view.width, height: view.height, statusBar: view.statusBar ?? null }
+      const failed = view.stories.find((entry) => entry.id === of && entry.status !== 'captured')
       const tree = view.trees.get(of)
       if (tree !== undefined) {
         viewTrees.set(id, tree)
         return [{ ...at, base: hashOf(of) }]
       }
-      const story = view.stories.find((entry) => entry.id === of)
-      const was = story === undefined ? input.previous?.states.get(id) : undefined
+      const was = input.previous?.states.get(id)
       if (input.previous !== undefined && was?.base !== undefined) {
         hashes.set(id, was.treeHash)
         carryImages(fileOf(input.previous, was.artboard) ?? '', id)
-        return [{ ...at, base: was.base }]
+        // A capture that failed takes no drawing away.
+        if (failed !== undefined) notes.push(`${id}: ${dcWhyMissing(failed, platform)}: its frame is kept as it is`)
+        return [{ ...at, ...(was.window ?? {}), base: was.base }]
       }
-      const why = story === undefined ? input.previous?.uncaptured?.get(id) : dcWhyMissing(story, platform)
+      // Why it was not captured holds while its screen is the one it failed beside.
+      const same = input.previous?.states.get(of)?.treeHash === hashOf(of)
+      const why = failed !== undefined ? dcWhyMissing(failed, platform) : same ? input.previous?.uncaptured?.get(id) : undefined
       if (why === undefined) notCapturedOn.set(view.name, (notCapturedOn.get(view.name) ?? 0) + 1)
       else {
         missingScreens.push({ title: at.title, folder, why })
@@ -432,7 +436,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       artboard,
       source: screen === undefined ? null : input.sources.get(screen.file) ?? null,
       treeHash: hashOf(state.id),
-      ...(onView === undefined ? {} : { view: onView.view, of: onView.of, base: onView.base }),
+      ...(onView === undefined ? {} : { view: onView.view, of: onView.of, base: onView.base, window: { width: onView.width, height: onView.height } }),
     })
     const tree = treeOfState(state.id)
     // A carried state has no tree at hand: its frame stays as it is, with no brief.

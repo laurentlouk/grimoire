@@ -41,6 +41,7 @@ import { hubApp, readHub, type HubApp } from '../hub.ts'
 import type { NativePlatform, Platform } from '../types.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { onlyPattern } from '../reach.ts'
+import { viewStateId } from '../views.ts'
 import type { CdnFetch } from './cdn.ts'
 import { canvasInputOf, canvasScreenshotsOf } from './input.ts'
 import { baselineDirOf } from '../gate/baseline.ts'
@@ -49,6 +50,7 @@ import { artboardOfState, frameToDraw } from './frames.ts'
 import { withPublished } from './publish.ts'
 import { designDirOf, earlierCanvasesOf, previousCanvasOf, readCanvasRecord } from './rewrite.ts'
 import { CANVAS_LIMITS, type CanvasLimits, type CanvasReport } from './types.ts'
+import { viewWorkOf } from './views.ts'
 import { canvasPlatformOf, writeCanvas } from './writer.ts'
 
 /** What `sigma init` did for one app: written, with its size report; skipped, with why; or failed. */
@@ -443,7 +445,7 @@ export function formatInitReport(report: InitReport): string {
  * What `sigma init --cleanup` did for one app: what it deleted; or that it deleted nothing, as frames
  * are still to draw (`refused`); or why it skipped the app.
  */
-export type CleanupApp = { name: string; pictures: number; files: number; toDraw: string[]; refused: boolean } | { name: string; skipped: string }
+export type CleanupApp = { name: string; pictures: number; files: number; toDraw: string[]; toWrite?: string[]; refused: boolean } | { name: string; skipped: string }
 
 /**
  * The frames of an app's canvas still to draw: each state whose frame's opening tag carries the
@@ -468,14 +470,16 @@ export function framesToDraw(design: string, app: string): string[] {
  * The baseline's `draw/` goes too, its pictures kept: they are the gate's. While a
  * frame is still to draw it deletes nothing and names the frames, unless `force`: then a frame
  * still to draw keeps no brief, and the next `sigma init` or canvas rewrite with its screenshot
- * writes one again.
+ * writes one again. A device view's captures not written into the canvas yet (`toWrite`) are kept
+ * the same way: their screenshots are what their frames will be drawn from.
  */
 export function runInitCleanup(options: { hub: string; app: string | null; force?: boolean }): CleanupApp[] {
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   return apps.map((app): CleanupApp => {
     const toDraw = framesToDraw(hub.design, app.name)
-    if (toDraw.length > 0 && options.force !== true) return { name: app.name, pictures: 0, files: 0, toDraw, refused: true }
+    const toWrite = viewWorkOf(hub, app).flatMap((work) => work.toWrite.map((state) => viewStateId(state, work.view)))
+    if (toDraw.length + toWrite.length > 0 && options.force !== true) return { name: app.name, pictures: 0, files: 0, toDraw, ...(toWrite.length === 0 ? {} : { toWrite }), refused: true }
     const dir = drawDirOf(app.captureDir)
     let pictures = 0
     try {
@@ -509,6 +513,7 @@ export function formatInitCleanup(apps: readonly CleanupApp[]): string {
   return apps
     .map((app) => {
       if ('skipped' in app) return `${app.name}: skipped: ${app.skipped}\n`
+      if (app.refused && app.toDraw.length === 0) return `${app.name}: deleted nothing: ${app.toWrite?.length ?? 0} captured on a device view, not written into the canvas yet: ${(app.toWrite ?? []).join(', ')}. Run sigma views --write, or run with --force to delete their screenshots anyway\n`
       if (app.refused) return `${app.name}: deleted nothing: ${app.toDraw.length} ${app.toDraw.length === 1 ? 'frame is' : 'frames are'} still to draw, and their briefs and screenshots are what draws them: ${app.toDraw.join(', ')}. Draw them, or run with --force to delete them anyway\n`
       return `${app.name}: deleted ${app.pictures} ${app.pictures === 1 ? 'screenshot' : 'screenshots'} kept for the model pass, and ${app.files} ${app.files === 1 ? 'file' : 'files'} of briefs and overlays${app.toDraw.length === 0 ? '' : `; still to draw, with no brief now: ${app.toDraw.join(', ')}`}\n`
     })

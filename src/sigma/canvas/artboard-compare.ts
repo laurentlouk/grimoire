@@ -788,7 +788,7 @@ export async function compareArtboard(options: { hub: string; app: string; state
   if (!existsSync(artboard)) throw new Error(`${artboard}: listed in sigma.json and missing: run sigma init again`)
   // A device view's state is its view's capture of its screen (views.ts).
   const at = capturedAt(app, options.state)
-  const story = (at.view === null ? capturedIn(at.dir) : heldOnView(at.dir).map((held) => held.story)).find((candidate) => candidate.id === at.story && candidate.platform === record.platform && candidate.status === 'captured')
+  const story = (at.view === null ? capturedIn(at.dir) : heldOnView(at.view).map((held) => held.story)).find((candidate) => candidate.id === at.story && candidate.platform === record.platform && candidate.status === 'captured')
   const brief = readBrief(app.captureDir, options.state)
   const tree = story === undefined ? null : readTreeOf(at.dir)(story)
   const window = tree?.window ?? (brief === null ? null : { width: brief.frame.width, height: brief.frame.height, scale: brief.frame.scale, fontScale: 1 })

@@ -45,7 +45,7 @@ async function viewedHub({ views = [CLOSED, OPEN], draw = drawAll } = {}) {
 /** `sigma capture --view` as it writes a view's folder: each state `--only` names captured, or failed as `failures` says. */
 const viewCapture = (hub, app, calls, { failures = {}, exit = 0, treeOf = homeOn } = {}) => async (args) => {
   calls.push(args)
-  const view = [CLOSED, OPEN].find((entry) => entry.name === args[args.indexOf('--view') + 1])
+  const view = JSON.parse(readFileSync(args[args.indexOf('--config') + 1], 'utf8')).views.find((entry) => entry.name === args[args.indexOf('--view') + 1])
   const dir = path.join(hub, 'sigma', 'captures', `mobile--${view.name}`)
   const only = new RegExp(args[args.indexOf('--only') + 1])
   const stories = Object.keys(TITLES).filter((id) => only.test(id)).map((id) => ({ ...story(id, ...TITLES[id], 'ios', failures[id] === undefined ? { status: 'captured', hash: `${view.name}-${id}` } : { status: 'failed' }), ...(failures[id] === undefined ? {} : { failure: failures[id] }) }))
@@ -98,7 +98,7 @@ test("a view's screens are captured in its own folder, then written beside each 
   assert.deepEqual(calls, [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), '--view', 'duo-closed', '--only', `^(?:${HOME})$`, '--resume']])
   await capture(hub, app, 'duo-open')
   const home = sidecar().states.find((state) => state.id === HOME)
-  assert.deepEqual(JSON.parse(readFileSync(path.join(hub, 'sigma', 'captures', 'mobile--duo-open', 'view.json'), 'utf8')), { version: 1, base: { [HOME]: home.treeHash } })
+  assert.deepEqual(JSON.parse(readFileSync(path.join(hub, 'sigma', 'captures', 'mobile--duo-open', 'view.json'), 'utf8')), { version: 1, screen: OPEN.screen, base: { [HOME]: home.treeHash } })
   assert.deepEqual(work(hub), [need('duo-closed', 'Duo · closed', { toWrite: [HOME] }), need('duo-open', 'Duo · open', { toWrite: [HOME] })])
 
   const [{ rewrite }] = await write(hub)
@@ -110,7 +110,7 @@ test("a view's screens are captured in its own folder, then written beside each 
   assert.deepEqual(sidecar().states.filter((state) => state.view !== undefined)[0], {
     id: ids[0], kind: 'screen', artboard: `screens/project/${ids[0]}.dc.html`, source: home.source,
     treeHash: treeHash(closedTree, [`${image}${sha(CDN_B)}`, `font assets/fonts/Inter-Regular.ttf ${sha('inter v1')}`].sort((a, b) => (a < b ? -1 : 1))),
-    view: 'duo-closed', of: HOME, base: home.treeHash,
+    view: 'duo-closed', of: HOME, base: home.treeHash, window: CLOSED.screen,
   })
   // Beside their screen, in the config's order, in one row; nothing the screens had is touched.
   const { boards, order } = index()
@@ -133,7 +133,7 @@ test("a view's screens are captured in its own folder, then written beside each 
 })
 
 test('with no capture of a view at hand, its frames are kept as a model drew them, with the images they show, and a rewrite writes nothing', { skip: NEEDS_DEPS }, async () => {
-  const { app, hub, design, sidecar } = await viewedHub()
+  const { app, hub, dir, design, sidecar } = await viewedHub()
   for (const view of ['duo-closed', 'duo-open']) await capture(hub, app, view)
   await write(hub)
   for (const view of [CLOSED, OPEN]) {
@@ -144,16 +144,21 @@ test('with no capture of a view at hand, its frames are kept as a model drew the
   // Another machine: the views' folders are not there, and the CDN is asked only for the app's own images.
   for (const view of ['duo-closed', 'duo-open']) rmSync(path.join(hub, 'sigma', 'captures', `mobile--${view}`), { recursive: true })
   const asked = []
-  assert.deepEqual(await sigma.writeViews({ hub, app: null, fetch: cdnFetch(CDN, asked) }), [{ app: 'mobile', rewrite: { changed: [], written: [], removed: [], toDraw: [] } }])
+  assert.deepEqual(await sigma.writeViews({ hub, app: null, fetch: cdnFetch(CDN, asked) }), [{ app: 'mobile', rewrite: { changed: [], written: [], removed: [], toDraw: [] }, takenOut: [] }])
   assert.deepEqual(asked, ['https://cdn.example.com/a.png'])
   assert.deepEqual(bytesUnder(design), drawn)
   assert.deepEqual(work(hub), [need('duo-closed', 'Duo · closed'), need('duo-open', 'Duo · open')])
 
-  // A whole init keeps them too, and a view out of the config leaves the canvas with the image it alone showed.
+  // A whole init keeps them too.
+  assert.equal((await init(hub, initCapture(dir, app, []), { fetch: cdnFetch(CDN) })).report.status, 'done')
+  const kept = bytesUnder(design)
+  for (const view of ['duo-closed', 'duo-open']) assert.deepEqual(kept.get(`screens/project/${HOME}--${view}.dc.html`), drawn.get(`screens/project/${HOME}--${view}.dc.html`), view)
+
+  // A view out of the config leaves the canvas, named, with the image it alone showed.
   const file = path.join(hub, 'sigma', 'mobile', 'capture.json')
   json(file, { ...JSON.parse(readFileSync(file, 'utf8')), views: [CLOSED] })
-  const [{ rewrite }] = await write(hub)
-  assert.deepEqual([rewrite.changed, rewrite.removed], [[`${HOME}--duo-open`], [`screens/project/${HOME}--duo-open.dc.html`]])
+  const [{ rewrite, takenOut }] = await write(hub)
+  assert.deepEqual([takenOut, rewrite.changed, rewrite.removed], [['duo-open'], [`${HOME}--duo-open`], [`screens/project/${HOME}--duo-open.dc.html`]])
   assert.deepEqual(bytesUnder(design).get(`screens/project/${HOME}--duo-closed.dc.html`), drawn.get(`screens/project/${HOME}--duo-closed.dc.html`))
   json(file, { ...JSON.parse(readFileSync(file, 'utf8')), views: [] })
   await write(hub)
@@ -192,14 +197,76 @@ test('a screen that fails on a view is named on its page with why, and not asked
   const failure = { class: 'window', reason: 'shown in a window of 951 × 669 pt' }
   const { report } = await capture(hub, app, 'duo-closed', { failures: { [HOME]: failure } })
   assert.deepEqual(report, { status: 'done', message: '', captured: [], failed: [{ state: HOME, why: 'window: shown in a window of 951 × 669 pt' }] })
+  assert.deepEqual(work(hub), [need('duo-closed', 'Duo · closed', { toWrite: [HOME], failed: [{ state: HOME, why: 'window: shown in a window of 951 × 669 pt' }] })])
   await write(hub)
   assert.deepEqual(sidecar().uncaptured.filter(({ id }) => id.startsWith(HOME)), [{ id: `${HOME}--duo-closed`, why: 'failed on ios (window: shown in a window of 951 × 669 pt)' }])
   assert.match(Object.values(index().notes)[0].text, /- \/home · Default · Duo · closed: failed on ios \(window: shown in a window of 951 × 669 pt\)/)
   assert.deepEqual(work(hub), [need('duo-closed', 'Duo · closed', { failed: [{ state: HOME, why: 'window: shown in a window of 951 × 669 pt' }] })])
-  assert.notEqual(status(hub).next, 'views')
+  assert.equal(status(hub).next, 'publish')
   const again = await capture(hub, app, 'duo-closed')
   assert.deepEqual([again.report.message, again.calls], ['mobile: duo-closed has every screen as it is now: nothing to capture', []])
   assert.deepEqual((await capture(hub, app, 'duo-closed', { only: [HOME] })).report.captured, [HOME])
+})
+
+test('a view captured again that fails keeps the frame a model drew, and says so', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, design } = await viewedHub({ views: [CLOSED] })
+  await capture(hub, app, 'duo-closed')
+  await write(hub)
+  const id = `${HOME}--duo-closed`
+  drawFrameIn(path.join(design, 'screens', 'project', `${id}.dc.html`), id, `<div data-sigma-state="${id}"><img src="ds/mobile/assets/cdn/${hash16(CDN_B)}.png" alt="">drawn</div>`)
+  const drawn = bytesUnder(design)
+  const failure = { class: 'window', reason: 'shown in a window of 951 × 669 pt' }
+  await capture(hub, app, 'duo-closed', { only: [HOME], failures: { [HOME]: failure } })
+  assert.deepEqual(work(hub), [need('duo-closed', 'Duo · closed', { failed: [{ state: HOME, why: 'window: shown in a window of 951 × 669 pt' }] })])
+  assert.deepEqual((await write(hub))[0].rewrite, { changed: [], written: [], removed: [], toDraw: [] })
+  assert.deepEqual(bytesUnder(design), drawn)
+})
+
+test('views that are not valid, or a config that cannot be read, stop every write: no frame leaves the canvas for a slip', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, design } = await viewedHub()
+  for (const view of ['duo-closed', 'duo-open']) await capture(hub, app, view)
+  await write(hub)
+  const before = bytesUnder(design)
+  const file = path.join(hub, 'sigma', 'mobile', 'capture.json')
+  const config = JSON.parse(readFileSync(file, 'utf8'))
+  const { label: _label, ...unnamed } = OPEN
+  json(file, { ...config, views: [CLOSED, unnamed] })
+  const why = "mobile's canvas is left as it is: the device views its capture config names are not valid: views[1].label is missing"
+  assert.deepEqual((await write(hub))[0], { app: 'mobile', rewrite: { skipped: why }, takenOut: [] })
+  assert.deepEqual(sigma.viewsOf({ hub, app: null }), [{ app: 'mobile', views: [], note: why }])
+  const [hubApp] = sigma.readHub(hub).apps
+  assert.deepEqual(await sigma.rewriteCanvas(hubApp, path.join(hub, 'sigma', 'design'), { fetch: cdnFetch(IMAGES) }), { skipped: why })
+  writeFileSync(file, '{ "views": [')
+  assert.match((await sigma.rewriteCanvas(sigma.readHub(hub).apps[0], path.join(hub, 'sigma', 'design'), { fetch: cdnFetch(IMAGES) })).skipped, /^mobile's canvas is left as it is: it draws device views, and its capture config cannot be read: /)
+  assert.deepEqual(bytesUnder(design), before)
+})
+
+test('a view given another window has captured nothing yet: its frame stays at the old one until it is captured again', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, design, sidecar, index } = await viewedHub({ views: [CLOSED] })
+  await capture(hub, app, 'duo-closed')
+  await write(hub)
+  const id = `${HOME}--duo-closed`
+  drawFrameIn(path.join(design, 'screens', 'project', `${id}.dc.html`), id, `<div data-sigma-state="${id}"><img src="ds/mobile/assets/cdn/${hash16(CDN_B)}.png" alt="">drawn</div>`)
+  const before = bytesUnder(design)
+  const file = path.join(hub, 'sigma', 'mobile', 'capture.json')
+  const screen = { width: 500, height: 700 }
+  json(file, { ...JSON.parse(readFileSync(file, 'utf8')), views: [{ ...CLOSED, screen }] })
+  assert.deepEqual(work(hub), [need('duo-closed', 'Duo · closed', { toCapture: [HOME], stale: [HOME] })])
+  assert.deepEqual((await write(hub))[0].rewrite.written, [])
+  assert.deepEqual(bytesUnder(design), before)
+  assert.deepEqual([sidecar().states.at(-1).window, index().boards[`${id}.dc.html`].w], [CLOSED.screen, 466])
+  // A result of the old window is not kept as a stopped capture's: it is asked for again.
+  const { report, calls } = await capture(hub, app, 'duo-closed')
+  assert.deepEqual([report.captured, calls.length], [[HOME], 1])
+  await write(hub)
+  assert.deepEqual([sidecar().states.at(-1).window, index().boards[`${id}.dc.html`].w], [screen, 500])
+})
+
+test("a view named as a story is, default, takes no state of the app's own for one of its own", () => {
+  const view = { ...CLOSED, name: 'default', dir: '/captures/mobile--default' }
+  const app = { captureDir: '/captures/mobile', views: [view] }
+  assert.deepEqual(sigma.capturedAt(app, HOME), { dir: '/captures/mobile', story: HOME, view: null })
+  assert.deepEqual(sigma.capturedAt(app, `${HOME}--default`), { dir: '/captures/mobile--default', story: HOME, view })
 })
 
 test('a capture that stopped keeps what it took, and goes on with the rest; the app must be at the canvas’s commit, clean', { skip: NEEDS_DEPS }, async () => {
@@ -234,9 +301,12 @@ test("a view's reference resolves in its own capture, and sigma_find names its e
 test('the cleanup deletes a view’s pictures once every frame is drawn, and sigma views prints its usage', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, design } = await viewedHub({ views: [CLOSED] })
   await capture(hub, app, 'duo-closed')
-  await write(hub)
   const id = `${HOME}--duo-closed`
-  assert.equal(sigma.runInitCleanup({ hub, app: null })[0].refused, true)
+  const unwritten = sigma.runInitCleanup({ hub, app: null })
+  assert.deepEqual(unwritten, [{ name: 'mobile', pictures: 0, files: 0, toDraw: [], toWrite: [id], refused: true }])
+  assert.equal(sigma.formatInitCleanup(unwritten), `mobile: deleted nothing: 1 captured on a device view, not written into the canvas yet: ${id}. Run sigma views --write, or run with --force to delete their screenshots anyway\n`)
+  await write(hub)
+  assert.deepEqual(sigma.runInitCleanup({ hub, app: null }), [{ name: 'mobile', pictures: 0, files: 0, toDraw: [id], refused: true }])
   drawFrameIn(path.join(design, 'screens', 'project', `${id}.dc.html`), id, `<div data-sigma-state="${id}">drawn</div>`)
   const kept = status(hub).kept
   assert.equal(sigma.runInitCleanup({ hub, app: null })[0].pictures, kept)

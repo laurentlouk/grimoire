@@ -9,7 +9,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { catalogFromCode } from '../build.ts'
-import { readBuildConfig } from '../config.ts'
+import { readBuildConfig, viewsProblemsOf } from '../config.ts'
 import { readCaptureManifest, readTreeOf } from '../generator/site.ts'
 import type { HubApp } from '../hub.ts'
 import { findDeclarations } from '../sources.ts'
@@ -28,6 +28,23 @@ const initDefaultLine = (text: string): number => {
 }
 
 /**
+ * Why the canvas cannot be written: its capture config names views that are not valid, or cannot be
+ * read while the canvas draws some. Written anyway, a view the config lost by a slip would leave the
+ * canvas with every frame drawn of it. Null when nothing stops it.
+ */
+export function viewsGuard(app: HubApp, platform: Platform, drawn: CanvasDrawing | null): string | null {
+  if (platform !== 'ios' || app.captureConfig === null) return null
+  const left = `${app.name}'s canvas is left as it is: `
+  try {
+    const problems = viewsProblemsOf(app.captureConfig)
+    return problems.length === 0 ? null : `${left}the device views its capture config names are not valid: ${problems.join('; ')}`
+  } catch (error) {
+    const draws = drawn !== null && [...drawn.states.values()].some((state) => state.base !== undefined)
+    return draws ? `${left}it draws device views, and its capture config cannot be read: ${error instanceof Error ? error.message : String(error)}` : null
+  }
+}
+
+/**
  * What the writer draws an app from, its capture folder as it stands: the catalog from the code, the
  * trees of `platform`, the bytes their tree hashes read (hash.ts), and where each component and screen
  * is declared. `commit` and `at` are what the files say they were written from, and when. `also`:
@@ -38,6 +55,8 @@ const initDefaultLine = (text: string): number => {
  * screen as it is now (view-folder.ts). The writer carries the rest from `previous`.
  */
 export async function canvasInputOf(app: HubApp, input: { platform: Platform; commit: string; at: string; fetch: CdnFetch; limits: CanvasLimits; also?: readonly ManifestStory[]; previous?: CanvasDrawing | null }): Promise<CanvasInput> {
+  const guarded = viewsGuard(app, input.platform, input.previous ?? null)
+  if (guarded !== null) throw new Error(guarded)
   const config = readBuildConfig(app.buildConfig)
   const manifest = readCaptureManifest(app.captureDir)
   const code = await catalogFromCode(app, config, input.platform === 'web' ? (input.also ?? []) : [])
@@ -55,7 +74,7 @@ export async function canvasInputOf(app: HubApp, input: { platform: Platform; co
   const read = { assetsDir: config.tokens.assetsDir, fonts: catalog.tokens.fonts, fetch: input.fetch }
   const screens = await treeHashInputs(app, { ...read, trees: trees.values() })
   const views = input.platform !== 'ios' || app.views === undefined ? undefined : app.views.map((view): CanvasView => {
-    const held = heldOnView(view.dir)
+    const held = heldOnView(view)
     const fresh = held.filter(({ story, base }) => {
       const screen = trees.get(story.id)
       return screen !== undefined && base === stateTreeHash(screen, screens)

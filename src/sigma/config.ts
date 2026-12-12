@@ -214,6 +214,8 @@ export type SigmaRoutesConfig = {
   scenarios: { name: string; pages: { route: string; params: Record<string, string[]> }[]; prepare: Record<string, unknown> | null }[]
 }
 
+const VIEW_SHAPES: Shape[] = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]
+
 const CAPTURE_SHAPE: Shape = {
   devices: { ios: 'string', android: 'string' },
   app: { bundleId: 'string', scheme: 'string' },
@@ -232,15 +234,17 @@ const CAPTURE_SHAPE: Shape = {
     exclude: optional('string[]'),
     scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }], prepare: nullable('object') }],
   }),
-  views: optional([{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]),
+  views: optional(VIEW_SHAPES),
 }
+
+/** The problem of a number under `min`, or not whole. */
+const atLeast = (at: string, number: unknown, min: number): string[] =>
+  typeof number === 'number' && !(Number.isInteger(number) && number >= min) ? [`${at} must be a whole number of ${min} or more`] : []
 
 /** Problems a well-shaped capture config can still have: counts and timings out of range, a control URL that is not one. */
 function captureValueProblems(value: unknown): string[] {
   const record = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
   const settleValues = (typeof record['settle'] === 'object' && record['settle'] !== null ? record['settle'] : {}) as Record<string, unknown>
-  const atLeast = (at: string, number: unknown, min: number): string[] =>
-    typeof number === 'number' && !(Number.isInteger(number) && number >= min) ? [`${at} must be a whole number of ${min} or more`] : []
   const url = record['controlUrl']
   return [
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
@@ -251,12 +255,12 @@ function captureValueProblems(value: unknown): string[] {
     ...(typeof url === 'string' && !/^https?:\/\/[^/]/.test(url) ? ['controlUrl must be an http:// or https:// address'] : []),
     ...folderProblems(recordOf(record['routes'])['exclude'], 'routes.exclude'),
     ...scenarioProblems(recordOf(record['routes'])['scenarios'], 'routes.scenarios', 'route'),
-    ...viewProblems(record['views'], atLeast),
+    ...viewProblems(record['views']),
   ]
 }
 
 /** Problems well-shaped views can still have: a bad or repeated name, no label or device, a size that is none. */
-function viewProblems(views: unknown, atLeast: (at: string, number: unknown, min: number) => string[]): string[] {
+function viewProblems(views: unknown): string[] {
   const seen = new Set<string>()
   return (Array.isArray(views) ? views : []).flatMap((view: unknown, index) => {
     const at = `views[${index}]`
@@ -271,6 +275,12 @@ function viewProblems(views: unknown, atLeast: (at: string, number: unknown, min
       ...atLeast(`${at}.screen.height`, recordOf(screen)['height'], 1),
     ]
   })
+}
+
+/** Every problem in the views the capture config at `file` names, whatever else it holds; none when it names none. It throws when the file cannot be read as JSON. */
+export function viewsProblemsOf(file: string): string[] {
+  const views = recordOf(readConfigJson(file))['views']
+  return views === undefined ? [] : [...shapeProblems(views, VIEW_SHAPES, 'views'), ...viewProblems(views)]
 }
 
 /** Each listed folder that is not one of the app's, relative to its root. */

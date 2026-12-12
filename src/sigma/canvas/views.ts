@@ -28,7 +28,8 @@ import { onlyPattern } from '../reach.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { viewStateId, type ViewFolder } from '../views.ts'
 import type { CdnFetch } from './cdn.ts'
-import { canvasChanges, readCanvasRecord, type CanvasRecord, type CanvasRewrite } from './rewrite.ts'
+import { viewsGuard } from './input.ts'
+import { canvasChanges, previousCanvasOf, readCanvasRecord, type CanvasRecord, type CanvasRewrite } from './rewrite.ts'
 import { toDrawOf } from './to-draw.ts'
 import { heldOnView, viewBasesOf, writeViewBases } from './view-folder.ts'
 
@@ -53,26 +54,31 @@ const viewedScreens = (record: CanvasRecord) => record.states.flatMap((state) =>
 export function viewWorkOf(hub: Hub, app: HubApp): ViewWork[] {
   const record = readCanvasRecord(hub.design, app.name)
   if (app.views === undefined || record === null || record.platform !== 'ios') return []
-  const bases = new Map(record.states.flatMap((state) => (state.kind === 'screen' && state.view !== undefined ? [[state.id, state.base] as const] : [])))
+  const bases = new Map(record.states.flatMap((state) => (state.kind === 'screen' && state.view !== undefined ? [[state.id, state] as const] : [])))
+  const noted = new Set((record.uncaptured ?? []).map(({ id }) => id))
   // A frame to draw whose brief is gone: written again from the capture, when it still has its picture.
   const noBrief = new Set(toDrawOf(hub.hub, app.name).flatMap((frame) => (frame.brief === null && bases.has(frame.state) ? [frame.state] : [])))
   return app.views.map((view): ViewWork => {
     const work: ViewWork = { view: view.name, label: view.label, toCapture: [], stale: [], toWrite: [], failed: [] }
-    const held = new Map(heldOnView(view.dir).map((entry) => [entry.story.id, entry]))
+    const held = new Map(heldOnView(view).map((entry) => [entry.story.id, entry]))
     for (const screen of viewedScreens(record)) {
       const id = viewStateId(screen.id, view.name)
       const taken = held.get(screen.id)
+      const drawn = bases.get(id)
+      // The canvas draws it beside the screen as it is now, at the view's window.
+      const current = drawn?.base === screen.treeHash && drawn.window?.width === view.screen.width && drawn.window.height === view.screen.height
       if (taken !== undefined && taken.base === screen.treeHash) {
         const { story } = taken
         const picture = story.image !== null && existsSync(path.join(view.dir, 'images', `${story.image.hash}.png`))
         if (story.status !== 'captured') {
           work.failed.push({ state: screen.id, why: story.failure === null ? story.status : `${story.failure.class}: ${story.failure.reason}` })
-          if (bases.has(id)) work.toWrite.push(screen.id)
+          // Its page says so once; a frame it already has stays.
+          if (drawn === undefined && !noted.has(id)) work.toWrite.push(screen.id)
         } else if (noBrief.has(id) && !picture) work.toCapture.push(screen.id)
-        else if (bases.get(id) !== taken.base || noBrief.has(id)) work.toWrite.push(screen.id)
-      } else if (bases.get(id) !== screen.treeHash || noBrief.has(id)) {
+        else if (!current || noBrief.has(id)) work.toWrite.push(screen.id)
+      } else if (!current || noBrief.has(id)) {
         work.toCapture.push(screen.id)
-        if (bases.has(id) && bases.get(id) !== screen.treeHash) work.stale.push(screen.id)
+        if (drawn !== undefined && !current) work.stale.push(screen.id)
       }
     }
     return work
@@ -84,9 +90,10 @@ export function viewsOf(options: { hub: string; app: string | null }): { app: st
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   return apps.flatMap((app) => {
-    if (app.views === undefined) return []
     const record = readCanvasRecord(hub.design, app.name)
-    const note = record === null ? 'no canvas yet: run sigma init first' : record.platform !== 'ios' ? `its canvas is drawn from ${record.platform}, and a view is an iOS screen` : null
+    const guarded = viewsGuard(app, 'ios', null)
+    if (app.views === undefined && guarded === null) return []
+    const note = guarded ?? (record === null ? 'no canvas yet: run sigma init first' : record.platform !== 'ios' ? `its canvas is drawn from ${record.platform}, and a view is an iOS screen` : null)
     return [{ app: app.name, views: note === null ? viewWorkOf(hub, app) : [], note }]
   })
 }
@@ -96,6 +103,8 @@ function viewsRefusal(hub: Hub, app: HubApp): string | null {
   const record = readCanvasRecord(hub.design, app.name)
   if (record === null) return `${app.name} has no canvas: run sigma init first`
   if (record.platform !== 'ios') return `${app.name}'s canvas is drawn from ${record.platform}, and a view is an iOS screen`
+  const guarded = viewsGuard(app, record.platform, previousCanvasOf(hub.design, app.name, record.platform))
+  if (guarded !== null) return guarded
   const repo = repoState(app.root)
   if (repo.commit !== record.commit) return `${app.name} is at ${repo.commit.slice(0, 7)}, and its canvas was written from ${record.commit.slice(0, 7)}: a screen and its views show the same code. Run sigma recapture, or check that commit out`
   if (repo.dirty.length > 0) return `${app.name} has uncommitted changes: its views are captured from the code its canvas was written from. Commit them or set them aside first`
@@ -163,7 +172,10 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
     // What a capture of this code that stopped took is kept; any other result of these states goes first.
     const { versionKey } = await codeVersionOf(app, hub.hub)
     const store = createFsStore(view.dir)
-    const bases = viewBasesOf(view.dir)
+    const recorded = viewBasesOf(view)
+    // A folder of another window, or of no capture `sigma views` made: nothing in it is the view's.
+    if (recorded === null) for (const held of ['results', 'trees', 'images']) rmSync(path.join(view.dir, held), { recursive: true, force: true })
+    const bases = recorded ?? new Map<string, string>()
     for (const state of states) {
       const result = store.read('ios', state)
       if (options.only === null && !bases.has(state) && result?.versionKey === versionKey && result.status === 'captured') continue
@@ -171,7 +183,7 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
       rmSync(path.join(view.dir, 'results', 'ios', `${state}.json`), { force: true })
       rmSync(path.join(view.dir, 'trees', 'ios', `${state}.json`), { force: true })
     }
-    writeViewBases(view.dir, bases)
+    writeViewBases(view, bases)
     log(`${app.name}: capturing ${states.length} ${states.length === 1 ? 'screen' : 'screens'} on ${view.label}`)
     const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--view', view.name, '--only', onlyPattern(states)]
     const exit = await captureResumingOnce({ capture: options.capture, args, resume: true, log, name: `${app.name} ${view.name}` })
@@ -182,7 +194,7 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
       return result?.versionKey === versionKey ? [result] : []
     })
     for (const result of taken) bases.set(result.id, hashes.get(result.id) as string)
-    writeViewBases(view.dir, bases)
+    writeViewBases(view, bases)
     const captured = taken.filter((result) => result.status === 'captured').map((result) => result.id)
     const failed = taken.filter((result) => result.status !== 'captured').map((result) => ({ state: result.id, why: result.failure === null ? result.status : `${result.failure.class}: ${result.failure.reason}` }))
     const left = states.length - taken.length
@@ -193,16 +205,21 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
   }
 }
 
+/** What `sigma views --write` did for an app: its rewrite, and the views it took out of the canvas, the config naming them no more. */
+export type WrittenViews = { app: string; rewrite: CanvasRewrite; takenOut: string[] }
+
 /** Writes the captured views into each app's canvas (or the one `app` names): nothing when the app's own screens would change too. */
-export async function writeViews(options: { hub: string; app: string | null; fetch: CdnFetch; wait?: number }): Promise<{ app: string; rewrite: CanvasRewrite }[]> {
+export async function writeViews(options: { hub: string; app: string | null; fetch: CdnFetch; wait?: number }): Promise<WrittenViews[]> {
   const hub = readHub(options.hub)
   // An app whose config names no view any more, its canvas still drawing one, is written too: it leaves.
-  const drawsView = (app: HubApp): boolean => (readCanvasRecord(hub.design, app.name)?.states ?? []).some((state) => state.kind === 'screen' && state.view !== undefined)
-  const apps = (options.app === null ? hub.apps : [hubApp(hub, options.app)]).filter((app) => app.views !== undefined || drawsView(app))
-  const written: { app: string; rewrite: CanvasRewrite }[] = []
+  const drawnViews = (app: HubApp): string[] => [...new Set((readCanvasRecord(hub.design, app.name)?.states ?? []).flatMap((state) => (state.kind === 'screen' && state.view !== undefined ? [state.view] : [])))]
+  const apps = (options.app === null ? hub.apps : [hubApp(hub, options.app)]).filter((app) => app.views !== undefined || drawnViews(app).length > 0)
+  const written: WrittenViews[] = []
   for (const app of apps) {
     const refused = viewsRefusal(hub, app)
-    written.push({ app: app.name, rewrite: refused !== null ? { skipped: refused } : (await canvasChanges(app, hub.design, { fetch: options.fetch, viewsOnly: true, ...(options.wait === undefined ? {} : { wait: options.wait }) })).rewrite })
+    const gone = drawnViews(app).filter((name) => app.views?.some((view) => view.name === name) !== true)
+    const rewrite = refused !== null ? { skipped: refused } : (await canvasChanges(app, hub.design, { fetch: options.fetch, viewsOnly: true, ...(options.wait === undefined ? {} : { wait: options.wait }) })).rewrite
+    written.push({ app: app.name, rewrite, takenOut: 'skipped' in rewrite ? [] : gone })
   }
   return written
 }

@@ -207,10 +207,10 @@ node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --writ
 - **Only the screens have views,** on iOS: the component stories stay at the pinned size, and the gate captures the pinned device alone.
 - **A view's state is `<state>--<view>`,** and its references are its own. It has its own capture folder, `<capture folder>--<view>`.
 - **The app must be at the canvas's commit, with a clean tree:** a screen and its views show the same code.
-- **A capture that stopped goes on** with the same command. A screen that failed on a view is named with why on its page, and is asked again only when it changes or when `--only` names it.
-- **A view is stale when its screen changed since.** Its frame stays as it is, and `sigma views` counts it to capture.
+- **A capture that stopped goes on** with the same command. A screen that failed on a view is named with why on its page, and is asked again only when it changes or when `--only` names it. A frame it already had is kept.
+- **A view is stale when its screen changed since,** or when the config gives the view another window. Its frame stays as it is, and `sigma views` counts it to capture.
 - **With no capture of a view at hand** (a fresh clone, another machine), every write keeps its frames as they are.
-- **A view taken out of the config** leaves the canvas at the next write.
+- **A view taken out of the config** leaves the canvas at the next write, and `--write` names it. A view written wrong in the config never does: every write of the canvas is refused until it is fixed.
 
 ### The compare
 

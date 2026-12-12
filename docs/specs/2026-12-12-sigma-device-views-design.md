@@ -55,9 +55,11 @@ The owner wants each screen of the app on the canvas at three sizes: the phone, 
 - Rejected: **each view in the base's folder under another state id.** The journal, the manifest, the gate and the recapture would each have to leave those states out.
 
 **D5. A view is stale when its screen's tree changed.**
-- When a view is captured, its folder keeps, per state, the tree hash its screen had on the canvas (`view.json`). `sigma.json` keeps it too, as the view state's `base`.
+- When a view is captured, its folder keeps the view's window and, per state, the tree hash its screen had on the canvas (`view.json`). `sigma.json` keeps both too, as the view state's `window` and `base`.
 - A state whose screen has another hash now is stale: its frames stay, and `sigma views` and `sigma init --status` count it to capture. Only a capture made beside the screen as it is now is drawn.
-- A screen that leaves the canvas takes its views with it. A view taken out of the config leaves the canvas.
+- So is a state of a view given another window in the config: its folder holds nothing of the new one.
+- A screen that leaves the canvas takes its views with it. A view taken out of the config leaves the canvas at the next write, which names it.
+- Nothing else takes a drawn frame away. A view that is not valid in the config, or a config that cannot be read, refuses every write of the canvas. A capture that fails keeps the frame there is.
 
 **D6. Every writer of the canvas carries the views; none needs them.**
 - `sigma views --write` writes the captured views into the canvas. It refuses when the base screens would change too: that is `sigma recapture`'s.
@@ -78,6 +80,8 @@ The owner wants each screen of the app on the canvas at three sizes: the phone, 
 - **Past the canvas's 512 files:** the largest page becomes one artboard, its views among its frames, as today.
 - **An app with letterboxing:** its window is not the view's, so each state fails with both sizes. Sigma changes nothing in the app.
 - **A view state's id that is already a story's:** refused, naming both.
+- **A view named as a story is** (`default`): `<story id>--default` is the view's, `<title>--default` stays the story's. A story's id holds one `--`, a view's state two.
+- **A cleanup before the write:** refused while a view has captures the canvas is not written with.
 
 ## Self-answered questions
 
@@ -87,5 +91,5 @@ The owner wants each screen of the app on the canvas at three sizes: the phone, 
 | Which screen is lit, and how large? | `displays[].active`, with `nativeSize`, `pointScale` and `currentOrientation` (a turned one swaps the sides). | `devicectl device info displays -j` |
 | Does a screenshot take one screen? | Yes: `--display=<id>`, the same id as `displays[].displayId`. | `simctl io screenshot`, run in both postures |
 | Does the canvas hold three sizes of 82 screens? | Yes: 336 files of the 512. | the app measured |
-| Where does a foldable draw its status? | In the top right corner, in both postures: about 56 × 84 pt open, 56 × 136 pt closed. The safe area's insets are 0 there. | screenshots of both postures, on iOS 27.2 |
+| Where does a foldable draw its status? | In the top right corner, in both postures: about 56 × 90 pt open, 56 × 144 pt closed, the blur behind it included. The safe area's insets are 0 there. | screenshots of both postures, on iOS 27.2 |
 | Would a view change a base screen's hash? | No: the hash reads the state's own tree and the assets it names. | `src/sigma/canvas/writer.ts` `treeHashOf` |

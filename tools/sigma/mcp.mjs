@@ -96,16 +96,25 @@ const viewDirOf = (captureDir, view) => `${captureDir}--${view}`
 /** The state of the screen `state` on a view. */
 const viewStateId = (state, view) => `${state}--${view}`
 
-/** The view and the screen a view's state names; null when `id` is no view's state. */
+/**
+ * The view and the screen a view's state names; null when `id` is no view's state. A story's id and a
+ * route state's hold one `--` (`screens-home--default`), so a story named as a view is, `Default` on
+ * a view `default`, is still the app's own.
+ */
 function viewStateOf(views, id) {
   for (const view of views) {
     const suffix = viewStateId('', view.name)
-    if (id.length > suffix.length && id.endsWith(suffix)) return { view, of: id.slice(0, -suffix.length) }
+    const of = id.endsWith(suffix) ? id.slice(0, -suffix.length) : ''
+    if (of.includes('--')) return { view, of }
   }
   return null
 }
 
-/** The views a capture config names, read without checking the rest (the capture checks it); none when there are none. */
+/**
+ * The views a capture config names, read without checking the rest: one that is not valid is left out.
+ * The capture refuses such a config, and so does every writer of the canvas (config.ts
+ * `viewsProblemsOf`): a view left out by a slip is never taken for one the owner took out.
+ */
 function viewFoldersOf(config, captureDir) {
   const views = typeof config === 'object' && config !== null ? (config).views : undefined
   return (Array.isArray(views) ? views : []).flatMap((value) => {
@@ -235,6 +244,8 @@ function readBuildConfig(file) {
   return parseBuildConfig(value, path.dirname(path.resolve(file)))
 }
 
+const VIEW_SHAPES = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]
+
 const CAPTURE_SHAPE = {
   devices: { ios: 'string', android: 'string' },
   app: { bundleId: 'string', scheme: 'string' },
@@ -253,15 +264,17 @@ const CAPTURE_SHAPE = {
     exclude: optional('string[]'),
     scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }], prepare: nullable('object') }],
   }),
-  views: optional([{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]),
+  views: optional(VIEW_SHAPES),
 }
+
+/** The problem of a number under `min`, or not whole. */
+const atLeast = (at, number, min) =>
+  typeof number === 'number' && !(Number.isInteger(number) && number >= min) ? [`${at} must be a whole number of ${min} or more`] : []
 
 /** Problems a well-shaped capture config can still have: counts and timings out of range, a control URL that is not one. */
 function captureValueProblems(value) {
   const record = (typeof value === 'object' && value !== null ? value : {})
   const settleValues = (typeof record['settle'] === 'object' && record['settle'] !== null ? record['settle'] : {})
-  const atLeast = (at, number, min) =>
-    typeof number === 'number' && !(Number.isInteger(number) && number >= min) ? [`${at} must be a whole number of ${min} or more`] : []
   const url = record['controlUrl']
   return [
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
@@ -272,12 +285,12 @@ function captureValueProblems(value) {
     ...(typeof url === 'string' && !/^https?:\/\/[^/]/.test(url) ? ['controlUrl must be an http:// or https:// address'] : []),
     ...folderProblems(recordOf(record['routes'])['exclude'], 'routes.exclude'),
     ...scenarioProblems(recordOf(record['routes'])['scenarios'], 'routes.scenarios', 'route'),
-    ...viewProblems(record['views'], atLeast),
+    ...viewProblems(record['views']),
   ]
 }
 
 /** Problems well-shaped views can still have: a bad or repeated name, no label or device, a size that is none. */
-function viewProblems(views, atLeast) {
+function viewProblems(views) {
   const seen = new Set()
   return (Array.isArray(views) ? views : []).flatMap((view, index) => {
     const at = `views[${index}]`
@@ -292,6 +305,12 @@ function viewProblems(views, atLeast) {
       ...atLeast(`${at}.screen.height`, recordOf(screen)['height'], 1),
     ]
   })
+}
+
+/** Every problem in the views the capture config at `file` names, whatever else it holds; none when it names none. It throws when the file cannot be read as JSON. */
+function viewsProblemsOf(file) {
+  const views = recordOf(readConfigJson(file))['views']
+  return views === undefined ? [] : [...shapeProblems(views, VIEW_SHAPES, 'views'), ...viewProblems(views)]
 }
 
 /** Each listed folder that is not one of the app's, relative to its root. */
@@ -2688,4 +2707,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 5606dd649752b8c4fa935398b562e14f62e9cbff4028214b31db9b7ffe0a1502 · body 99a67ea981c643fdde092fbea1f87276110a4679c02b3a4fa427720e9cbae714 · from src/sigma/capture/store.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 71287f982e0ed2dcf3b1434f0701477243a02f6f9c95ccdcdca0529ab2585209 · body e5d6cfee661f79570823ba88beb303d5e6f8e1c6494265c1fe59c84b1222bf4a · from src/sigma/capture/store.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
