@@ -86,11 +86,12 @@ export type CanvasView = { name: string; label: string; width: number; height: n
 /**
  * A canvas as written once: each state's tree hash and the file its frame is in (relative to the
  * app's design folder: an artboard, or a component's preview; `base`, for a device view's state, its
- * screen's hash when it was captured), and a file's bytes by that path. Of the canvas as it is now,
+ * screen's hash when it was captured), and a file's bytes by that path. A state that is a screen and a
+ * component's story is in two files: its artboard, and its component's `preview`. Of the canvas as it is now,
  * also why each state is not drawn, its images not copied, and the system's copied images by path.
  */
 export type CanvasDrawing = {
-  states: ReadonlyMap<string, { treeHash: string; artboard: string; base?: string; window?: { width: number; height: number } }>
+  states: ReadonlyMap<string, { treeHash: string; artboard: string; preview?: string; base?: string; window?: { width: number; height: number } }>
   file: (file: string) => Buffer | null
   uncaptured?: ReadonlyMap<string, string>
   missingImages?: readonly CdnMissing[]

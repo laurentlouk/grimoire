@@ -238,26 +238,31 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     if (!read.has(file)) read.set(file, drawing.file(file)?.toString('utf8') ?? null)
     return read.get(file) ?? null
   }
-  /** The frame a drawing holds of a state, when a model drew it; with `same`, only from the same tree. */
-  const drawnIn = (drawing: CanvasDrawing, id: string, same: boolean): string | null => {
+  /**
+   * The frame a drawing holds of a state, when a model drew it; with `same`, only from the same tree.
+   * A component's is the one in its preview, a screen's the one in its artboard: each links the system
+   * from where it is, so neither is ever written in the other's file (`sigma twins` makes that copy).
+   */
+  const drawnIn = (drawing: CanvasDrawing, id: string, kind: CanvasState['kind'], same: boolean): string | null => {
     const was = drawing.states.get(id)
     if (was === undefined || (same && was.treeHash !== hashOf(id))) return null
-    const html = fileOf(drawing, was.artboard)
+    const file = kind === 'component' ? was.preview : was.artboard === was.preview ? undefined : was.artboard
+    const html = file === undefined ? null : fileOf(drawing, file)
     const frame = html === null ? null : frameOf(html, id)
     return frame === null || frameToDraw(frame, id) ? null : frame
   }
   /** A state's frame as a model drew it from this same tree, now or in the hub's history; null when none did. */
-  const keptFrame = (id: string): string | null => {
+  const keptFrame = (id: string, kind: CanvasState['kind']): string | null => {
     for (const drawing of drawings()) {
-      const frame = drawnIn(drawing, id, true)
+      const frame = drawnIn(drawing, id, kind, true)
       if (frame !== null) return frame
     }
     return null
   }
   /** The last frame a model drew of a state whose tree has since changed: the seed of its brief. */
-  const seedOf = (id: string): string | null => {
+  const seedOf = (id: string, kind: CanvasState['kind']): string | null => {
     for (const drawing of drawings()) {
-      const frame = drawnIn(drawing, id, false)
+      const frame = drawnIn(drawing, id, kind, false) ?? drawnIn(drawing, id, kind === 'component' ? 'screen' : 'component', false)
       if (frame !== null) return frame
     }
     return null
@@ -367,7 +372,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
         look = renderedLookOf(first, lookContext)
         fromDefault = isDefault
       }
-      const frame = keptFrame(id) ?? toDrawFrame(id, `${name} · ${variant.name}`, box.width, box.height)
+      const frame = keptFrame(id, 'component') ?? toDrawFrame(id, `${name} · ${variant.name}`, box.width, box.height)
       variants.push({ name: variant.name, storyId: id, frame, width: box.width, height: box.height })
       states.push({ id, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(id) })
       componentFrames.push({ id, title: `${name} · ${variant.name}`, artboard, tree, box, base: '../../', ...(refs === undefined ? {} : { refs, capturedIn: variant.storyId }) })
@@ -424,7 +429,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     }
     return null
   }
-  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep, frame: keptFrame })
+  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep, frame: (id) => keptFrame(id, 'screen') })
   const screenFrames: Framed[] = []
   for (const state of screenStates) {
     const onView = viewed.get(state.id)
@@ -445,10 +450,10 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   }
 
   /** What a brief starts from: the state's own last drawing, else, on a device view, its screen's drawing with the state and the references made the view's. */
-  const seedsOf = (id: string): { seed: string | null; seedOf?: string } => {
-    const own = seedOf(id)
+  const seedsOf = (id: string, kind: CanvasState['kind']): { seed: string | null; seedOf?: string } => {
+    const own = seedOf(id, kind)
     const of = viewed.get(id)?.of
-    const drawn = own !== null || of === undefined ? null : keptFrame(of)
+    const drawn = own !== null || of === undefined ? null : keptFrame(of, 'screen')
     if (drawn === null || of === undefined) return { seed: own }
     const refsOf = (state: string): string => formatRef({ app: input.app, platform, state, path: '' })
     const named = (state: string): string => `data-sigma-state="${canvasEscape(state)}"`
@@ -483,7 +488,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
           const held = input.assets.get(name)
           return held === null || held === undefined ? null : `assets/Images/${name}`
         },
-        ...seedsOf(framed.id),
+        ...seedsOf(framed.id, framed.base === '../../' ? 'component' : 'screen'),
         statusBar: viewed.get(framed.id)?.statusBar ?? null,
         ...(framed.refs === undefined ? {} : { refs: framed.refs }),
         ...(framed.capturedIn === undefined ? {} : { capturedIn: framed.capturedIn }),

@@ -78,9 +78,26 @@ export function readCanvasRecord(design: string, app: string): CanvasRecord | nu
   }
 }
 
-/** Each state of a record with its tree hash and the file its frame is in; a device view's with its screen's hash and its window too. */
-const drawnStatesOf = (record: CanvasRecord): CanvasDrawing['states'] =>
-  new Map(record.states.map((state) => [state.id, { treeHash: state.treeHash, artboard: artboardOfState(state), ...(state.kind === 'screen' && state.base !== undefined ? { base: state.base, ...(state.window === undefined ? {} : { window: state.window }) } : {}) }]))
+/**
+ * Each state of a record with its tree hash and the file its frame is in; a device view's with its
+ * screen's hash and its window too. A twin (twins.ts), listed twice, has its screen's artboard and its
+ * component's preview: each holds a drawing of its own, whose links are that file's.
+ */
+function drawnStatesOf(record: CanvasRecord): CanvasDrawing['states'] {
+  const previews = new Map(record.states.flatMap((state) => (state.kind === 'component' ? [[state.id, artboardOfState(state)] as const] : [])))
+  const drawn = new Map<string, { treeHash: string; artboard: string; preview?: string; base?: string; window?: { width: number; height: number } }>()
+  for (const state of record.states) {
+    const preview = previews.get(state.id)
+    if (state.kind === 'component' && drawn.has(state.id)) continue
+    drawn.set(state.id, {
+      treeHash: state.treeHash,
+      artboard: artboardOfState(state),
+      ...(preview === undefined ? {} : { preview }),
+      ...(state.kind === 'screen' && state.base !== undefined ? { base: state.base, ...(state.window === undefined ? {} : { window: state.window }) } : {}),
+    })
+  }
+  return drawn
+}
 
 /** Whether a path names an image the writer copied into the system. */
 const isSystemImage = (file: string): boolean => /^system\/project\/assets\/(?:cdn|Images)\/[^./\\][^/\\]*$/.test(file)
