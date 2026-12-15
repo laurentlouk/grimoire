@@ -18,7 +18,9 @@
 //  3. The selection (reach.ts) against the baseline's catalog and manifest. A changed file no state
 //     reaches is ignored when it is clearly not UI (a test, a doc, repository meta); any other
 //     (`renderingUnreached`: package.json, a Babel config, an image) means reach cannot decide,
-//     and the app is captured whole.
+//     and the app is captured whole. `accept` names such files someone read and found to draw
+//     nothing (a route no state captures, native code that draws nothing): they reach no state, and
+//     are returned as `accepted` for a note, as `sigma update --accept` takes them (owner, 2026-12-15).
 //  The gate reads a PR's change from where it left main (`prSince`), not from the baseline's commit:
 //  main may have moved on since its baseline was recorded, and what it changed there is not the PR's.
 //  A new package.json script merged on main once had every PR captured whole (owner, 2026-12-15).
@@ -36,10 +38,10 @@ import { changesSince, isAncestor, mergeBase, textAt, type FileChange } from './
 
 /** What to capture for the change: again where it reaches (the selection), or whole, and why. */
 export type AgainstBaseline =
-  /** `declared`: the states the code at HEAD declares, each a story or a route's (a web app's pages are routes'). */
-  | { mode: 'recapture'; files: string[]; selection: RecaptureSelection; declared: DeclaredState[] }
+  /** `declared`: the states the code at HEAD declares, each a story or a route's (a web app's pages are routes'). `accepted`: the files reach could not decide that `accept` named. */
+  | { mode: 'recapture'; files: string[]; selection: RecaptureSelection; declared: DeclaredState[]; accepted: string[] }
   /** `files` and `selection` are null when git cannot compare with the baseline's commit (and `declared` is then empty); `unaccounted` names the files reach cannot decide. */
-  | { mode: 'whole'; files: string[] | null; selection: RecaptureSelection | null; unaccounted: string[]; declared: DeclaredState[] }
+  | { mode: 'whole'; files: string[] | null; selection: RecaptureSelection | null; unaccounted: string[]; declared: DeclaredState[]; accepted: string[] }
 
 /** The source files whose imports the graph reads (reach.ts). */
 const IMPORTABLE = /\.(tsx?|jsx?|mjs|cjs)$/
@@ -91,12 +93,13 @@ const pathBefore = (change: FileChange): string | null => (change.status === 'A'
  * `catalog.json` in `dir`. `byName`: only the states whose code shows what changed (reach-names.ts),
  * as an update captures them; the gate and the refresh take every state a changed file reaches.
  * `since`: the commit the change is read from, the baseline's by default; the gate's is where the PR
- * left main (`prSince`).
+ * left main (`prSince`). `accept`: files read and found to draw nothing, which never capture the app
+ * whole (see the header).
  */
-export async function selectAgainstBaseline(app: HubApp, hubDir: string, baseline: { dir: string; commit: string; manifest: Manifest }, options: { byName?: boolean; since?: string } = {}): Promise<AgainstBaseline> {
+export async function selectAgainstBaseline(app: HubApp, hubDir: string, baseline: { dir: string; commit: string; manifest: Manifest }, options: { byName?: boolean; since?: string; accept?: readonly string[] } = {}): Promise<AgainstBaseline> {
   const since = options.since ?? baseline.commit
   const changes = changesSince(app.root, since)
-  if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [], declared: [] }
+  if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [], declared: [], accepted: [] }
   const files = [...new Set(changes.flatMap((change) => (change.from === undefined || change.status !== 'R' ? [change.file] : [change.from, change.file])))].sort(byCodePoint)
   const before = new Map<string, string>()
   for (const change of changes) {
@@ -115,6 +118,9 @@ export async function selectAgainstBaseline(app: HubApp, hubDir: string, baselin
     current: { declared, platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
     ...(options.byName === true ? { showing: (graph) => showingFiles(app.root, graph, files, before) } : {}),
   })
-  const unaccounted = renderingUnreached(selection.unreached)
-  return unaccounted.length === 0 ? { mode: 'recapture', files, selection, declared } : { mode: 'whole', files, selection, unaccounted, declared }
+  const acceptable = new Set(options.accept ?? [])
+  const mayRender = renderingUnreached(selection.unreached)
+  const accepted = mayRender.filter((file) => acceptable.has(file))
+  const unaccounted = mayRender.filter((file) => !acceptable.has(file))
+  return unaccounted.length === 0 ? { mode: 'recapture', files, selection, declared, accepted } : { mode: 'whole', files, selection, unaccounted, declared, accepted }
 }

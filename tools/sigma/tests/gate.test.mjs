@@ -842,6 +842,26 @@ test('a file the PR renames is reached under both names: only what reaches it is
   ])
 })
 
+test('a file no state reaches that --accept names (read, and found to draw nothing) captures only what the PR reaches, said in a note; an --accept no change needed is noted too', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline({
+    change: (root) => {
+      pillColour(root)
+      writeFileSync(path.join(root, 'babel.config.js'), "module.exports = { presets: ['babel-preset-expo'] }\n")
+    },
+  })
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls), accept: ['babel.config.js', 'metro.config.js'] }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(report.apps, [{ name: 'mobile', mode: 'recapture' }])
+  assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
+  assert.deepEqual(report.notes, [
+    NEVER_CAPTURED,
+    'mobile: the PR changes babel.config.js, which no captured state is known to reach and which --accept says draws nothing: not captured for it',
+    '--accept metro.config.js: no app needed it, the PR changing no such file that no captured state reaches',
+  ])
+  assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).files, ['babel.config.js', PILL])
+})
+
 test('a file the PR adds that no state reaches and that may still change what renders (a Babel config) is captured whole, saying why', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, mainCommit } = await prOnBaseline({
     change: (root) => {
@@ -933,8 +953,11 @@ test('`sigma gate` prints what it did and the stamp; a bad call prints its usage
   // --allow-failed is taken, as many times as given, before anything runs.
   const allowed = spawnSync(process.execPath, [SIGMA, 'gate', '--hub', hub, '--allow-failed', 'atoms-pill--time', '--allow-failed', 'atoms-pill--xp'], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: lockDir, SIGMA_GH: '/nonexistent/gh' } })
   assert.deepEqual([allowed.status, allowed.stderr], [1, 'sigma gate: mobile has no capture config in the sigma block: nothing to gate\n'])
-  const usage = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]...\n'
-  for (const args of [['--hub'], ['--hub', hub, '--allow-failed']]) {
+  // So is --accept, its files comma-separated, as many times as given.
+  const accepted = spawnSync(process.execPath, [SIGMA, 'gate', '--hub', hub, '--accept', 'babel.config.js,app.json', '--accept', 'ios/Podfile'], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: lockDir, SIGMA_GH: '/nonexistent/gh' } })
+  assert.deepEqual([accepted.status, accepted.stderr], [1, 'sigma gate: mobile has no capture config in the sigma block: nothing to gate\n'])
+  const usage = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]]\n'
+  for (const args of [['--hub'], ['--hub', hub, '--allow-failed'], ['--hub', hub, '--accept', 'babel.config.js,']]) {
     const bad = spawnSync(process.execPath, [SIGMA, 'gate', ...args], { encoding: 'utf8' })
     assert.deepEqual([bad.status, bad.stderr], [2, usage])
   }

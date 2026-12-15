@@ -894,25 +894,27 @@ const captureCommand = (captureArgs: string[]): Promise<number> =>
 /** The browser each changed drawing is corrected in (canvas/atomic.ts), opened only when one is. */
 const correcting = (command: string) => (): ArtboardDrawer => artboardDrawer((line) => process.stderr.write(`sigma ${command}: ${line}\n`))
 
-const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]...\n'
+const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]]\n'
 
 /** `sigma gate`: the PR's board captured, published and stamped (spec D12). */
 async function gateMain(args: string[]): Promise<number> {
   const given = new Map<string, string>()
   const allowFailed: string[] = []
+  const accept: string[] = []
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at] ?? ''
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait', '--allow-failed'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--allow-failed', '--accept'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(GATE_USAGE)
       return 2
     }
     if (flag === '--allow-failed') allowFailed.push(value)
+    else if (flag === '--accept') accept.push(...value.split(',').map((file) => file.trim()))
     else given.set(flag, value)
   }
   const hub = given.get('--hub')
   const lockWait = Number(given.get('--lock-wait') ?? '0')
-  if (hub === undefined || !Number.isFinite(lockWait) || lockWait < 0) {
+  if (hub === undefined || accept.includes('') || !Number.isFinite(lockWait) || lockWait < 0) {
     process.stderr.write(GATE_USAGE)
     return 2
   }
@@ -925,6 +927,7 @@ async function gateMain(args: string[]): Promise<number> {
       lockDir: gateLockDir(process.env),
       pid: process.pid,
       allowFailed,
+      accept,
       capture: captureCommand,
       gh: realGh,
       exec: realExec,
@@ -947,7 +950,7 @@ async function gateMain(args: string[]): Promise<number> {
   return 0
 }
 
-const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>]]\n'
+const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]]]\n'
 
 /** What `sigma baseline --refresh` says of one app. */
 const refreshLine = (app: RefreshReport['apps'][number], ref: string): string => {
@@ -975,7 +978,7 @@ async function baselineMain(args: string[]): Promise<number> {
       continue
     }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--ref', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--ref', '--lock-wait', '--accept'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(BASELINE_USAGE)
       return 2
     }
@@ -983,7 +986,8 @@ async function baselineMain(args: string[]): Promise<number> {
   }
   const hub = given.get('--hub')
   const lockWait = Number(given.get('--lock-wait') ?? '0')
-  if (hub === undefined || (given.has('--lock-wait') && !refresh) || !Number.isFinite(lockWait) || lockWait < 0) {
+  const accept = given.get('--accept')?.split(',').map((file) => file.trim()) ?? []
+  if (hub === undefined || (given.has('--lock-wait') && !refresh) || (given.has('--accept') && !refresh) || accept.includes('') || !Number.isFinite(lockWait) || lockWait < 0) {
     process.stderr.write(BASELINE_USAGE)
     return 2
   }
@@ -997,6 +1001,7 @@ async function baselineMain(args: string[]): Promise<number> {
         lockWait,
         lockDir: gateLockDir(process.env),
         pid: process.pid,
+        accept,
         capture: captureCommand,
         now: () => new Date(),
         drawer: correcting('baseline'),

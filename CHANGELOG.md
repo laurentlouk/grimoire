@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.127.2 — Sigma's gate takes `--accept` for a file someone read and found to draw nothing
+
+The gate captures an app whole when a PR changes a file no state reaches that may still change what renders. On a React Native app, a PR added a mobile-data popup to its voice assistant. It also changed the assistant's route, which no state captures (the screen is kept on its stories), a hook and a context only that route imports, and the speech module's Swift, Kotlin and Rust. So the gate captured 1,030 states on each platform, an hour each, where the PR reached a few dozen. A one-line fix to that route, in another PR, did the same.
+
+- **`sigma gate --accept <file>[,<file>…]`,** as `sigma update --accept` already does: a file someone read and found to draw nothing captures nothing, and the gate notes each one (`src/sigma/gate/against.ts`, `gate.ts`). It may be given more than once. An `--accept` that no app needed is noted too.
+- **`sigma baseline --refresh --accept`** takes the same files once merged, so the refresh after the merge does not capture the app whole either (`src/sigma/gate/refresh.ts`).
+- **Nothing is decided by file kind.** A root layout wraps every story without any story importing it, and a native view draws. So the gate never skips a route or a native file alone: the skill says which files may be accepted, and which never.
+
+Tests: four new or changed cases in `tools/sigma/tests/gate.test.mjs` and `gate-baseline.test.mjs` (the gate with a Babel config accepted, an `--accept` no change needed, the refresh, the command lines), red on 0.127.1's code.
+
 ## 0.127.1 — Sigma's gate captures what the PR changes, not what main changed since its baseline
 
 The gate read a PR's change from the commit main's baseline was recorded at. When main had moved on since, every file main changed counted as the PR's. On a React Native app, main had merged a new `package.json` script: reach cannot say what that renders, so a PR touching 17 files, which reach 163 states, was captured whole, 1,031 states on each platform.
