@@ -470,6 +470,7 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - One gate runs per machine, behind the lock `/tmp/grimoire-sigma-gate.lock` (`SIGMA_GATE_LOCK_DIR` moves it). `--lock-wait` queues behind a running gate.
    - Past the wait it prints `BLOCKED`, naming the holder. Report that; never break a live holder's lock.
    - With a baseline, only the states the PR reaches are captured again. The others stand as main's.
+   - The PR's change is read from where its branch last left main, not from the baseline's commit. Main may have moved on since its baseline, or the branch may have left it before: what main changed in between is not the PR's. It keeps main's capture, and a note names the two commits: refresh the baseline on main, or merge main into the branch.
    - Added, deleted and renamed files count as modified ones do. A new story or route is captured as new. A state whose story or route the PR removes is dropped, and recorded removed with its before. A test or a doc reaches nothing and costs nothing.
    - The PR is captured whole only when it changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count. The gate notes why.
    - Without a baseline the PR is captured whole, with no record of before and after.

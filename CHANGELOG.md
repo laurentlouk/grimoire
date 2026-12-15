@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.127.1 — Sigma's gate captures what the PR changes, not what main changed since its baseline
+
+The gate read a PR's change from the commit main's baseline was recorded at. When main had moved on since, every file main changed counted as the PR's. On a React Native app, main had merged a new `package.json` script: reach cannot say what that renders, so a PR touching 17 files, which reach 163 states, was captured whole, 1,031 states on each platform.
+
+- **The PR's change is read from where its branch last left main:** the merge base of HEAD with main, on the remote or here, the newer (`src/sigma/gate/against.ts` `prSince`). The baseline's commit is used only when git cannot say.
+  - A branch kept up to date by merging main counts only its own files.
+  - So does a branch that left main before the baseline was recorded.
+- **What main changed in between keeps main's capture,** and a note names the two commits, with what to do: refresh the baseline on main, or merge main into the branch (`prSinceNote`).
+- **The other open PRs** are compared with the PR's own files too: a file only main changed no longer counts as shared with them (`src/sigma/gate/gate.ts`).
+- The record of before and after stays against the baseline, as before. The refresh and `sigma update` read main's change from the baseline's commit, as before.
+
+Tests: two new cases in `tools/sigma/tests/gate.test.mjs` (main moved past the baseline, before the branch left it and merged into it; a branch that left main before the baseline), red on 0.127.0's code.
+
 ## 0.127.0 — grimoire-voice's first `/talk` installs both engines; the licences in the README
 
 grimoire-voice 0.6.0. The first time voice turned on, it offered the natural voice (Kitten) alone, and the ears (Parakeet) waited for `/talk setup parakeet`, which few found. Both are now grimoire's default install.

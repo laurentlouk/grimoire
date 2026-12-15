@@ -42,7 +42,7 @@ import { failedStates, type FailedState } from '../capture/manifest.ts'
 import { askedPlatforms, captureResumingOnce, captureSelection, capturesWeb, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, selectionRecord, sidesOf, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
 import { someFiles, type DeclaredState, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest, type Platform } from '../types.ts'
-import { selectAgainstBaseline, selectionNotes } from './against.ts'
+import { prSince, prSinceNote, selectAgainstBaseline, selectionNotes } from './against.ts'
 import { readBaseline, recaptureBaselineOf, stateKey } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { reachOfFiles, sharedWarning, sharedWithOthers, type GhRunner, type OthersRecord } from './others.ts'
@@ -191,9 +191,8 @@ function failedOnMain(app: string, baseline: Manifest, reached: ReadonlySet<stri
   return failedStates(baseline, new Set([...reached].filter((key) => !blocking.has(key)))).map((state) => `${app}: main's baseline holds ${state.key} failed (${state.why}): the PR's capture of it has no before to compare with`)
 }
 
-/** The files the branch changes in the app: since the baseline's commit, else since it left main; none when git cannot say. */
-function branchFiles(app: HubApp, baselineCommit: string | null): string[] {
-  const since = baselineCommit ?? mergeBase(app.root, 'main')
+/** The files the branch changes in the app since `since` (where it left main); none when git cannot say. */
+function branchFiles(app: HubApp, since: string | null): string[] {
   return since === null ? [] : (changesSince(app.root, since) ?? []).map((change) => change.file).sort(byCodePoint)
 }
 
@@ -288,7 +287,10 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
   const currentLooks = async (manifest: Manifest, keys: Iterable<string>): Promise<StateLooks> =>
     looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest, keys, recorded: () => null, canvas: () => null, fonts: catalogFontsOf(path.join(baseline?.dir ?? path.join(app.captureDir, 'site', 'data'), 'catalog.json')), fetch: fetchOf })
   const at = now().toISOString()
-  const against = baseline === null ? null : await selectAgainstBaseline(app, hubDir, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest })
+  // The PR's own change: from where it left main, which may be past the baseline (or before it).
+  const since = baseline === null ? mergeBase(app.root, 'main') : prSince(app.root, baseline.info.ref, baseline.info.commit)
+  const sinceNote = baseline === null || since === null ? null : prSinceNote(app.name, app.root, baseline.info.commit, since)
+  const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hubDir, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since })
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const { versionKey } = await codeVersionOf(app, hubDir)
   const resume = resumes(app, versionKey)
@@ -308,6 +310,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
+    if (sinceNote !== null) report.notes.push(sinceNote)
     // against.selection is set in recapture mode: reachedKeys takes its keys.
     const reached = reachedKeys(against.selection, done.after)
     const checked = checkSelected({ after: done.after, selected: against.selection.states, asked: done.asked, took: done.took, kind: kindsOf(against.declared, web) })
@@ -324,6 +327,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, with no before and after (record one with sigma baseline on main)`)
     else if (against?.files === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
     else if (against !== null && against.mode === 'whole') report.notes.push(`${app.name}: the PR changes ${someFiles(against.unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
+    if (sinceNote !== null) report.notes.push(sinceNote)
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
     prepareWholeCapture(app, versionKey, resume)
@@ -354,7 +358,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
   for (const note of record.skipped) report.notes.push(`${app.name}: ${note}`)
   const catalog = JSON.parse(readFileSync(path.join(app.captureDir, 'site', 'data', 'catalog.json'), 'utf8')) as Parameters<typeof reachOfFiles>[0]['catalog']
   const manifest = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
-  const mine = reachOfFiles({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog, manifest, files: branchFiles(app, baseline?.info.commit ?? null) })
+  const mine = reachOfFiles({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog, manifest, files: branchFiles(app, since) })
   const warning = sharedWarning(app.name, sharedWithOthers({ states: mine.states.map((state) => state.id), components: mine.components }, record))
   if (warning !== '') report.warnings.push(warning)
   return null

@@ -60,6 +60,16 @@ export function mergeBase(dir: string, ref: string): string | null {
   }
 }
 
+/** Whether `ancestor` is `commit` or one of its ancestors in the repo at `dir`; false when git cannot say. */
+export function isAncestor(dir: string, ancestor: string, commit: string): boolean {
+  try {
+    gitIn(dir, ['merge-base', '--is-ancestor', ancestor, commit])
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** How one file changed: its status letter (A, M, D, R, C, T), its path, and for a rename or a copy the path it came from. */
 export type FileChange = { status: string; file: string; from?: string }
 

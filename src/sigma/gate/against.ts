@@ -19,6 +19,9 @@
 //     reaches is ignored when it is clearly not UI (a test, a doc, repository meta); any other
 //     (`renderingUnreached`: package.json, a Babel config, an image) means reach cannot decide,
 //     and the app is captured whole.
+//  The gate reads a PR's change from where it left main (`prSince`), not from the baseline's commit:
+//  main may have moved on since its baseline was recorded, and what it changed there is not the PR's.
+//  A new package.json script merged on main once had every PR captured whole (owner, 2026-12-15).
 
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -29,7 +32,7 @@ import type { HubApp } from '../hub.ts'
 import { recaptureSelection, renderingUnreached, someFiles, type DeclaredState, type ReachCatalog, type RecaptureSelection } from '../reach.ts'
 import { showingFiles } from '../reach-names.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
-import { changesSince, textAt, type FileChange } from './repo.ts'
+import { changesSince, isAncestor, mergeBase, textAt, type FileChange } from './repo.ts'
 
 /** What to capture for the change: again where it reaches (the selection), or whole, and why. */
 export type AgainstBaseline =
@@ -62,22 +65,43 @@ export function selectionNotes(app: string, selection: RecaptureSelection, words
   return notes
 }
 
-/** The file's path at the baseline's commit, for a change to a file that existed then. */
+/**
+ * The commit a PR's own change starts from: where its branch last left `ref` (main), on the remote
+ * or here, the newer; the baseline's `commit` when git cannot say. What main changed between its
+ * baseline and that commit, either way, is main's, and keeps main's capture.
+ */
+export function prSince(dir: string, ref: string, commit: string): string {
+  const bases = [`origin/${ref}`, ref].map((candidate) => mergeBase(dir, candidate)).filter((base): base is string => base !== null)
+  return bases.reduce<string | null>((newest, base) => (newest === null || isAncestor(dir, newest, base) ? base : newest), null) ?? commit
+}
+
+/** The note on a PR whose change is read from `since` rather than the baseline's `commit`: null when they are one. */
+export function prSinceNote(app: string, dir: string, commit: string, since: string): string | null {
+  if (since === commit) return null
+  return isAncestor(dir, commit, since)
+    ? `${app}: main moved past its baseline, from ${commit.slice(0, 7)} to ${since.slice(0, 7)}: what main changed there is not the PR's, so it keeps main's capture. Refresh the baseline on main (sigma baseline --refresh) to capture it.`
+    : `${app}: the PR left main at ${since.slice(0, 7)}, before its baseline ${commit.slice(0, 7)}: what main changed since is not the PR's, so it keeps main's capture. Merge main into the branch to review the PR over it.`
+}
+
+/** The file's path at the commit the change is read from, for a change to a file that existed then. */
 const pathBefore = (change: FileChange): string | null => (change.status === 'A' ? null : change.status === 'R' ? (change.from ?? null) : change.file)
 
 /**
  * What the app's code at HEAD changes against its baseline, recorded at `commit` with `manifest` and
  * `catalog.json` in `dir`. `byName`: only the states whose code shows what changed (reach-names.ts),
  * as an update captures them; the gate and the refresh take every state a changed file reaches.
+ * `since`: the commit the change is read from, the baseline's by default; the gate's is where the PR
+ * left main (`prSince`).
  */
-export async function selectAgainstBaseline(app: HubApp, hubDir: string, baseline: { dir: string; commit: string; manifest: Manifest }, options: { byName?: boolean } = {}): Promise<AgainstBaseline> {
-  const changes = changesSince(app.root, baseline.commit)
+export async function selectAgainstBaseline(app: HubApp, hubDir: string, baseline: { dir: string; commit: string; manifest: Manifest }, options: { byName?: boolean; since?: string } = {}): Promise<AgainstBaseline> {
+  const since = options.since ?? baseline.commit
+  const changes = changesSince(app.root, since)
   if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [], declared: [] }
   const files = [...new Set(changes.flatMap((change) => (change.from === undefined || change.status !== 'R' ? [change.file] : [change.from, change.file])))].sort(byCodePoint)
   const before = new Map<string, string>()
   for (const change of changes) {
     const was = pathBefore(change)
-    if (was !== null) before.set(was, IMPORTABLE.test(was) ? (textAt(app.root, baseline.commit, was) ?? '') : '')
+    if (was !== null) before.set(was, IMPORTABLE.test(was) ? (textAt(app.root, since, was) ?? '') : '')
   }
   const declared = await declaredStates(app, hubDir)
   if (options.byName === true) await loadTypeScript()
