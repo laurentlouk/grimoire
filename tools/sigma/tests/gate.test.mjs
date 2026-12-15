@@ -28,13 +28,29 @@ const NEVER_CAPTURED = "mobile: the PR reaches atoms-pill--xp, screens-home--def
 /** The PR's change by default: a new colour for the Pill. */
 const pillColour = (root) => appendFileSync(path.join(root, PILL), '\n// a new colour\n')
 
-/** main captured (each state `mainFailed` names failed, with its reason), built and baselined; then a branch that makes `change` (the Pill's colour by default), committed. */
-async function prOnBaseline({ onMain = null, change = pillColour, mainFailed = {}, mainAndroid = [] } = {}) {
+/**
+ * main captured (each state `mainFailed` names failed, with its reason), built and baselined; then a
+ * branch that makes `change` (the Pill's colour by default), committed. `mainMoves` is committed on
+ * main after the baseline was recorded: before the branch leaves main (`'before'`), or after, then
+ * merged into the branch (`'merged'`), as a branch kept up to date is. `'behind'`: the branch left
+ * main before main moved and its baseline was recorded, as one opened before another PR merged.
+ */
+async function prOnBaseline({ onMain = null, change = pillColour, mainFailed = {}, mainAndroid = [], mainMoves = null } = {}) {
   const app = appRepo()
   if (onMain !== null) {
     onMain(app)
     git(app, 'add', '.')
     git(app, 'commit', '-qm', 'more on main')
+  }
+  const moveMain = () => {
+    mainMoves.change(app)
+    git(app, 'add', '-A')
+    git(app, 'commit', '-qm', 'main moves on')
+  }
+  const left = git(app, 'rev-parse', 'HEAD')
+  if (mainMoves?.when === 'behind') {
+    git(app, 'branch', 'pill-colour')
+    moveMain()
   }
   const { hub, dir, out } = hubOver(app)
   writeCapture(dir, app, { android: mainAndroid })
@@ -42,11 +58,19 @@ async function prOnBaseline({ onMain = null, change = pillColour, mainFailed = {
   await sigma.runHubBuild({ hub })
   await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => MAIN_AT })
   const mainCommit = git(app, 'rev-parse', 'HEAD')
-  git(app, 'checkout', '-qb', 'pill-colour')
+  if (mainMoves?.when === 'before') moveMain()
+  if (mainMoves?.when === 'behind') git(app, 'checkout', '-q', 'pill-colour')
+  else git(app, 'checkout', '-qb', 'pill-colour')
   change(app)
   git(app, 'add', '-A')
   git(app, 'commit', '-qm', 'the change')
-  return { app, hub, dir, out, mainCommit }
+  if (mainMoves?.when === 'merged') {
+    git(app, 'checkout', '-q', 'main')
+    moveMain()
+    git(app, 'checkout', '-q', 'pill-colour')
+    git(app, 'merge', '-q', '--no-edit', 'main')
+  }
+  return { app, hub, dir, out, mainCommit, mainTip: git(app, 'rev-parse', 'main'), left }
 }
 
 const ONLY_PILL_AND_TABS = '^(?:atoms-pill--time|molecules-toggletabs--first-active)$'
@@ -130,6 +154,51 @@ test('a PR on a baseline: only what it reaches is captured again, its record sho
   assert.deepEqual(report.stamps, [{ file: path.join(top, '.sigma-green'), tree: git(app, 'rev-parse', 'HEAD^{tree}') }])
   assert.equal(report.preview, preview)
   assert.equal(git(app, 'status', '--porcelain'), '')
+})
+
+// The owner, 2026-12-15: a PR should capture only the screens and components it works on. main had
+// merged a new package.json script since its baseline, and the gate read it as the PR's.
+test("main moved past its baseline: only what the PR itself changes is captured again, and what main changed is left to the baseline's refresh, said in a note", { skip: NEEDS_DEPS }, async () => {
+  // A new script: reach cannot say what it renders, so were it the PR's, the PR would be captured whole.
+  const newScript = (root) => writeFileSync(path.join(root, 'package.json'), '{ "name": "app", "private": true, "scripts": { "build-ort": "bash ./build-ort.sh" } }\n')
+  for (const when of ['before', 'merged']) {
+    const { app, hub, dir, out, mainCommit, mainTip } = await prOnBaseline({ mainMoves: { when, change: newScript } })
+    const calls = []
+    const others = { ...otherPr, files: [{ path: 'package.json' }] }
+    const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls), gh: fakeGh([others]) }) })
+    assert.equal(report.status, 'stamped', `${when}: ${report.message}`)
+    assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)], when)
+    assert.deepEqual(report.apps, [{ name: 'mobile', mode: 'recapture' }], when)
+    // The record is still against main's baseline, and names the PR's own files.
+    const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
+    assert.deepEqual([record.since, record.files], [mainCommit, [PILL]], when)
+    assert.deepEqual(
+      report.notes,
+      [
+        NEVER_CAPTURED,
+        `mobile: main moved past its baseline, from ${mainCommit.slice(0, 7)} to ${mainTip.slice(0, 7)}: what main changed there is not the PR's, so it keeps main's capture. Refresh the baseline on main (sigma baseline --refresh) to capture it.`,
+      ],
+      when,
+    )
+    // package.json is main's: the other PR that changes it shares nothing with this one.
+    assert.deepEqual(report.warnings, [], when)
+    assert.equal(sigma.parseStamp(readFileSync(path.join(git(app, 'rev-parse', '--show-toplevel'), '.sigma-green'), 'utf8')).tree, git(app, 'rev-parse', 'HEAD^{tree}'), when)
+    assert.ok(existsSync(path.join(out, 'index.html')), when)
+  }
+})
+
+test("a PR that left main before its baseline: only what it changes is captured again, and what main changed since is main's, said in a note", { skip: NEEDS_DEPS }, async () => {
+  const newScript = (root) => writeFileSync(path.join(root, 'package.json'), '{ "name": "app", "private": true, "scripts": { "build-ort": "bash ./build-ort.sh" } }\n')
+  const { app, hub, dir, mainCommit, left } = await prOnBaseline({ mainMoves: { when: 'behind', change: newScript } })
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
+  assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).files, [PILL])
+  assert.deepEqual(report.notes, [
+    NEVER_CAPTURED,
+    `mobile: the PR left main at ${left.slice(0, 7)}, before its baseline ${mainCommit.slice(0, 7)}: what main changed since is not the PR's, so it keeps main's capture. Merge main into the branch to review the PR over it.`,
+  ])
 })
 
 test('a dirty tree is refused before anything runs: no capture, no lock, no stamp', { skip: NEEDS_DEPS }, async () => {
