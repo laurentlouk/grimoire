@@ -85,7 +85,7 @@ test('`sigma baseline --hub` prints where each baseline went; a bad call prints 
   assert.deepEqual([bad.status, bad.stderr], [2, USAGE])
 })
 
-const USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>]]\n'
+const USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]]]\n'
 
 /** main captured, built and baselined, then `change` committed on main (a merge, as the refresh sees it). */
 async function mergedOnMain(change) {
@@ -337,6 +337,25 @@ test('--refresh after a merge reach cannot decide (package.json) captures the ap
   assert.equal(readJson(path.join(base, 'baseline.json')).commit, to)
 })
 
+test('--refresh after a merge whose file reach cannot decide is one --accept names (read, and found to draw nothing) captures again only what main changed, saying so', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, base, from, to } = await mergedOnMain((root) => {
+    appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n')
+    writeFileSync(path.join(root, 'package.json'), '{ "name": "app" }\n')
+  })
+  const calls = []
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: fakeCapture(dir, app, calls, 'main2'), accept: ['package.json'] }) })
+  assert.deepEqual(report, {
+    status: 'done',
+    message: '',
+    apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: ['molecules-toggletabs--first-active'], gone: [] }],
+    notes: [`mobile: main changed package.json since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which --accept says draws nothing: not captured for it`, neverCaptured('screens-home--default')],
+    canvas: [],
+    pictures: [],
+    commit: null,
+  })
+  assert.deepEqual(calls, [captureArgs(hub, app, '^(?:molecules-toggletabs--first-active)$')])
+})
+
 test('--refresh with the baseline already at main\'s HEAD does nothing; one with no baseline, off main or with uncommitted changes is skipped with why; a held lock blocks', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, out } = await builtOnMain()
   const base = path.join(out, 'baseline', 'mobile')
@@ -390,4 +409,7 @@ test('`sigma baseline --hub --refresh` says what it did per app; --lock-wait wit
   assert.equal(existsSync(path.join(out, 'baseline', 'mobile', 'baseline.json')), true)
   const bad = spawnSync(process.execPath, [SIGMA, 'baseline', '--hub', hub, '--lock-wait', '60'], { encoding: 'utf8', env })
   assert.deepEqual([bad.status, bad.stderr], [2, USAGE])
+  // --accept is a refresh's alone: it says what a change to main draws.
+  const acceptAlone = spawnSync(process.execPath, [SIGMA, 'baseline', '--hub', hub, '--accept', 'package.json'], { encoding: 'utf8', env })
+  assert.deepEqual([acceptAlone.status, acceptAlone.stderr], [2, USAGE])
 })

@@ -15,7 +15,8 @@
 //     is dropped, and a file that reaches no rendered state (a test, a doc) is ignored. Only when
 //     reach cannot decide (a changed file no state reaches that may still change what renders:
 //     package.json, a Babel config, an image) is the PR captured whole, compared with the baseline
-//     state by state, with a note saying why. Without a baseline it is captured whole, with no
+//     state by state, with a note saying why. `--accept <file>` names such a file someone read and
+//     found to draw nothing: it captures nothing, with a note. Without a baseline it is captured whole, with no
 //     record of before and after. A capture of this code that stopped here is resumed, and one that
 //     stops is resumed once before the gate fails (resume.ts).
 //     A state changed when its tree hash differs from the one the baseline recorded (canvas/hash.ts),
@@ -82,6 +83,8 @@ export type GateOptions = {
   fetch?: CdnFetch
   /** The ids of states known to be flaky: one the capture leaves failed is noted, and does not fail the gate. */
   allowFailed?: readonly string[]
+  /** Changed files no state reaches, read and found to draw nothing: they never capture an app whole (against.ts). */
+  accept?: readonly string[]
 }
 
 type RepoGroup = { start: RepoState; apps: HubApp[] }
@@ -231,12 +234,14 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
   try {
     const others: HubBuildOthers = { gh, now }
     const allowed = { ids: new Set(options.allowFailed ?? []), used: new Set<string>() }
+    const accepted = new Set<string>()
     // 3–4. Each app captured and built; a state its capture left failed fails the gate, unless allowed.
     for (const app of apps) {
-      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report, allowed)
+      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report, allowed, accepted)
       if (failure !== null) return end('failed', failure)
     }
     for (const id of allowed.ids) if (!allowed.used.has(id)) report.notes.push(`--allow-failed ${id}: no state the gate captured with that id ended failed`)
+    for (const file of new Set(options.accept ?? [])) if (!accepted.has(file)) report.notes.push(`--accept ${file}: no app needed it, the PR changing no such file that no captured state reaches`)
     // 5. Published.
     const branch = [...repos.values()][0]?.start.branch ?? 'board'
     log(`publishing the board (${hub.publish.target})`)
@@ -268,7 +273,7 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails. */
-async function gateApp(app: HubApp, hubDir: string, out: string, design: string, others: HubBuildOthers, options: GateOptions, report: GateReport, allowed: { ids: ReadonlySet<string>; used: Set<string> }): Promise<string | null> {
+async function gateApp(app: HubApp, hubDir: string, out: string, design: string, others: HubBuildOthers, options: GateOptions, report: GateReport, allowed: { ids: ReadonlySet<string>; used: Set<string> }, accepted: Set<string>): Promise<string | null> {
   const { capture, now, log } = options
   const fetchOf: CdnFetch = options.fetch ?? ((url, init) => fetch(url, init))
   const captureConfig = app.captureConfig ?? ''
@@ -290,7 +295,9 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
   // The PR's own change: from where it left main, which may be past the baseline (or before it).
   const since = baseline === null ? mergeBase(app.root, 'main') : prSince(app.root, baseline.info.ref, baseline.info.commit)
   const sinceNote = baseline === null || since === null ? null : prSinceNote(app.name, app.root, baseline.info.commit, since)
-  const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hubDir, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since })
+  const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hubDir, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since, accept: options.accept ?? [] })
+  for (const file of against?.accepted ?? []) accepted.add(file)
+  const acceptedNote = against === null || against.accepted.length === 0 ? null : `${app.name}: the PR changes ${someFiles(against.accepted)}, which no captured state is known to reach and which --accept says draws nothing: not captured for ${against.accepted.length === 1 ? 'it' : 'them'}`
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const { versionKey } = await codeVersionOf(app, hubDir)
   const resume = resumes(app, versionKey)
@@ -310,6 +317,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
+    if (acceptedNote !== null) report.notes.push(acceptedNote)
     if (sinceNote !== null) report.notes.push(sinceNote)
     // against.selection is set in recapture mode: reachedKeys takes its keys.
     const reached = reachedKeys(against.selection, done.after)
@@ -327,6 +335,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, with no before and after (record one with sigma baseline on main)`)
     else if (against?.files === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
     else if (against !== null && against.mode === 'whole') report.notes.push(`${app.name}: the PR changes ${someFiles(against.unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
+    if (acceptedNote !== null) report.notes.push(acceptedNote)
     if (sinceNote !== null) report.notes.push(sinceNote)
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
     rmSync(recaptureRecordFile(app.captureDir), { force: true })

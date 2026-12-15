@@ -94,6 +94,8 @@ export type RefreshOptions = {
   folderWait?: number
   /** The browser each drawing main changed is corrected in (canvas/atomic.ts); none: each is left to draw. */
   drawer?: () => ArtboardDrawer
+  /** Changed files no state reaches, read and found to draw nothing: they never capture an app whole (against.ts). */
+  accept?: readonly string[]
 }
 
 type Baseline = NonNullable<ReturnType<typeof readBaseline>>
@@ -121,7 +123,8 @@ function checkApp(app: HubApp, out: string, hubDir: string, ref: string): { skip
 async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hub: string; out: string }, options: RefreshOptions, notes: string[]): Promise<RefreshedApp | string> {
   const { ref, capture, log, now } = options
   const from = baseline.info.commit
-  const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: from, manifest: baseline.manifest })
+  const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: from, manifest: baseline.manifest }, { accept: options.accept ?? [] })
+  if (against.accepted.length > 0) notes.push(`${app.name}: ${ref} changed ${someFiles(against.accepted)} since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which --accept says draws nothing: not captured for ${against.accepted.length === 1 ? 'it' : 'them'}`)
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const version = await codeVersionOf(app, hub.hub)
   const resume = resumes(app, version.versionKey)
