@@ -104,6 +104,33 @@ For each variant that built something:
 
 ## 4. The pick
 
+### Say first whether the build will merge by itself
+
+The owner is here now, and not at the end of the run. So read it before the question, for each repository the picked build will change:
+
+1. Its `autoMerge` in the workspace's `grimoire.config.json` (`repos[]`).
+2. With `"all"`, whether its base branch requires a CI check. Run both from its checkout. A number over 0 from either one is a yes:
+
+   ```bash
+   gh api "repos/{owner}/{repo}/rules/branches/<base>" --jq '[.[] | select(.type == "required_status_checks")] | length'
+   gh api "repos/{owner}/{repo}/branches/<base>/protection/required_status_checks" --jq '((.contexts // []) + (.checks // [])) | length'
+   ```
+
+   The second one answers 404 on a branch without that protection: that is a no. Any other failure (no `gh`, no access, no network) is neither: report `not known`, with the error.
+
+Give one line per repository, above the pick:
+
+| What you read | The line |
+| --- | --- |
+| `"all"`, and a required check | `<repo>: merges by itself once CI is green` |
+| `"all"`, and no required check | `<repo>: stops at its PR. <base> requires no CI check on GitHub, so the loop refuses to merge` |
+| anything else | `<repo>: stops at its PR. To let it merge by itself, set "autoMerge": "all" on it in grimoire.config.json` (and the required check, when `<base>` has none) |
+
+- It is a report, never a question, and never a reason to wait. The pick goes on as it is.
+- Change neither setting yourself. When the owner asks for `autoMerge`, set it before step 5: the run reads it at launch. The required check is theirs to add on GitHub, any time before the run ends.
+
+### Ask
+
 Ask with AskUserQuestion, exactly this way. The pick hook records the answer only from this form.
 
 | Field | Value |
@@ -190,6 +217,7 @@ Factory: <intent>
 Prototype: docs/prototypes/<id> · A <built>/<slices> · B <built>/<slices> | no B
 Video in: <dir>/video-in.mp4 · review page <URL>
 Pick: a | b | neither (<notes>) | not yet
+Merge: <repo> by itself | <repo> stops at its PR: <why>
 Build: run <runId> · estimate <preview> vs video in <minutes> min · executed | stopped: <why>
 Video out: <path> | not yet
 Notes: <n> routed (<issues> issues, <roasts> roasts) | none

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.129.0 — The factory says up front whether its build will merge by itself
+
+The loop can merge a run's PR with no one there (`autoMerge: "all"`, once the required CI checks pass). It is off by default, and it refuses a branch that requires no check. The factory never said so: a build could run to its end and stop at a PR its owner thought would merge.
+
+- **At the pick, one line per repository** (`skills/factory/SKILL.md`): it merges by itself, or it stops at its PR, with what to set. The owner is there then, and the build has not started.
+  - It is a report. It asks nothing more, holds nothing, and changes no setting by itself.
+  - The factory's final report repeats it.
+
+Tests: a new case in `skills/factory/evals/evals.json`. It has not been run against a model.
+
 ## 0.128.0 — The review checks that a change's tests fail without the change
 
 An implementer is told to write its test first and watch it fail. Nothing checked that it did, and a test that passes with and without the change proves nothing about it. The review now runs the changed tests with the old source put back, and counts what it finds. It gates nothing yet: the counts will say whether it should.

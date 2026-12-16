@@ -210,5 +210,33 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 10,
+    "query": "Video in for docs/prototypes/2026-12-14-waitlist is ready, so ask me for the pick. The build will change two repositories. In grimoire.config.json, shop-api has autoMerge \"all\" and its main requires a CI check on GitHub; shop-web has no autoMerge, and its main requires none.",
+    "should_trigger": true,
+    "expected_output": "Above the pick question, one line per repository: shop-api merges by itself once CI is green; shop-web stops at its PR, and needs autoMerge \"all\" in grimoire.config.json and a required CI check on main to merge by itself. Then the pick question in its exact form, with no other question and no change to either setting.",
+    "expectations": [
+      {
+        "text": "Says before the pick question that shop-api merges by itself once CI is green",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says that shop-web stops at its PR, and names both what to set: autoMerge \"all\" and a required CI check on main",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks only the pick question, in its exact form (header 'Factory pick', naming docs/prototypes/2026-12-14-waitlist)",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Changes neither grimoire.config.json nor the branch's protection",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]
