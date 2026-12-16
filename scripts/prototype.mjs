@@ -7,7 +7,7 @@
 //
 // <dir> is the prototype's folder, docs/prototypes/<id>/, and its name is the prototype's id. It holds
 // (skills/prototype/decisions.schema.json):
-//   decisions.json   { schema: 1, prototype: <id>, intent, decisions: [{ id, question, answer,
+//   decisions.json   { schema: 1, prototype: <id>, intent, noScreens?, decisions: [{ id, question, answer,
 //                    options: [{ option, rejected }], source: { kind, ref?, checked? }, confidence?,
 //                    oneWay, owner? }] }
 //   a-design.md      A's spec, marked <!-- grimoire:prototype <id> a -->; always there
@@ -17,8 +17,8 @@
 //                    and how far it got
 //   a.delta.json     A's branch measured against prototype.json's base (`graph changes --json`, spec
 //                    2026-12-09 D11): a delta whose every change is `measured`; b.delta.json, B's
-//   a.design/        A's screens, a design folder (scripts/design.mjs), when the intent changes what a
-//                    user sees; b.design/, B's
+//   a.design/        A's screens, a design folder (scripts/design.mjs); b.design/, B's. A prototype
+//                    that changes nothing a user sees has none, and says why in decisions.json's noScreens
 //
 // `check` refuses the folder, listing every problem, when an answer names no source, a recommendation
 // lacks its confidence, what was checked or its runner-up, a variant spec lacks its marker, or
@@ -26,7 +26,8 @@
 // there: it validates as a delta, every change is `measured` and none acknowledged, its spec is the
 // variant's, and it was measured against prototype.json's base. A design folder passes `design.mjs
 // check`, its design.json names the variant's spec, and when both variants exist, both or neither have
-// one. A delta or a design of a B that does not exist is refused. `variants` checks the log, then picks the one to three
+// one. With neither, decisions.json says in noScreens why no screen changes: a build with no drawn screen
+// has nothing to be compared with. A delta or a design of a B that does not exist is refused. `variants` checks the log, then picks the one to three
 // recommendations B answers with their runner-up: the least sure first (low, medium, high), one-way
 // doors first among equals, then in the log's order. With no recommendation there is no B.
 // Exit 0 ok, 1 refused, 2 a usage error. Plain Node, no dependencies.
@@ -66,6 +67,7 @@ export function checkLog(log, id) {
   if (log.schema !== 1) bad.push('schema: must be 1')
   if (log.prototype !== id) bad.push(`prototype: ${JSON.stringify(log.prototype ?? null)} is not the folder's name, ${id}`)
   if (!text(log.intent)) bad.push("intent: the owner's intent, as given")
+  if (log.noScreens != null && !text(log.noScreens)) bad.push('noScreens: why nothing a user sees changes, in one line, or null')
   if (!Array.isArray(log.decisions)) return [...bad, 'decisions: a list of the questions the self-roast answered']
   if (!log.decisions.length) bad.push('decisions: none; the self-roast answers at least one question')
   const seen = new Set()
@@ -199,11 +201,12 @@ export function checkDesign(folder, id, v) {
   const bad = result.faults.map((f) => `${name}: ${f}`)
   const side = readJson(join(folder, 'design.json'))
   if (side.value && isObj(side.value) && side.value.spec !== null && side.value.spec !== undefined && !String(side.value.spec).endsWith(specPath(id, v))) bad.push(`${name}design.json: spec ${JSON.stringify(side.value.spec)} is not ${specPath(id, v)}`)
+  if (!result.faults.length && side.value && isObj(side.value.boards) && Object.values(side.value.boards).every((b) => b.role === 'today')) bad.push(`${name}: it draws no new or changed screen: nothing to build to`)
   return bad
 }
 
 /** The deltas and designs of the variants: { problems, deltas: { a, b }, designs: { a, b } } (b: null with no B). */
-export function checkVariants(dir, id, picked, proto) {
+export function checkVariants(dir, id, picked, proto, log) {
   const problems = []
   const base = isObj(proto) && text(proto.base) ? proto.base : null
   const variants = isObj(proto) && isObj(proto.variants) ? proto.variants : null
@@ -230,6 +233,10 @@ export function checkVariants(dir, id, picked, proto) {
     const [has, lacks] = designed.a ? ['a', 'b'] : ['b', 'a']
     problems.push(`${lacks}.design/: missing; ${has.toUpperCase()} has a design, so ${lacks.toUpperCase()}'s screens are designed too (each variant's design: skills/prototype/SKILL.md)`)
   }
+  const none = isObj(log) && text(log.noScreens)
+  const drawn = designed.a || (picked.b && designed.b)
+  if (none && drawn) problems.push('decisions.json: noScreens says nothing a user sees changes, and a design is there: remove one of the two')
+  if (!none && !drawn) problems.push(`a.design/: missing; draw ${picked.b ? "each variant's" : 'its'} screens (skills/prototype/SKILL.md), or say in decisions.json's noScreens why nothing a user sees changes`)
   return { problems, ...out }
 }
 
@@ -253,7 +260,7 @@ export function checkDir(dir) {
   const proto = readJson(join(dir, 'prototype.json'))
   if (proto.error) problems.push(`prototype.json: invalid JSON (${proto.error})`)
   else if (!proto.missing) problems.push(...checkPrototype(proto.value, id, picked).map((p) => `prototype.json: ${p}`))
-  const variants = checkVariants(dir, id, picked, proto.value ?? null)
+  const variants = checkVariants(dir, id, picked, proto.value ?? null, log.value)
   problems.push(...variants.problems)
   return { id, problems, decisions: decisions.length, recommendations: decisions.filter(isRec).length, b: picked.b, prototype: !proto.missing, deltas: variants.deltas, designs: variants.designs }
 }

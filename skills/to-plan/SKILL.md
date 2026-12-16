@@ -51,6 +51,20 @@ Each of these is a design gap for `roast`:
 
 `node <plugin root>/tools/graph/graph.mjs changes --delta <file>` checks the file still validates.
 
+## Give each drawn screen its slice
+
+This step applies when the design has a folder of artboards beside the spec (`<spec name>.design/`, its `design.json` listing them).
+
+Each artboard of role `new` or `changed` belongs to the slice that builds it. Name it there by its file. A screen two slices build is named in both, with the part each one builds.
+
+Its slice also makes the screen reachable with the artboard's own data: a story, a route with a fixture. Without it, the built screen cannot be captured and compared.
+
+An artboard no slice builds is a design gap for `roast`.
+
+## Keep what only a person can do out of the slices
+
+A check that needs a person (a real payment, a store submission, a physical device) is never a slice's success criterion. List these checks in their own section of the plan, **What a person tests**. `to-issues` makes one last issue of them, which blocks nothing.
+
 ## Give each filmed flow a UI test
 
 This step applies to a native iOS repository: a Swift or Objective-C app built with Xcode, not a React Native app. Its project keeps user flows maps (`docs/architecture/*.flows.json`).

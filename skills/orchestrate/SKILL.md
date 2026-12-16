@@ -79,7 +79,8 @@ Check each input:
 
 - **`specPath`**: a design spec that `roast` produced. It exists, it is not empty, and its slices are the plan's.
 - **`planPath`**: the plan that `to-plan` produced.
-- **`project`**: the tracker project (or parent ticket) that `to-issues` filled with slice-tagged issues linked by "blocked by" relations. Issues already done or cancelled are absorbed as landed.
+- **`designPath`**: the folder of drawn screens, when the design changes what a user sees. By default it is the one beside the spec (`<date>-<topic>.design/`). Name it when it sits elsewhere, or when the build must not go without it: a run refuses to start (`invalid_pipeline_inputs`) when a folder you name holds no `design.json`. Each task then carries the artboards it builds, and the spec review judges the build against them.
+- **`project`**: the tracker project (or parent ticket) that `to-issues` filled with slice-tagged issues linked by "blocked by" relations. Issues already done or cancelled are absorbed as landed. One labelled `grimoire:human-test` is a person's: the run never builds it, and nothing waits for it.
 - **`repos`**: the repositories the project touches, each with:
   - the agent that owns it;
   - its tags (for review-lens selection);
@@ -375,7 +376,10 @@ Report:
 - the draft PRs;
 - `autoMerge`: for each repo that opted in, whether its PR was queued (GitHub merges it once its required checks pass), merged already, refused, failed or held, with why. A PR not queued waits for a person;
 - `advisoryNotes`: what a person still has to look at. That is a minor or nit the three fix rounds could not clear, a repeated footprint precheck, or a harness finding. Every other finding was fixed, so an empty list is the normal outcome;
-- `followUps`: minor or nit findings on code the change does not touch, and harness findings the learning step did not fix (tagged `harness`). File them right after the run, with no approval step, as the pipeline runs unattended:
+- `humanChecks`: the steps only a person can do, which hydration took out of the issues it built. Put each one in the project's one `grimoire:human-test` issue, which blocks nothing. Create it when there is none;
+- `humanIssues`: the open issues a person tests. Name them: they are the user's to do;
+- `deferred`: the issues the run put off, with why. What depends on one waits, unless only a person's steps were left in it;
+- `followUps`: minor or nit findings on code the change does not touch, and harness findings the learning step did not fix (tagged `harness`). File them right after the run, with no approval step, as the pipeline runs unattended. In a factory run, the factory files them instead (its "Is it done?"), and builds them in its next batch:
   1. Look for each one first. A resumed run, or a second read-back of the same result, carries the same follow-ups again. Search the tracker's open issues and the PR's comments for one with the same `where` and issue text.
   2. A match is already filed: skip it, and name the existing issue instead.
   3. File each one left as one issue in the project's tracker: the finding, its `where`, the task and the persona that raised it. A follow-up tagged `harness` goes against the repository that holds the harness files (`grimoire.config.json`, `.claude/`).
@@ -455,6 +459,8 @@ When PRs shipped and none of the above holds, crystallize did not finish, and th
 
 Video out tells the run as a video, made from its files after the recap. Make it without asking for a factory run: the spec the run was built from carries the marker `<!-- grimoire:prototype <id> <variant> -->`. For any other run, make it only when the user asks.
 
+**A factory run first has to be done.** The end of a run is not the end of the feature. Go back to the factory skill's "Is it done?": it checks the issues, the spec and the screens, and builds what is missing in further batches. Step 1 below refuses until that check says done.
+
 1. Run `node <plugin root>/tools/reel/reel.mjs facts out --run <telemetry.dir>/<runId> --root <workspace>`.
    - Run it after the recap: the recap records the run's base, from `--base <baseBranch>`.
    - It writes `facts.json`, `skeleton.json` and `cards.json` to `<workspace>/.grimoire/reels/<runId>-out/`. Call that folder `<dir>`.
@@ -472,7 +478,7 @@ Video out tells the run as a video, made from its files after the recap. Make it
        - One subagent per frame, all in one message. Each gets the header and `skills/sigma/draw.md`, verbatim.
        - Group the lines by the file after `; artboard`. Frames that share one artboard go to one subagent, in turn: two writers never share a file. That is a page past the file cap, drawn on one sheet.
      - Then run step 1 once more with `--drawn` added. It captures nothing: it reads what the recapture found, and shows each frame as drawn. A frame still to draw stays a row.
-     - The recapture is a preview (`--preview`): at most a dozen states on one device, in minutes. The scenes follow its order.
+     - The recapture is a preview (`--preview`): a dozen states on one device and those the design names, in minutes. The scenes follow its order.
      - What the preview reached and did not capture is one row. The gate captures it before merge.
      - Each run with `--sigma` recaptures, so give it to one run only: the last one, whose facts go to the narrator.
      - So the first run goes without it. Then run step 1 once more with it: after the films when there are any, else right away. Then the model pass and `--drawn`, when it printed frames to draw.

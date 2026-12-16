@@ -1,6 +1,6 @@
 ---
 name: factory
-description: The dark factory, end to end. From an intent to a built feature, the owner decides twice, on two videos. Use when the user says "/grimoire:factory <intent>", "run the factory on", "pitch me A and B, then build the one I pick", "make video in for this prototype", or "video out for run <runId>". It prototypes A and B, makes video in, asks the owner to pick A, B or neither, plans and launches the build on the picked spec, then makes video out and opens the review page. Not for a prototype alone (prototype), a design review with the owner (roast), or a build from a spec and plan that already exist (orchestrate).
+description: The dark factory, end to end. From an intent to a built feature, the owner decides twice, on two videos. Use when the user says "/grimoire:factory <intent>", "run the factory on", "pitch me A and B, then build the one I pick", "make video in for this prototype", "is this run done", "finish this run", or "video out for run <runId>". It prototypes A and B, makes video in, asks the owner to pick A, B or neither, plans and launches the build on the picked spec, builds again until every issue, every line of the spec and every designed screen is done, and only then makes video out and opens the review page. Not for a prototype alone (prototype), a design review with the owner (roast), or a build from a spec and plan that already exist (orchestrate).
 ---
 
 # Factory
@@ -12,6 +12,8 @@ A thin skill that chains the steps grimoire already has. The owner decides twice
 
 Everything between runs without a question. The pick is the go.
 
+The end of a build run is not the end of the work. The factory builds in batches until a script says that everything is done ([Is it done?](#6-is-it-done)). Video out comes after that, never before.
+
 ## The chain
 
 | Step | What runs | Section |
@@ -20,11 +22,12 @@ Everything between runs without a question. The pick is the go.
 | 2 | Sigma's preview in each variant's worktree, over main's baseline | [The screens](#2-the-screens) |
 | 3 | Video in: facts, narrator, render, review page | [Video in](#3-video-in) |
 | 4 | The pick question; a hook records the answer | [The pick](#4-the-pick) |
-| 5 | `to-plan`, `to-issues` and `orchestrate` on the picked spec | [Build the pick](#5-build-the-pick) |
-| 6 | Video out, after the recap | [Video out](#6-video-out) |
-| 7 | The review page; notes routed by size | [Review](#7-review) |
+| 5 | `to-plan`, `to-issues` and `orchestrate` on the picked spec: the first batch | [Build the pick](#5-build-the-pick) |
+| 6 | The check: issues, spec, screens, leftovers. Each gap becomes an issue, and the next batch builds it | [Is it done?](#6-is-it-done) |
+| 7 | Video out, once the check says done | [Video out](#7-video-out) |
+| 8 | The review page; notes routed by size | [Review](#8-review) |
 
-"Video out for run `<runId>`" starts at step 6, for any finished run.
+"Is this run done", "finish this run" and "video out for run `<runId>`" start at step 6, for any finished run.
 
 ## 1. Prototype
 
@@ -160,13 +163,16 @@ Then read `docs/prototypes/<id>/pick.json`:
 
 ## 5. Build the pick
 
-1. Run `to-plan` on the picked spec, `docs/prototypes/<id>/<variant>-design.md`. The prototype's code is a reference, not the base. When the plan changes a repository the pick's report did not name, give its line then, the same way, and go on.
-2. Run `to-issues` on that plan.
-3. Run `orchestrate` on the spec and the plan. Its preview runs first and is saved, as always.
-4. Compare the two estimates, in minutes:
+1. **The design first.** The picked variant's screens are in `docs/prototypes/<id>/<variant>.design/`. They are what the build must match, pixel by pixel.
+   - When its `design.json` names a `canvas`, the owner may have edited it. Pull it, as the roast skill's "Pull before any further edit" says, and commit.
+   - With no such folder, `decisions.json` says why in `noScreens`. When it does not, draw the screens now, as the prototype skill's "Each variant's design" says.
+2. Run `to-plan` on the picked spec, `docs/prototypes/<id>/<variant>-design.md`. The prototype's code is a reference, not the base. When the plan changes a repository the pick's report did not name, give its line then, the same way, and go on.
+3. Run `to-issues` on that plan. The pick is its sign-off. Each issue names the artboards it builds. What only a person can test goes in one last issue, labelled `grimoire:human-test`, that blocks nothing.
+4. Run `orchestrate` on the spec and the plan, with `designPath: "docs/prototypes/<id>/<variant>.design"`. A folder that is not there then refuses the launch, instead of being lost. Its preview runs first and is saved, as always.
+5. Compare the two estimates, in minutes:
    - the preview's: the middle of `hours.low` and `hours.high`, times 60;
    - video in's: `bill.<variant>.minutes` in `<dir>/facts.json`.
-5. Decide:
+6. Decide:
 
    | The preview's estimate | Next |
    | --- | --- |
@@ -177,11 +183,119 @@ Then read `docs/prototypes/<id>/pick.json`:
 - The pick gate checks every launch on a prototype's spec. A refusal names the missing pick: go back to step 4.
 - Never launch on a variant the owner did not pick.
 
-## 6. Video out
+## 6. Is it done?
+
+A run that ended says only that the tickets of one launch landed. This step asks the rest, after every batch, and builds what is missing. Do its steps in this order: the next batch overwrites what they read.
+
+`<run>` is the run's folder, `<telemetry.dir>/<runId>`.
+
+### The check
+
+1. **Read the batch back.** Follow orchestrate's "Read the result back": save `<run>/result.json`, then the recap. Two parts of it wait: file no follow-up there, and make no video out.
+2. **Keep what it left:**
+
+   ```
+   node <plugin root>/scripts/done.mjs items --run <run> --root <workspace> > <run>/done/items.json
+   ```
+
+   Make the folder `<run>/done` first. It lists what must be judged: each line of the spec and of its delta, and the notes, follow-ups and concerns of every batch. When the picked spec builds on an earlier one that is not finished either, add `--also <that spec>`.
+3. **Compare the screens,** when the feature has a design folder. They are compared as they are after this batch, so capture them again.
+   - Check out the branch that holds the work: the run's branch, or the base once its PR merged.
+   - `node <plugin root>/scripts/design.mjs pair <folder> --hub <workspace>` lists the states to capture, in `states`. A new artboard is found by its `route`. When it says that it names no state or route, put the story the build added in its `state`, in `design.json`.
+   - Capture them: `sigma recapture --hub <workspace> --app <name> --preview --states <those ids>`, one capture at a time on the machine.
+   - Compare them: `node <plugin root>/scripts/design.mjs match <folder> <run>/done/screens --hub <workspace>`.
+   - With no Sigma in the project, take each screen's picture yourself, in the simulator or the browser, at the artboard's size and with its data. Save each as `<shots>/<Name>.png`, and give `--shots <shots>` in place of `--hub`. For a phone, add `--insets <top>,<bottom>`: the rows of the status bar and of the home indicator.
+4. **List the issues** in `<run>/done/issues.json`: every issue of the project as the tracker has it now, the closed ones and the person's tests included.
+
+   ```json
+   [{ "id": "LIB-12", "title": "Renew a loan", "state": "open", "labels": [], "blocks": ["LIB-14"] }]
+   ```
+
+   `state` is `open`, `done` or `canceled`. `blocks` lists the issues linked as blocked by this one.
+5. **Send the judge,** as one Agent call:
+   - `subagent_type: "general-purpose"`, `model: "opus"`;
+   - the prompt: a header naming the plugin root, the workspace, the spec (and each `--also`), `<run>/done/items.json`, each checkout with its branch, the design folder, `<run>/done/screens/match.json`, `<run>/done/ledger.json` and `<run>/done/judged.json`, then `<plugin root>/skills/factory/judge.md`, verbatim.
+
+   Say nothing in the header about what you think is done.
+6. **Ask the script:**
+
+   ```
+   node <plugin root>/scripts/done.mjs check --run <run> --root <workspace> --code <checkout> [--code <checkout>]… [--design <folder>]
+   ```
+
+   | Exit | It means | Next |
+   | --- | --- | --- |
+   | 0 | Done: every issue, every line of the spec, every designed screen, every leftover. | Step 7. |
+   | 1 | Not yet. Each open point is listed with its key. | The next batch, below. Ask nothing. |
+   | 2 | It cannot say: a file is missing, or older than the batch. It names the step to run. | Run that step, then check again. |
+   | 3 | Only stuck points are left: each one survived two batches. | Ask the owner, below. |
+
+The script decides, never you. Do not write `judged.json` or `done.json` yourself.
+
+### The next batch
+
+Every open point becomes work. File it without asking: the pick covers it.
+
+1. **First, the judge's own slips.** A point that says the judge did not answer, or that its evidence does not exist, is no gap yet. Send the judge again, once, with those ids. Then check again.
+2. **Take each point by its key:**
+
+   | Its key | What to do |
+   | --- | --- |
+   | `issue-…`, `task-…`, `ungated-…` | Nothing to file: the next launch builds it. |
+   | `halt` | Settle what the halt names first, as orchestrate's "How to read a halt's `kind`" says. |
+   | `spec-…`, `screen-…`, `note-…`, `followup-…`, `concern-…`, `found-…` | An issue in the run's project. |
+   | `contract` | An issue for the side that is wrong. |
+   | `human-…`, or a spec line only a person can check | A step in the project's one `grimoire:human-test` issue. Create it when there is none. |
+   | `blocks-…` | Remove that link in the tracker. |
+
+3. **Write each issue** as `to-issues` says: what is missing and where (`path:line`), the line of the spec or the artboard, what success looks like, its files, its blockers, and the next slice number.
+   - Look for an open issue that already says it, and use that one.
+   - Points that touch the same files go in one issue, when it stays small enough for one task.
+   - A `screen-…` issue names the artboard, its state, and each part that differs, from `<run>/done/screens/match.json`.
+4. **Record each one,** so the point closes with its issue: `node <plugin root>/scripts/done.mjs filed --run <run> <key> <issue id>`.
+5. **An edge case the judge found joins the spec,** as a last line of its "Edge cases" section. It is then judged like every other line. When it needs a decision the spec does not hold, settle it on the prototype skill's ladder, and write the answer and its source beside it.
+6. **A gap too big for a few issues** (a new screen, a change to stored data, a part of the spec no slice covered) is a batch of its own. Run `to-plan` on that part of the spec, then `to-issues`, in the same project.
+7. **Launch again,** with `orchestrate`, on the same spec, plan, project and `designPath`:
+   - the same `runId`, with the `resumeState` read fresh from `<run>/run.json`, so only the new issues are built;
+   - `maxReplans` set to the checkpoint's `replansUsed` plus 3, so a batch does not start with its replans spent;
+   - the preview first, saved. Say its estimate in one line and go on: the 1.5 times rule is for the first batch only.
+
+   What to do with each repository's pull request:
+
+   | Its PR | Next batch |
+   | --- | --- |
+   | open, not queued | The same branch. The loop adds the new work to the PR at its gate. |
+   | queued to merge | Never push to it. GitHub merges it when CI is green: wait for that, then read the next row. When its CI fails, the failure is work of this batch. |
+   | merged | Close its issues in the tracker first, as done. Then give that repository a new branch: `repos[].runBranch` set to the last one with `-2`, then `-3`. |
+
+   Never wait for a person to merge.
+8. **When the batch ends, start this step again** from "The check".
+
+From the fourth batch on, a new minor note or a new edge case holds nothing: the check lists it "for later", and the report names it.
+
+### When only stuck points are left
+
+Two batches tried, and each point is still there. Another one would buy the same failure. Ask the owner once, with AskUserQuestion, one question per point (at most four at a time): what it is, what was tried, and your recommendation. The answers are:
+
+- **Build it another way:** write what the owner says in its issue, and run the next batch.
+- **Leave it out:** write it in the spec's "Non-goals", with the date. For a screen, correct the artboard. Then check again: the judge finds it there.
+- **I will do it:** it is a step of the `grimoire:human-test` issue.
+
+A halt of kind `budget` is the owner's too: the cap is theirs. Say what is left and what it would cost.
+
+### What never counts as done
+
+- An issue closed or cancelled to empty the list. Close one only when its work is in the code, or merged.
+- An `ignore` box added so that a screen matches. Only what the app does not control has one.
+- A check nobody could run. Say what stopped it, and fix that.
+
+## 7. Video out
+
+Only once step 6 says done. `reel facts out` asks `done.json` itself, and refuses a factory's run that is not done, or that went on since its last check. Then go back to step 6, never around it. `--unfinished` is for an owner who asks, in words, to see the run as it stands. The video's last chapter then says first that it is not finished.
 
 Follow orchestrate's "Last, video out" section. The picked spec carries the marker `<!-- grimoire:prototype <id> <variant> -->`, so orchestrate makes video out without asking.
 
-For "video out for run `<runId>`", run that section on the run's folder, `<telemetry.dir>/<runId>`.
+For "video out for run `<runId>`", run step 6 on that run first when it is a factory's, then that section on its folder, `<telemetry.dir>/<runId>`.
 
 - With Sigma, give facts out `--design docs/prototypes/<id>/<variant>.design`, the picked variant's design folder.
 - Facts out then writes the changes canvas into it, under `changes/`. Each changed screen has main's drawing, the branch's, and what changed outlined.
@@ -189,7 +303,7 @@ For "video out for run `<runId>`", run that section on the run's folder, `<telem
 - The video's frames are drawn from that canvas while it renders. No picture is kept.
 - Publish `changes/` only when the owner asks, as in "show me the changes". Then follow roast's "Publish it, only when the owner asks" on that folder, and give the link. Never publish it unasked.
 
-## 7. Review
+## 8. Review
 
 1. Start `reel serve --root <workspace>` in the background, if it is not running. Give the owner its URL.
 2. The owner watches by chapter and leaves notes. They save to `.grimoire/reels/<runId>-out/notes.json`.
@@ -203,13 +317,16 @@ For "video out for run `<runId>`", run that section on the run's folder, `<telem
    | An item under "What was added", marked keep | Nothing to do. |
    | An item under "What was added", marked remove | An issue to remove it, as for a functional note. |
 
-   - Show the issues you would file, and file them on the owner's yes.
+   - Show the issues you would file, and file them on the owner's yes. That yes covers building them: they are the next batch (step 6), then a new video out.
    - A note that fits no row is the owner's call: ask.
    - In a repo with `autoMerge: "all"`, the run queued its PR's merge (orchestrate's `autoMerge` result). It may have merged before the owner watches. The notes are then follow-up issues on what shipped; say which PRs merged.
 
 ## Rules
 
-- Ask the owner only three things: the pick, an estimate over 1.5 times video in's, and the issues to file from the review.
+- Ask the owner only four things: the pick, an estimate over 1.5 times video in's, what to do with points two batches could not close, and the issues to file from the review.
+- **Never say that the feature is done,** and make no video out, before `done.mjs check` exits 0. "The run drained", "every ticket landed" and "the PR is ready" are not done.
+- Never stop between two batches. A report goes to the owner in a line or two, and the next batch starts.
+- Nothing waits for a person but the person's own tests, in their own issue, which holds nothing.
 - Explore before asking; don't guess. A fact in the docs, the code or the files is looked up, never asked.
 - The prototype branches are never merged, never pushed, and deleted only on the owner's yes.
 - Never edit the pick hooks, the guard, or `pick.json`.
@@ -221,7 +338,10 @@ Factory: <intent>
 Prototype: docs/prototypes/<id> · A <built>/<slices> · B <built>/<slices> | no B
 Video in: <dir>/video-in.mp4 · review page <URL>
 Pick: a | b | neither (<notes>) | not yet
-Build: run <runId> · estimate <preview> vs video in <minutes> min · executed | stopped: <why>
+Build: run <runId> · estimate <preview> vs video in <minutes> min · <n> batches | stopped: <why>
+Done: yes: <n> issues, <n> lines of the spec, <n> screens match | not yet: <n> points open (<why each is>)
+For you to test: <the human-test issue and its steps> | nothing
+For later: <the minor notes left after the third batch> | none · Not compared: <each ignore box and why> | none
 Merge: <repo> merged | queued | refused, failed or held: <why> | its PR waits for a person (autoMerge off) | not run yet
 Video out: <path> | not yet
 Notes: <n> routed (<issues> issues, <roasts> roasts) | none

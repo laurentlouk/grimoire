@@ -126,6 +126,18 @@ It replaces the earlier report.
 
 **Never edit the delta yourself.** Once your task lands, the loop appends the changes you kept, and the PR lists every change, planned or not.
 
+## Screens (only when the header has that section)
+
+The owner approved these screens as drawn. The drawing is the requirement, not an inspiration. Once the project is built, each screen is captured and compared with its artboard, pixel by pixel.
+
+1. **Draw them first.** Run the header's command, and look at each picture. Then read the artboard's HTML: it holds every size, space, colour, radius and word.
+2. **Build what is drawn:** each element, in its order, with its own copy, its size, its spacing, its weight, its icon and its colour. Take the values from the app's own tokens and components when they give the same result. When none does, use the drawn value and say so in `concerns`.
+3. **Add nothing that is not drawn,** and leave nothing out. An element you think is missing is a `concerns` entry, never an addition.
+4. **Make the state reachable.** The state the header names (a story, a route with a fixture) shows the artboard's own data: the same names, amounts and dates. Add that story or fixture when there is none, and name it in your summary. Without it, nothing can compare the screen.
+5. **Check it yourself before you return.** Read your code beside the artboard once more, element by element.
+
+A state the spec asks for and no artboard draws (an error, an empty list, a long name) follows the nearest artboard: the same components and the same spacing.
+
 ## Parallel lane (only when the header says PARALLEL LANE)
 
 Other implementers are working in the shared checkout RIGHT NOW.

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.130.0 — The factory is done when everything is, and builds the screens as they were drawn
+
+A factory run built its tickets, marked its pull request ready and made its video. The owner then finished the feature by hand. A ticket the review had added was still open, two pages of the spec had no ticket, and nine notes were left. The screens were not the ones approved. Each ticket also held one step only a person can do, so the loop put it off, with everything behind it.
+
+- **Done is a script's answer** (`scripts/done.mjs`). It reads the tracker's issues, every line of the spec and of its delta, every designed screen, and what each batch left: notes, follow-ups, concerns. One open point and it is not done. An agent that did not build the feature judges the spec, line by line (`skills/factory/judge.md`). Each of its answers cites a `path:line`, and the script opens it.
+- **What is open gets built.** The factory files an issue for each gap, edge cases the judge found included, and launches the loop again on the same project. It asks nothing between batches. It asks only about points that two batches could not close.
+  - From the fourth batch on, a new minor note is reported and holds nothing. Without that, a review always finds one more.
+- **The build gets the drawn screens.** The loop looks for the design folder beside the spec, or at `designPath`. Each task carries the artboards it builds. The implementer is told to build them exactly, and the spec reviewer judges against them. A `designPath` that is not there refuses the run.
+- **Each built screen is compared with its drawing, pixel by pixel** (`design.mjs match`). It leaves out what two text engines draw differently, and catches a radius, a point of spacing or a missing icon. What the app does not control is named in `design.json` as an `ignore` box, with its reason.
+- **A step only a person can do blocks nothing.** The loop builds the rest of the issue and returns the step in `humanChecks`. `to-issues` puts every such step in one last issue, labelled `grimoire:human-test`. The loop never takes it, and nothing waits for it.
+- **No video before done.** `reel facts out` refuses a factory's run whose check is missing, open or older than the run. `--unfinished` is for an owner who asks to see it as it stands.
+- **A prototype with no drawn screens is refused** by `prototype.mjs check`, unless `noScreens` in `decisions.json` says why nothing a user sees changes. An older prototype with neither is refused too: draw its screens, or add the line.
+- **Sigma's preview takes every state a design names,** past its cap. A designed screen left out could never be compared.
+
+Tests: `npm run test:factory` runs the five files behind these rules in eight seconds, in a CI job of its own. New are `scripts/done.test.mjs`, `scripts/design-match.test.mjs` and `workflows/tests/factory-done.test.mjs`, with new cases in `scripts/prototype.test.mjs`, `tools/reel/tests/facts-out.test.mjs` and `tools/sigma/tests/reach.test.mjs`, red on 0.129.0's code. The new cases in the skills' evals have not been run against a model.
+
 ## 0.129.0 — The factory says up front whether its build will merge by itself
 
 The loop can merge a run's PR with no one there (`autoMerge: "all"`, once the required CI checks pass). It is off by default, and it refuses a branch that requires no check. The factory never said so: a build could run to its end and stop at a PR its owner thought would merge.

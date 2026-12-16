@@ -28,7 +28,9 @@ export type Role = 'today' | 'new' | 'changed'
  * says when the app canvas's hash moved on.
  */
 export type TodaySource = { artboard: string; treeHash: string }
-export type BoardMeta = { role: Role; state: string | null; route: string | null; source?: TodaySource }
+/** A box of an artboard the app does not control (a map, a photo, a live number), in its pixels, and why: `match` leaves it out. */
+export type IgnoreBox = { x: number; y: number; w: number; h: number; why: string }
+export type BoardMeta = { role: Role; state: string | null; route: string | null; source?: TodaySource; ignore?: IgnoreBox[] }
 /** The canvas a folder was last synced with: its slug, its version, and each canvas file's sha256 then (git's form). */
 export type CanvasRecord = { slug: string; version: string; synced: Record<string, string> }
 /**
@@ -157,6 +159,11 @@ const SHA256 = /^[0-9a-f]{64}$/
 /** The end of the fault of a today artboard with no source: `design.mjs today` fills it, so it reads past it. */
 export const UNSOURCED = 'a today artboard is copied from the app canvas: fill it with design.mjs today'
 
+/** A box of an `ignore` list: whole numbers of pixels or not, never negative, with a size and a reason. */
+const isIgnoreBox = (box: unknown): box is IgnoreBox => isRecord(box)
+  && ['x', 'y', 'w', 'h'].every((key) => typeof box[key] === 'number' && Number.isFinite(box[key]) && (box[key] as number) >= 0)
+  && (box['w'] as number) > 0 && (box['h'] as number) > 0 && typeof box['why'] === 'string' && box['why'].trim() !== ''
+
 /** design.json checked against D2's shape; `boards` are the index's artboards, null when the index is broken. */
 export function readSidecar(raw: unknown, boards: ReadonlySet<string> | null): { sidecar: Sidecar | null; faults: string[] } {
   const fault = (why: string): string => `${SIDECAR_FILE}: ${why}`
@@ -203,6 +210,10 @@ export function readSidecar(raw: unknown, boards: ReadonlySet<string> | null): {
     else if (!isRecord(source) || typeof source['artboard'] !== 'string' || !source['artboard'].endsWith('.dc.html') || typeof source['treeHash'] !== 'string' || source['treeHash'] === '') {
       faults.push(fault(`${where}: source must be { artboard: <the app canvas's .dc.html, from the hub>, treeHash }`))
     }
+    const ignore = meta['ignore']
+    if (ignore === undefined) continue
+    if (meta['role'] === 'today') faults.push(fault(`${where}: a today artboard is not compared: only a new or changed one has an ignore`))
+    else if (!Array.isArray(ignore) || ignore.length === 0 || !ignore.every(isIgnoreBox)) faults.push(fault(`${where}: ignore must list boxes { x, y, w, h, why }, each with a size and why the app does not control it`))
   }
   return { sidecar: faults.length === 0 ? (raw as Sidecar) : null, faults }
 }

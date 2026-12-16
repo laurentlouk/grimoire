@@ -470,6 +470,7 @@ once spent 6.4 of its 9.2 hours waiting on a 30-second hook before every command
 | ----- | ------- | ------- |
 | `root` | — | the workspace root, an absolute path (`/grimoire:orchestrate` passes it); see below |
 | `deltaPath` | beside the spec | the design's delta, what it changes in stored data (below) |
+| `designPath` | beside the spec | the design's screens, a folder of artboards (below, "The drawn screens, and a person's tests") |
 | `memoryDir` | `memory` | `harness.md` + `agents/<agent>.md` |
 | `runsDir` | `runs` | where run ledgers are written: on the branch `harness/run-<date>-<slug>`, cut from the remote's default branch and pushed to it |
 | `briefsDir` | `workflows/briefs` | where the dispatch briefs live |
@@ -1974,6 +1975,41 @@ unplanned and unacknowledged until the owner acknowledges them (`graph.mjs serve
 copies the delta's `architecture` changes with its `data` ones. `delta-append.mjs` routes an
 architecture target to the delta's `architecture` list.
 
+## The drawn screens, and a person's tests
+
+A run once built a feature from a spec whose screens its owner had approved, and no agent was ever
+told that they exist. Its issues each held one step only a person can do, so it put them off whole,
+and everything behind them never ran. Hence two rules.
+
+**The design reaches whoever builds and judges a screen.** The artboards sit beside the spec, at
+`docs/specs/<date>-<topic>.design/`, or at `designPath`.
+
+1. The index says whether the folder holds a `design.json` (`designFound`). None is normal: the run
+   goes on without screens. A `designPath` given by name and not found refuses the run
+   (`invalid_pipeline_inputs`).
+2. The hydration gives each task its `screens`: the new and changed artboards it builds, each with its
+   state or its route. The replanner never sees the design, so a revised task keeps the screens of
+   the one it replaces.
+3. The implementer gets a Screens section: each artboard, and the command that draws them. It builds
+   each one exactly as it is drawn, in a state that shows the artboard's own data.
+4. The spec reviewer gets the same section. A difference is a major, `class: design-deviation`.
+
+The run captures no screen itself: its lanes cannot share a simulator. The comparison, pixel by
+pixel, is `design.mjs match`, after the run.
+
+**A step only a person can do holds nothing.**
+
+| What the issue holds | What the run does | What depends on it |
+| --- | --- | --- |
+| The label `grimoire:human-test` | never takes it, and lists it in `humanIssues` | runs |
+| Something to build, and a person's step | builds it, the step in `humanChecks` | runs once it lands |
+| Nothing but a person's steps | `deferred`, the steps in `humanChecks` | runs |
+| Work that is impossible unattended | `deferred` | waits |
+
+The result is one launch's. Whether the feature is done is another question: `scripts/done.mjs`
+answers it from the run folder, and the factory launches again until it says yes
+(`skills/factory/SKILL.md`, "Is it done?").
+
 ## The decision journal
 
 Every decision is an event.
@@ -2326,6 +2362,8 @@ The result holds these fields.
 - `blocked`: never ran.
 - `alreadyDone`: absorbed.
 - `deferred`.
+- `humanChecks` (`[{task, repo, check}]`): the steps only a person can do, taken out of the issues.
+- `humanIssues` (`[{id, repo, title}]`): the open issues a person tests. The run built none.
 - `resumedLanded`: tasks absorbed from an earlier session, verified on the run branch, each with
   `source: 'checkpoint' | 'pr'`.
 - `advisoryNotes`: what a person still has to look at. That is a minor/nit finding the fix rounds
@@ -2392,6 +2430,8 @@ The result holds these fields.
   - every change to stored data the implementers reported,
     `{task, repo, target, op, kept, reason, delta}`;
   - the kept ones no ship or seal could add to the delta, to add by hand or on the next run.
+- `inputs` (`{specPath, planPath, project, designPath}`): what the run was built from. `designPath` is
+  null when the design has no screens.
 
 A preview returns the plan instead (see "Previews by default").
 

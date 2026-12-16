@@ -10,7 +10,7 @@ For each issue, return one task:
 
 - `id`: the tracker identifier EXACTLY as listed (e.g. PROJ-123). NEVER a plan-style slice.task number like 1.1: the scheduler matches on it. Repeat it in `ticket`.
 - the owning repo and its agent, both from the table in the header;
-- `taskText`: the FULL issue body, verbatim;
+- `taskText`: the FULL issue body, verbatim, but for a step only a person can do (below);
 - the files it touches, and its success criteria;
 - its `slice`/`sliceLabel`, as listed;
 - `order`: its topological position within its repo;
@@ -40,9 +40,25 @@ Deploy-ordering language in an issue ("the service must ship before the client",
 - Carry the ordering constraint into `successCriteria`, so the PR body states it loudly.
 - Do NOT defer for it.
 
-Set `deferred=true` (with `deferredReason`) ONLY when the issue's own acceptance criteria are impossible to satisfy unattended, even against local or mocked dependencies (a store submission, a manual third-party step).
-
 An acceptance demo that would be MORE convincing against a deployed dependency is a concern to report with DONE_WITH_CONCERNS, not a deferral.
+
+## A step only a person can do never holds the issue
+
+An issue may ask for a step no agent can do: a payment with a real card, a store submission, a look at a physical device, a third party's form. One such step is no reason to put the issue off.
+
+1. Put each such step in `humanChecks`, as one sentence a person can follow. It is tested once, at the end, in an issue of its own.
+2. Leave it out of `taskText` and `successCriteria`.
+3. Build everything else the issue asks for, tested at its own seams. State in `taskText` what stands in for the person: a fake, a sandbox, a recorded answer.
+
+Set `deferred=true` (with `deferredReason`) ONLY when nothing is left to build:
+
+| What is left | `deferred` | `humanChecks` | What depends on it |
+| --- | --- | --- | --- |
+| Something to build, even behind a fake | `false` | the person's steps, or `[]` | runs once it lands |
+| Nothing but a person's steps | `true` | those steps | runs now |
+| Work that is impossible unattended, and that later code needs | `true` | `[]` | waits |
+
+The last row is rare. Name in `deferredReason` what is missing and why no fake can stand in for it.
 
 ## The design's delta (only when the header names it)
 
@@ -58,6 +74,19 @@ Copy each as `{id, op, target, why}`, verbatim, nothing paraphrased. Use `[]` wh
 An issue or the plan may name a change the delta does not hold. Never invent its entry: leave it out of `deltaChanges`, and report it in `inputNotes` when the issue and the plan still say what to build.
 
 The implementer builds them and reports the state of each. The changes of other slices are not its business.
+
+## The design's screens (only when the header names them)
+
+The approved design is a folder of artboards beside the spec. Its `design.json` lists each one under `boards`: a file, its `role`, and the `state` or the `route` it shows.
+
+Give each task, in `screens`, every artboard of role `new` or `changed` it builds, whole or in part:
+
+- those its issue names (`to-issues` lists them);
+- and those that show what the issue builds, when it names none.
+
+Copy `file`, `state` and `route` as `design.json` gives them. A `today` artboard is the app as it is: leave it out. Use `[]` when the task touches no screen.
+
+An artboard is part of the requirement. When the issue's words and the drawing differ, the drawing says how it looks and the spec says what it does. Report the difference in `inputNotes`.
 
 ## Route each task: agent × model (you are the selector)
 

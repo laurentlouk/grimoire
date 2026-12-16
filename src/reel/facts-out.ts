@@ -2,7 +2,7 @@
 // script, never a model), skeleton.json (the storyboard with every data field filled and the words
 // empty, for the narrator) and cards.json (every item under its chapter, for the review page).
 //
-//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]
+//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]
 //      → <root>/.grimoire/reels/<runId>-out/{facts,skeleton,cards}.json (root: the cwd by default; the
 //        recap: <root>/.grimoire/changes/<runId>/recap.json when it exists). Each item keeps its cause
 //        and the file it came from. What the run folder lacks (result.json, preview.json, the recap,
@@ -13,8 +13,10 @@
 //        printed (`reel: to draw:`): once the model pass drew it, --drawn writes the canvas and the
 //        facts again from the frames as drawn, and captures nothing. When the recap holds the run's
 //        design, the chapter opens on each designed screen beside what was built (designed.ts, spec
-//        2026-12-09 D9), a state the capture lacks shown missing. Exit 0 when written, 2 on a bad
-//        call or a folder that is no run.
+//        2026-12-09 D9), a state the capture lacks shown missing. A factory's run is told once its
+//        feature is done (scripts/done.mjs check, spec 2026-12-16-factory-done D15): before that it is
+//        refused, unless --unfinished, which says in the video that it is not. Exit 0 when written, 1
+//        when the feature is not done, 2 on a bad call or a folder that is no run.
 //
 // The classification (spec D10) is outFacts, one pure function of the folder as read. Each task's
 // start and end are its implementer's first and last message (its impl and fix dispatches, from the
@@ -28,7 +30,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { dirname, join, resolve } from 'node:path'
 import { flowClipScenes, flowOutside, flowRead, flowSeeItRun, flowShell } from './flows.ts'
 import type { FlowFacts } from './flows.ts'
-import { RUN_FILES, readJsonObject, readRunFolder, shownPath } from './run-folder.ts'
+import { RUN_FILES, notDone, readJsonObject, readRunFolder, shownPath } from './run-folder.ts'
 import type { Json, LandedRecord, RunFolder } from './run-folder.ts'
 import { designedScenes, readDesigned } from './designed.ts'
 import type { DesignedItem, DesignedPair } from './designed.ts'
@@ -511,7 +513,7 @@ function tasksOf(f: RunFolder): OutTask[] {
  */
 export function outFacts(
   f: RunFolder,
-  { flows = null, screens = sigmaNotGiven(), drawings = [], designed = [] }: { flows?: FlowFacts | null; screens?: readonly SigmaItem[]; drawings?: readonly DrawingRead[]; designed?: readonly DesignedItem[] } = {},
+  { flows = null, screens = sigmaNotGiven(), drawings = [], designed = [], unfinished = null }: { flows?: FlowFacts | null; screens?: readonly SigmaItem[]; drawings?: readonly DrawingRead[]; designed?: readonly DesignedItem[]; unfinished?: string | null } = {},
 ): OutFacts {
   const items: OutItem[] = []
   // each item's id is given once its group is in order, at the end
@@ -734,6 +736,7 @@ export function outFacts(
     }
   }
   // ordered by what each one needs from the owner: the decisions first, then the pull requests, then the rest
+  if (unfinished) push('call', 'unfinished', { text: 'The feature is not done: finish it, or drop what is open', cause: unfinished, from: 'done/done.json' })
   if (needsAttention.length) push('call', 'decide', { text: `Decide on ${needsAttention.map((n) => n.id).join(', ')}: resume, replan or drop`, from: needsAttention[0]!.from })
   if (halt) push('call', 'resume', { text: "Fix the halt's cause, then resume the run", cause: haltCause(halt.reason, halt.kind), from: halt.from, seq: halt.seq })
   const theN = (n: number, one: string, many: string) => (n === 1 ? `the ${one}` : `the ${n} ${many}`)
@@ -1036,22 +1039,23 @@ const writeJsonAtomic = (file: string, value: unknown): void => {
   renameSync(`${file}.part`, file)
 }
 
-export const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]'
+export const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]'
 
 /** `reel facts out …` (argv after `facts out`). `wait`: the wait on the machine before a recapture. Resolves to the exit code. */
 export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(), log = (line: string) => process.stderr.write(`${line}\n`), wait }: { cwd?: string; log?: (line: string) => void; wait?: () => Promise<number | null> } = {}): Promise<number> {
   const opts: Record<string, string> = {}
-  let drawn = false
+  const switches = new Set<string>()
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]!
     const value = argv[i + 1]
-    // --drawn is a switch: the frames the model pass drew since the last facts out with --sigma
-    if (flag === '--drawn') {
-      if (drawn) {
-        log(`reel: --drawn is given twice\nusage: ${FACTS_USAGE}`)
+    // --drawn: the frames the model pass drew since the last facts out with --sigma; --unfinished: the
+    // owner asked for the video of a factory's run that is not done
+    if (flag === '--drawn' || flag === '--unfinished') {
+      if (switches.has(flag)) {
+        log(`reel: ${flag} is given twice\nusage: ${FACTS_USAGE}`)
         return 2
       }
-      drawn = true
+      switches.add(flag)
       i -= 1
       continue
     }
@@ -1081,6 +1085,7 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
     log(`reel: --design is read with --sigma: the changes canvas comes from Sigma's recapture\nusage: ${FACTS_USAGE}`)
     return 2
   }
+  const drawn = switches.has('--drawn')
   if (drawn && !design) {
     log(`reel: --drawn is read with --sigma and --design: it draws the changes canvas again from the frames the model pass drew\nusage: ${FACTS_USAGE}`)
     return 2
@@ -1095,6 +1100,11 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
   } catch (error) {
     log(`reel: ${(error as Error).message}`)
     return 2
+  }
+  const unfinished = await notDone(resolve(cwd, opts['--run']), root)
+  if (unfinished && !switches.has('--unfinished')) {
+    log(`reel: the feature this run was built for is not done, so there is no video out yet: ${unfinished}. Finish it (the factory skill, "Is it done?"). --unfinished makes the video all the same, when the owner asks for it`)
+    return 1
   }
   const dir = outDir(root, folder.runId)
   // a clip filmed before the run's last landing shows the app as it was: landed.jsonl's time says when
@@ -1113,7 +1123,7 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
   // the design's screens, beside what was built: paired again after the recapture when a hub is given
   // (with no recap, readDesigned still removes an earlier run's designed/)
   const designed = readDesigned(folder.recap ? (recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json')) : null, { reelDir: dir, root, hub })
-  const facts = outFacts(folder, { flows, screens, drawings, designed })
+  const facts = outFacts(folder, { flows, screens, drawings, designed, unfinished })
   const { skeleton, placed } = outStoryboard(facts, drawingSvgs(drawings))
   const cards = outCards(facts, skeleton, placed)
   mkdirSync(dir, { recursive: true })

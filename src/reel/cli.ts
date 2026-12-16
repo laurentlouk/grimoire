@@ -33,7 +33,7 @@
 //  node tools/reel/reel.mjs film ios --project <path> --scheme <name> --test <flow test> --device <name> --out <clip.mp4>
 //      → a native iOS app's user flow, filmed on the simulator while its UI test replays it (film.ts).
 //
-//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder>]
+//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]
 //      → video out's facts.json, skeleton.json and cards.json, from a finished run (facts-out.ts). With
 //        --sigma, its screens come from Sigma's recapture on the run branch (sigma-screens.ts), after
 //        the wait on the machine and on Sigma's gate lock: the changes canvas, written into the design

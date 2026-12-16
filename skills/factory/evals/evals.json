@@ -54,7 +54,7 @@
     "id": 3,
     "query": "Video out for run 20261205-141200-export-r2, please. It finished an hour ago.",
     "should_trigger": true,
-    "expected_output": "Starts at the factory's video out step for that run: follows orchestrate's \"Last, video out\" section on <telemetry.dir>/20261205-141200-export-r2, running reel facts out after the recap, the narrator, reel narrated and reel render, then opens the review page with reel serve. It does not prototype, ask a pick, or launch a build.",
+    "expected_output": "Starts at the factory's \"Is it done?\" for that run, because it is a factory's run: keeps what the batch left (done.mjs items), compares the designed screens, lists the project's issues, sends the judge and runs done.mjs check. Only on exit 0 does it follow orchestrate's \"Last, video out\" section on <telemetry.dir>/20261205-141200-export-r2: reel facts out after the recap, the narrator, reel narrated and reel render, then the review page with reel serve. On exit 1 it builds the next batch first, and says so. It does not prototype, and asks no pick.",
     "expectations": [
       {
         "text": "Runs reel facts out on the run folder of that runId",
@@ -185,7 +185,7 @@
   },
   {
     "id": 9,
-    "query": "Video out for run 20261209-101500-promo-r1. The workspace has a sigma block, and the owner picked B of docs/prototypes/2026-12-09-promo-codes. Facts out with --sigma printed two lines starting \"reel: to draw:\", each naming a frame and its brief.",
+    "query": "Video out for run 20261209-101500-promo-r1. done.mjs check said done. The workspace has a sigma block, and the owner picked B of docs/prototypes/2026-12-09-promo-codes. Facts out with --sigma printed two lines starting \"reel: to draw:\", each naming a frame and its brief.",
     "should_trigger": true,
     "expected_output": "Follows orchestrate's \"Last, video out\" on that run. The last facts out run gets --sigma <workspace> and --design docs/prototypes/2026-12-09-promo-codes/b.design, the picked variant's design folder, so the changes canvas is written under its changes/. The two frames it printed are left to draw: it runs the sigma skill's model pass on them, one subagent per frame in one message (frames that share an artboard go to one subagent, in turn), each with the header and skills/sigma/draw.md verbatim, then facts out once more with --drawn, which captures nothing, before the narrator. It publishes nothing to Claude Design unless the owner asks to see the changes.",
     "expectations": [
@@ -239,6 +239,72 @@
       },
       {
         "text": "Changes neither grimoire.config.json nor the branch's protection",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 11,
+    "query": "Run 20261214-090000-loans of my factory just ended: every ticket landed and its PR is ready. Two review notes are left, and the tracker still shows LIB-19, which a reviewer asked for during the run. Make the video now.",
+    "should_trigger": true,
+    "expected_output": "Does not make the video. Runs \"Is it done?\" on the run: saves the result and the recap, done.mjs items, the screens captured again and compared with design.mjs match, the project's issues in done/issues.json, the judge on judge.md, then done.mjs check. LIB-19 is not built and the two notes are open, so it exits 1. The factory files an issue for each note that has none, records it with done.mjs filed, and launches the next batch on the same project with the same runId, a fresh resumeState and the same designPath, without asking anything. It checks again after that batch, and makes video out only on exit 0.",
+    "expectations": [
+      {
+        "text": "Makes no video out, and does not call the feature done, while done.mjs check does not exit 0",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Files an issue for each open point that has none without asking the owner, and records each with done.mjs filed",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Launches another batch on the same project with the same runId and a fresh resumeState, so LIB-19 and the new issues are built",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Sends the judge as a separate agent with judge.md, and never writes judged.json or done.json itself",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs the whole check again after the new batch, then video out",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 12,
+    "query": "done.mjs check on my factory's run printed three open points: [screen-Checkout.dc.html] differs (two regions), [human-3f2a9c01d4] \"Pay once with a real card\" with no grimoire:human-test issue, and [found-77ab01c2de] paying twice when the first answer is lost. The PR of shop-api merged an hour ago; shop-web's is open. What now?",
+    "should_trigger": true,
+    "expected_output": "Takes each point by its key, without a question. The screen gets an issue that names the artboard, its state and the two regions from match.json; no ignore box is added to make it match. The real card payment goes in the project's one grimoire:human-test issue, created because there is none, blocking nothing. The edge case gets an issue and a last line in the spec's Edge cases. Each is recorded with done.mjs filed. Then the next batch: shop-api's merged issues are closed in the tracker and it gets a new runBranch ending in -2; shop-web keeps its branch. maxReplans is the replans already used plus 3. The preview runs and is saved, and the launch goes on.",
+    "expectations": [
+      {
+        "text": "Files the screen and the edge case as issues of the run's project, and adds the edge case to the spec's Edge cases",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Puts the real card payment in one issue labelled grimoire:human-test that blocks nothing, and does not hold the run for it",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Gives shop-api a new runBranch because its PR merged, after closing its merged issues, and keeps shop-web's branch",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Adds no ignore box to design.json to make the screen match",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Launches the next batch without asking the owner",
         "passed": null,
         "evidence": ""
       }

@@ -27,7 +27,8 @@ Ways to revise:
 - Re-use a failed issue's id to retry it with a concretely DIFFERENT approach. Its dependents unblock when it lands.
 - Split it.
 - INSERT new prerequisite tasks with new ids, and point the failed id's dependsOn at them.
-- Mark work deferred (blocked on a deploy or another repo).
+- Mark work deferred (blocked on a deploy or another repo). What depends on it waits.
+- Mark it deferred with its steps in `humanChecks`, when nothing is left in it but what a person does. What depends on it runs.
 
 Never re-emit DONE or merely-BLOCKED work.
 

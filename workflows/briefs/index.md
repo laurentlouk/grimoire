@@ -19,6 +19,8 @@ docs/plans/x.md does not exist — run to-plan first". NEVER invent an index fro
 
 When the header names the design's delta (beside the spec), return `deltaFound`: true when that file exists, false when it does not. A design that changes no stored data has none: its absence is never an input problem.
 
+When the header names the design's screens, return `designFound`: true when that folder holds a `design.json`, false when it does not. Report it as it is, and never as an input problem: the run decides.
+
 ## Then return the SLICE INDEX — lightweight, NO issue bodies
 
 Use your tracker's tool or MCP (Jira, Linear, GitHub Issues, or whatever this project uses). List ALL slice-tagged issues for the project: the WHOLE project, however many slices it has.
@@ -30,6 +32,7 @@ Return every slice in ascending order, with its `slice` number and `sliceLabel` 
 - `dependsOn`: the tracker ids of the issues that BLOCK it (its "blocked by" relations). See below.
 - `state`, bucketed (see below).
 - `assignee`: only when the header says claims are ON. The tracker handle the issue is assigned to, or "" when unassigned. A started issue assigned to someone else is never built by this run.
+- `humanTest`: true when the issue carries the tracker label `grimoire:human-test`. A person tests that issue at the end. Return it with the rest: the run leaves it out itself.
 
 ### `dependsOn` schedules the whole run
 

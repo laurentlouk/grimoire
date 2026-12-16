@@ -1,0 +1,237 @@
+{
+  "schema": 1,
+  "spec": "docs/specs/2026-12-16-factory-done-design.md",
+  "data": [],
+  "architecture": [],
+  "reach": [
+    {
+      "id": "R1",
+      "target": "file:workflows/orchestrate-loop.js",
+      "disposition": "change",
+      "why": "D1, D2, D13, D14: designPath, designFound, screens, humanTest, humanChecks, and dependents released.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R2",
+      "target": "file:workflows/briefs/index.md",
+      "disposition": "change",
+      "why": "D1, D14: designFound and humanTest.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R3",
+      "target": "file:workflows/briefs/hydrate.md",
+      "disposition": "change",
+      "why": "D1, D13: screens and humanChecks.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R4",
+      "target": "file:workflows/briefs/implement.md",
+      "disposition": "change",
+      "why": "D1: build the artboard as drawn.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R5",
+      "target": "file:workflows/briefs/review.md",
+      "disposition": "change",
+      "why": "D1: the spec reviewer reads the artboard.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R6",
+      "target": "file:workflows/README.md",
+      "disposition": "change",
+      "why": "The option, the result's humanChecks, the limits.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R7",
+      "target": "file:scripts/prototype.mjs",
+      "disposition": "change",
+      "why": "D17: no design needs a reason.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R8",
+      "target": "file:src/design/cli.ts",
+      "disposition": "change",
+      "why": "D3: the match command.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R9",
+      "target": "file:src/design/match.ts",
+      "disposition": "change",
+      "why": "D3-D6: the comparison.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R10",
+      "target": "file:src/design/canvas.ts",
+      "disposition": "change",
+      "why": "D5: ignore boxes in design.json.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R11",
+      "target": "file:src/design/pair.ts",
+      "disposition": "unaffected",
+      "why": "match reads its pairs; its output does not change.",
+      "origin": "planned"
+    },
+    {
+      "id": "R12",
+      "target": "file:src/sigma/png.ts",
+      "disposition": "unaffected",
+      "why": "The PNG reader is used as it is.",
+      "origin": "planned"
+    },
+    {
+      "id": "R13",
+      "target": "file:scripts/done.mjs",
+      "disposition": "change",
+      "why": "D7-D12, D16: the new script.",
+      "origin": "planned",
+      "slice": 4
+    },
+    {
+      "id": "R14",
+      "target": "file:src/reel/facts-out.ts",
+      "disposition": "change",
+      "why": "D15: the refusal.",
+      "origin": "planned",
+      "slice": 4
+    },
+    {
+      "id": "R15",
+      "target": "file:skills/factory/SKILL.md",
+      "disposition": "change",
+      "why": "D10-D12: build until done, then the video.",
+      "origin": "planned",
+      "slice": 4
+    },
+    {
+      "id": "R16",
+      "target": "file:skills/factory/judge.md",
+      "disposition": "change",
+      "why": "D8: the judge's brief.",
+      "origin": "planned",
+      "slice": 4
+    },
+    {
+      "id": "R17",
+      "target": "file:skills/orchestrate/SKILL.md",
+      "disposition": "change",
+      "why": "The design's path, the human checks, video out after done.",
+      "origin": "planned",
+      "slice": 4
+    },
+    {
+      "id": "R18",
+      "target": "file:skills/to-issues/SKILL.md",
+      "disposition": "change",
+      "why": "D14: one human-test issue, last.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R19",
+      "target": "file:skills/to-plan/SKILL.md",
+      "disposition": "change",
+      "why": "D14: the plan names the human tests apart.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R20",
+      "target": "file:skills/roast/SKILL.md",
+      "disposition": "change",
+      "why": "D6: the artboard's size; D5: ignore.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R21",
+      "target": "file:skills/prototype/SKILL.md",
+      "disposition": "change",
+      "why": "D17: design both, or say why no screen changes.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R22",
+      "target": "file:skills/review/SKILL.md",
+      "disposition": "change",
+      "why": "A measured difference is a finding.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R23",
+      "target": "file:scripts/change-review.mjs",
+      "disposition": "unaffected",
+      "why": "It reads result.deferred, whose shape is kept.",
+      "origin": "planned"
+    },
+    {
+      "id": "R24",
+      "target": "file:.github/workflows/ci.yml",
+      "disposition": "change",
+      "why": "The factory job.",
+      "origin": "planned",
+      "slice": 5
+    },
+    {
+      "id": "R25",
+      "target": "file:src/sigma/reach.ts",
+      "disposition": "change",
+      "why": "D3: a state a design names is captured past the preview cap, or its screen could never be compared.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R26",
+      "target": "file:workflows/briefs/replan.md",
+      "disposition": "change",
+      "why": "D13: a replan that finds only a person's step releases what depends on it.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R27",
+      "target": "file:skills/implement/SKILL.md",
+      "disposition": "change",
+      "why": "D3: the comparison before the PR, in a session.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R28",
+      "target": "file:skills/sigma/SKILL.md",
+      "disposition": "change",
+      "why": "D3: the preview cap and the named states.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R29",
+      "target": "file:package.json",
+      "disposition": "change",
+      "why": "Slice 5: test:factory.",
+      "origin": "planned",
+      "slice": 5
+    }
+  ]
+}

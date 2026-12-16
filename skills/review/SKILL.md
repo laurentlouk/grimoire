@@ -64,13 +64,30 @@ In a session with the built-in browser or the simulator, a UI change also gets a
 
 When the change has a design (`<date>-<topic>.design/` beside the spec), the design is the spec of each screen. The recap pairs each artboard with the picture of its state after the build (`change-review.mjs recap --sigma <hub>`, its `design` and its page's Screens).
 
-The spec hawk looks at each pair and lists what differs, each a finding:
+The build must be the drawing. First measure it, on the same capture:
+
+```
+node <plugin root>/scripts/design.mjs match <folder> <scratch>/match --hub <hub>
+```
+
+It compares each artboard with the app's picture, pixel by pixel. It leaves out what two text engines draw differently. Each screen gets a verdict, and `<Name>.match.png` shows the parts that differ.
+
+| Verdict | What it is | Finding |
+| --- | --- | --- |
+| `match` | The screen is the one drawn. | none |
+| `differs` | Parts of it are not. | A major for each part, below. |
+| `size` | The artboard is drawn for another screen size. | A minor on the design: draw it at the captured device's size. |
+| `not-captured` | The state was not captured, or the design names none. | A major until it is captured, or the design is corrected. |
+| `not-drawn` | The artboard cannot be drawn offline. | Read it from its markup, never skip it. |
+
+For each screen that differs, the spec hawk looks at the three pictures and names what is wrong in the app's terms:
 
 - an element the design has and the build lacks, or one the build adds;
-- a wrong order of elements;
-- a copy change: a word, a label or a number that differs.
+- a wrong order, size, spacing, weight, colour, radius or icon;
+- a copy change: a word, a label or a number that differs;
+- a story that shows other data than the artboard. The fix is the story's fixture.
 
-It is not a pixel diff. Size, font rendering, anti-aliasing and the data a story shows are not findings. A designed state the capture lacks (`design-missing`) is a major until it is captured or the design is corrected. An artboard that cannot be drawn offline is read from its markup, never skipped.
+What the app does not control (a map, a photo, a live number) goes in `design.json` as an `ignore` box with its reason. Only a design change adds one. Never add one to make a screen match.
 
 Every finding names its class and the check that would have caught it (`workflows/briefs/review.md`).
 
