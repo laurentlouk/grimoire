@@ -4650,7 +4650,7 @@ const DONE_SCRIPT = fileURLToPath(new URL('../../scripts/done.mjs', import.meta.
 async function notDone(runDir, root, script = DONE_SCRIPT) {
   const done = (await import(pathToFileURL(script).href))
   if (!done.factoryRun(runDir, root)) return null
-  const { ok, why } = done.doneVerdict(runDir)
+  const { ok, why } = done.doneVerdict(runDir, root)
   return ok ? null : (why ?? 'its check gave no reason')
 }
 
@@ -10002,4 +10002,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 b552536571804e604ae7f017d64f96c323723b1d0cc02c666f78bc89ef6ba645 · body 19d535f14b085ebd6923d81a3d92f3bfe21436b61938e250ebba47486289357c · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 d6e5434fd3d448878586ae3f527d5e809f92a14780344177622717718a906f33 · body 6a23c442e711e154826ecaaf52a680fdd2141f0e849388668ad1c490d74433f4 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

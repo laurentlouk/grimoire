@@ -394,7 +394,7 @@ const SLICE_INDEX_SCHEMA = {
     },
     deltaFound: {
       type: 'boolean',
-      description: "ONLY when the header names the design's delta: true when that file exists, false when it does not (no delta is not a problem: the design changes no stored data). Omit otherwise.",
+      description: "ONLY when the header names the design's delta: true when that file exists, false when it does not (no delta is not a problem: the design changes no stored data) or when it holds a `measured` block. Omit otherwise.",
     },
     designFound: {
       type: 'boolean',
@@ -1016,7 +1016,7 @@ Return "toolLatencySec" = the second call's \`date\` minus the first call's, "re
 {name, root, branch} for each repo from call 1, "sessionTop" = the path on the SESSION line ("" when none), and "home" = the $HOME it printed.`
     : ''
   return `${brief('index')}- Approved spec (\`roast\`): ${specPath}
-- Plan (\`to-plan\`): ${planPath}${deltaPath ? `\n- The design's delta, beside the spec (optional: only a design that changes stored data has one): ${deltaPath} — return \`deltaFound\`: true when that file exists, false when it does not` : ''}${designPath ? `\n- The design's screens, beside the spec (optional: only a design that changes what a user sees has them): ${designPath} — return \`designFound\`: true when \`${designPath}/design.json\` exists, false when it does not` : ''}
+- Plan (\`to-plan\`): ${planPath}${deltaPath ? `\n- The design's delta, beside the spec (optional: only a design that changes stored data has one): ${deltaPath} — return \`deltaFound\`: true when that file exists, false when it does not, or when it holds a \`measured\` block (what a prototype\'s branch did: no plan of this run\'s)` : ''}${designPath ? `\n- The design's screens, beside the spec (optional: only a design that changes what a user sees has them): ${designPath} — return \`designFound\`: true when \`${designPath}/design.json\` exists, false when it does not` : ''}
 - Slice-tagged issues (\`to-issues\`): tracker project / parent ticket ${project}
 - Repos in this run — map every issue onto exactly one of these names: ${repoList}
 - An issue labelled \`${HUMAN_LABEL}\`: return it with \`humanTest: true\` (a person tests it; the run never builds it).
@@ -1431,13 +1431,20 @@ function carryDeltaChanges(tasks, failed) {
   }
 }
 // ── the drawn screens (spec 2026-12-16-factory-done D1): what the owner approved, as artboards ──
-// A task's screens as the hydration returned them: a file name of the design folder and no path, once.
+// A task's screens as the hydration returned them: an artboard's path in the design folder, as the canvas
+// names one (src/design/canvas.ts, isArtboardPath), and no way out of it, once.
+const ARTBOARD_RE = /^(?=.{1,200}$)(?:[A-Za-z0-9_][\w.-]*\/)*[A-Za-z0-9_][\w.-]*\.dc\.html$/
 const screensOf = (task) => {
   const seen = new Set()
   return (Array.isArray(task && task.screens) ? task.screens : [])
-    .filter((x) => isPlain(x) && /^[\w .()-]{1,120}\.dc\.html$/.test(String(x.file)) && !seen.has(x.file) && seen.add(x.file))
+    .filter((x) => isPlain(x) && ARTBOARD_RE.test(String(x.file)) && !seen.has(x.file) && seen.add(x.file))
     .slice(0, 20)
     .map((x) => ({ file: x.file, state: str(x.state) ? trim(x.state, 200) : '', route: str(x.route) ? trim(x.route, 200) : '' }))
+}
+/** Says which of the screens a hydration returned are no artboard: the task builds without them. */
+function saidScreens(t) {
+  const dropped = hasDesign && Array.isArray(t.screens) ? t.screens.map((x) => (isPlain(x) ? String(x.file) : String(x))).filter((f) => !ARTBOARD_RE.test(f)) : []
+  if (dropped.length) log(`⚠ ${t.id}: ${dropped.length} screen(s) the hydration gave it are not artboards of the design, left out: ${dropped.slice(0, 5).map((f) => trim(f, 80)).join(', ')}`)
 }
 // The replanner never sees the design either: a revised task keeps the screens of the one it re-uses
 // the id of, and a new one takes those of the failed tasks of its repository this replan does not re-emit.
@@ -5485,6 +5492,7 @@ if (str(opts.designPath) && !hasDesign) {
   }
 }
 if (hasDesign) log(`◎ the design's screens: ${designPath} — each task carries the artboards it builds`)
+else if (designPath && index.designFound !== false) log(`⚠ the index did not say whether ${designPath}/design.json exists — built as a design with no drawn screens; if it has some, relaunch with {designPath} set`)
 hasDelta = !!deltaPath && index.deltaFound === true
 deltaHome = hasDelta ? deltaHomeOf() : null
 if (hasDelta) log(`◎ the design's delta: ${deltaPath} — each task carries its planned changes; the unplanned ones its implementers keep are added to it${deltaHome ? `, each in its own commit on ${deltaHome.repo}'s run branch ${runBranchFor(deltaHome.repo)}` : ' in place (it lives outside the shipped repositories: not committed)'}`)
@@ -5637,6 +5645,7 @@ function markerCounters(s, p) {
     url: str(p.url) || '',
     state: str(p.state) || '',
     isDraft: p.isDraft,
+    omitted: Number.isInteger(s.omitted) && s.omitted > 0 ? s.omitted : 0, // tasks its PR holds and its list had no room for
   }
 }
 const markerVerdict = new Map() // prState entry → 'verified' | 'ignored: <why>' (the preview shows it)
@@ -5812,9 +5821,31 @@ for (const [id, recs] of candidates) {
   if (at >= 0) pendingIndex.splice(at, 1)
   if (!titleById.get(id) && rec.title && rec.source === 'checkpoint') titleById.set(id, rec.title) // a PR marker's title never names a task in a prompt
 }
-// A repo whose PR is out of draft (open or merged) was shipped by its terminal slot: unless new
-// work lands there, that slot is not paid again. Only a PR whose state marker VERIFIED says so.
-const shippedRepos = new Set(markerStates.filter((m) => m.isDraft === false && /^(open|merged)$/i.test(m.state)).map((m) => m.repo))
+// A repo whose PR is out of draft (open or merged) was shipped by its terminal slot, which is not paid
+// again — for the work that PR HOLDS: its marker lists what had landed when the slot closed, and nothing
+// is pushed to a ready PR after it. A later launch that landed more on the run branch and stopped before
+// its own slot left work in no PR: that repo owes the slot again (a run once ended on "nothing to run"
+// with it). Only a PR whose state marker VERIFIED says so; `omitted` counts what its list had no room for.
+const shippedBefore = [] // {repo, pr, ids}: what each repo's ready PR holds of this project
+for (const m of markerStates.filter((x) => x.isDraft === false && /^(open|merged)$/i.test(x.state))) {
+  if (shippedBefore.some((x) => x.repo === m.repo)) continue
+  const holds = m.landedTasks.map((t) => (Array.isArray(t) ? { id: t[0], headSha: t[1] } : t)).filter(isPlain)
+  const mine = absorbedRecords.filter((t) => t.repo === m.repo)
+  const missing = mine.filter((t) => !holds.some((h) => h.id === t.id && shaEq(asSha(h.headSha), t.headSha)))
+  if (missing.length <= m.omitted) shippedBefore.push({ repo: m.repo, pr: m.url, ids: mine.map((t) => t.id) })
+  else log(`◎ ${m.repo}: its PR ${m.url} is out of draft without ${missing.map((t) => t.id).slice(0, 8).join(', ')}${missing.length > 8 ? ', …' : ''}, landed after its slot closed — the slot is owed again`)
+}
+const shippedRepos = new Set(shippedBefore.map((x) => x.repo))
+// What only a person can check, as hydration found it in the issues: {task, repo, check}, each once. The
+// rest of its issue is built; the orchestrator files these in the project's human-test issue. An earlier
+// launch of this run that stopped left its own in the checkpoint: its tasks have landed, and nothing
+// hydrates them again.
+const humanChecks = []
+const addHumanCheck = (task, repo, check) => {
+  if (!humanChecks.some((h) => h.task === task && h.check === check)) humanChecks.push({ task, repo, check })
+}
+if (resumeOpt && !resumeShapedLikeMarker && Array.isArray(resumeOpt.humanChecks))
+  for (const h of resumeOpt.humanChecks.filter(isPlain).slice(0, 200)) if ((indexIds.has(h.task) || (sameRun && str(h.task))) && str(h.check)) addHumanCheck(h.task, str(h.repo) || null, trim(h.check, 400))
 if (FRESH_START) {
   const existing = runBranchSeen.filter((b) => asSha(b.local) || asSha(b.remote))
   const markers = (Array.isArray(index.prState) ? index.prState : []).filter((p) => p && str(p.marker) && p.marker.trim() !== 'none').length
@@ -5870,9 +5901,10 @@ if (pendingIndex.length === 0 && resumedLanded.every((r) => shippedRepos.has(r.r
     done: [],
     needsAttention: [],
     alreadyDone,
+    humanChecks,
     humanIssues,
     claimedElsewhere,
-    ...(resumedLanded.length ? { resumedLanded } : {}),
+    ...(resumedLanded.length ? { resumedLanded, shippedBefore } : {}),
     note: claimedElsewhere.length
       ? `Nothing to run — every issue is done, canceled, or started by someone else (${claimedElsewhere.map((c) => `${c.id}@${c.by}`).join(', ')}).`
       : resumedLanded.length
@@ -6040,7 +6072,7 @@ if (!execute) {
   log(`⏱ estimated wall clock ≈ ${hours.low}–${hours.high} h — ${estimate.basis}`)
   log(resumeProofLine())
   const stillToBuild = pendingIndex.map((i) => ({ id: i.id, repo: i.repo, title: i.title || '' }))
-  return { preview: true, ...(FRESH_START ? { freshStart: true } : {}), resumedLanded, unverifiedLanded, stillToBuild, humanIssues, branches: branchesView, estimate, note: `PREVIEW ONLY — index level (no hydration), no implementers ran, no branch touched (the reconcile ran read-only). ${resumeProofLine().replace(/^◎ /, '')}. Estimated wall clock ≈ ${hours.low}–${hours.high} h for what is still to build (estimate.basis says why). Scheduling is dependsOn-driven: "startable" issues run first, in parallel across repos AND within a repo when their declared files are disjoint (worktree lanes, up to maxPerRepo). Re-invoke with {execute:true} to dispatch.`, inputs: { specPath, planPath, project }, repos: repoView, plan: planView, reviewPanels, policies: policyView, routing: Object.fromEntries(repoList.map((r) => [r.name, { owner: r.agent, specialists: specialistsFor(r.name).map((sp) => sp.agent) }])), reviewerAgent: pluginAgent('reviewer'), alreadyDone, claimedElsewhere, maxPerRepo: MAX_PER_REPO, maxReplans: MAX_REPLANS, maxFixAttempts: MAX_FIX_ATTEMPTS, maxContextResolves: MAX_CONTEXT_RESOLVES, agentTimeoutMin: AGENT_TIMEOUT_MIN, agentHardTimeoutMin: AGENT_HARD_TIMEOUT_MIN, hydrateAhead: HYDRATE_AHEAD, precheck: PRECHECK, verifyFindings: VERIFY_FINDINGS, escalateAtFixRound: ESCALATE_AT_FIX_ROUND, maxOutputTokens: MAX_OUTPUT_TOKENS, maxCost: MAX_COST, meta: runMeta }
+  return { preview: true, ...(FRESH_START ? { freshStart: true } : {}), inputs: { specPath, planPath, project, designPath: hasDesign ? designPath : null }, resumedLanded, unverifiedLanded, stillToBuild, humanIssues, branches: branchesView, estimate, note: `PREVIEW ONLY — index level (no hydration), no implementers ran, no branch touched (the reconcile ran read-only). ${resumeProofLine().replace(/^◎ /, '')}. Estimated wall clock ≈ ${hours.low}–${hours.high} h for what is still to build (estimate.basis says why). Scheduling is dependsOn-driven: "startable" issues run first, in parallel across repos AND within a repo when their declared files are disjoint (worktree lanes, up to maxPerRepo). Re-invoke with {execute:true} to dispatch.`, inputs: { specPath, planPath, project }, repos: repoView, plan: planView, reviewPanels, policies: policyView, routing: Object.fromEntries(repoList.map((r) => [r.name, { owner: r.agent, specialists: specialistsFor(r.name).map((sp) => sp.agent) }])), reviewerAgent: pluginAgent('reviewer'), alreadyDone, claimedElsewhere, maxPerRepo: MAX_PER_REPO, maxReplans: MAX_REPLANS, maxFixAttempts: MAX_FIX_ATTEMPTS, maxContextResolves: MAX_CONTEXT_RESOLVES, agentTimeoutMin: AGENT_TIMEOUT_MIN, agentHardTimeoutMin: AGENT_HARD_TIMEOUT_MIN, hydrateAhead: HYDRATE_AHEAD, precheck: PRECHECK, verifyFindings: VERIFY_FINDINGS, escalateAtFixRound: ESCALATE_AT_FIX_ROUND, maxOutputTokens: MAX_OUTPUT_TOKENS, maxCost: MAX_COST, meta: runMeta }
 }
 
 // ═══════════════════════ 1 · per-task lifecycle ═══════════════════════
@@ -7469,12 +7501,9 @@ const allResults = [] // every task + gate result, flat
 const failures = [] // {id, repo, status, kind, detail} — unlanded work (a replan can requeue it)
 const lastFailure = new Map() // task id → {kind: 'code'|'harness', status} of its latest failure — decides a replanned task's tier
 const deferred = [] // tasks hydration or a replan marked deferred (blocked on deploy/other repo)
-// What only a person can check, as hydration found it in the issues: {task, repo, check}, each once. The
-// rest of its issue is built; the orchestrator files these in the project's human-test issue.
-const humanChecks = []
 function noteHumanChecks(t) {
   const mine = [...new Set((Array.isArray(t.humanChecks) ? t.humanChecks : []).filter((c) => str(c)).map((c) => trim(c, 400)))].slice(0, 20)
-  for (const check of mine) if (!humanChecks.some((h) => h.task === t.id && h.check === check)) humanChecks.push({ task: t.id, repo: t.repo, check })
+  for (const check of mine) addHumanCheck(t.id, t.repo, check)
   return mine
 }
 const landedIds = new Set(alreadyDoneIds) // satisfied dependencies: absorbed + landed this run
@@ -7747,6 +7776,7 @@ runJsonFor = (final) => ({
     landed: [...landedIds],
     pending: [...pendingById.keys()],
     landedTasks: doneTasks.map(checkpointTaskRecord),
+    ...(humanChecks.length ? { humanChecks: humanChecks.map((h) => ({ ...h, check: maskText(h.check, 'run.humanChecks') })) } : {}),
     shipped: Object.fromEntries(Object.entries(shippedOf()).map(([repo, v]) => [repo, { pushedHead: v.pushedHead, prUrl: v.prUrl, draft: v.draft }])),
   },
 })
@@ -9139,6 +9169,7 @@ while (true) {
           t.routed = true
         }
         const person = noteHumanChecks(t)
+        saidScreens(t)
         if (t.deferred) {
           pendingById.delete(i.id)
           deferred.push(t)
@@ -9983,6 +10014,8 @@ return finalResult({
   harness: harnessLearning,
   // READY PRs only (the terminal slot's): crystallize runs over these
   prs: prsNow(),
+  // the ready PRs an earlier launch of this run left, and the tasks each holds: {repo, pr, ids}
+  shippedBefore,
   // repo → the draft PR the loop opened as tasks landed, still a draft (reviewed, ungated work)
   draftPrs,
   // repo → what the opt-in auto-merge did with its ready PR (3a): queued / merged, refused / failed

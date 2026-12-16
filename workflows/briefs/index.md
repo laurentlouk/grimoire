@@ -17,7 +17,7 @@ Check that:
 If ANY check fails, return `slices: []` and report each failure in `inputProblems`. Name the artifact and the fix, e.g. "planPath:
 docs/plans/x.md does not exist — run to-plan first". NEVER invent an index from partial inputs.
 
-When the header names the design's delta (beside the spec), return `deltaFound`: true when that file exists, false when it does not. A design that changes no stored data has none: its absence is never an input problem.
+When the header names the design's delta (beside the spec), return `deltaFound`: true when that file exists, false when it does not. A design that changes no stored data has none: its absence is never an input problem. Return false too when the file holds a `measured` block: it records what a prototype's branch did, and plans nothing for this run.
 
 When the header names the design's screens, return `designFound`: true when that folder holds a `design.json`, false when it does not. Report it as it is, and never as an input problem: the run decides.
 

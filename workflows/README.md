@@ -490,6 +490,8 @@ repos and the engine's scripts. Without it, prompts keep their relative paths.
 
 - The index agent says whether it exists (`deltaFound`). None is normal: a design that
   changes no stored data has none.
+- One with a `measured` block counts as none. It records what a prototype's branch did, and plans
+  nothing for this run.
 - Inside one of `repos`, the kept unplanned changes are committed on that repository's run
   branch. Outside them all, they are written in place.
 
@@ -1761,7 +1763,14 @@ can write one.
   and an older marker's titles never name a task.
 
 A repo whose verified marker says its PR is out of draft (open or merged) was shipped by its
-terminal slot. Unless new work lands there, the slot is not paid again.
+terminal slot, which is not paid again for the work that PR holds. The marker lists what had landed
+when the slot closed, and nothing is pushed to a ready PR after it.
+
+- An absorbed task the marker does not list, at that head, landed later: the repo owes its slot
+  again. Without this rule, a launch that landed more and stopped before its slot left work in no
+  PR, and the next one answered "nothing to run".
+- A marker too small for every task counts those it left out (`omitted`), and they owe nothing.
+- `shippedBefore` in the result says what each of these PRs holds.
 
 **A run branch the run cannot build on refuses the launch**, before anything is hydrated. For a
 repo with work left:
@@ -1986,9 +1995,10 @@ and everything behind them never ran. Hence two rules.
 
 1. The index says whether the folder holds a `design.json` (`designFound`). None is normal: the run
    goes on without screens. A `designPath` given by name and not found refuses the run
-   (`invalid_pipeline_inputs`).
+   (`invalid_pipeline_inputs`). An index that does not say is logged.
 2. The hydration gives each task its `screens`: the new and changed artboards it builds, each with its
-   state or its route. The replanner never sees the design, so a revised task keeps the screens of
+   state or its route. One that is no artboard's path in the folder is left out, and logged. The
+   replanner never sees the design, so a revised task keeps the screens of
    the one it replaces.
 3. The implementer gets a Screens section: each artboard, and the command that draws them. It builds
    each one exactly as it is drawn, in a state that shows the artboard's own data.
@@ -2005,6 +2015,9 @@ pixel, is `design.mjs match`, after the run.
 | Something to build, and a person's step | builds it, the step in `humanChecks` | runs once it lands |
 | Nothing but a person's steps | `deferred`, the steps in `humanChecks` | runs |
 | Work that is impossible unattended | `deferred` | waits |
+
+The steps travel in the run's checkpoint too. A launch that stops has landed the tasks they came from,
+so the next one would hydrate none of them again and lose the steps.
 
 The result is one launch's. Whether the feature is done is another question: `scripts/done.mjs`
 answers it from the run folder, and the factory launches again until it says yes
@@ -2277,6 +2290,8 @@ It travels in every flush and the writer retypes it, so it keeps only what a res
   Tracker-absorbed issues are not in it.
 - `learnings` are the last 30, each `{text, repos}` up to 300 characters.
 - `shipped` is `{<repo>: {pushedHead, prUrl, draft}}`.
+- `humanChecks` are the steps only a person can do, found so far (`[{task, repo, check}]`). Left out
+  when there are none.
 - `landed` and `pending` are id lists.
 
 A resume absorbs from `run.json` alone. Summaries and paths are enrichment (an absorbed task
@@ -2379,6 +2394,8 @@ The result holds these fields.
 - `ungatedReasons`: repo → why a certified tree was not shipped (the gate's push or PR step
   failed, or the ship lock stayed busy). Never replanned: push it by hand.
 - `prs`: ready PRs only, one per repo, from its latest gate. Crystallize runs over these.
+- `shippedBefore` (`[{repo, pr, ids}]`): the ready PRs an earlier launch of this run left, and the
+  absorbed tasks each one holds.
 - `draftPrs`: repo → the draft PR the loop opened as tasks landed.
 - `autoMerge`: repo → what the opt-in auto-merge did with its ready PR: `{status: 'queued' |
   'merged', url, method, head}`, `{status: 'refused' | 'failed', url, method, step, reason}`, or

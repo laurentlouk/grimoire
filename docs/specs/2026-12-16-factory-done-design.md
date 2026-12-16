@@ -34,20 +34,24 @@ The video was then made on the run as it stood.
 | D1 | The engine takes `designPath`, by default the `.design` folder beside the spec. The index says whether it exists, the hydration gives each task its `screens`, and the implementer's and spec reviewer's briefs name them | Writing "look at the design" in each issue: it depends on whoever wrote the issue |
 | D2 | A `designPath` given by name and not found refuses the run | Going on without it: that is how the design was lost |
 | D3 | `design.mjs match` compares each artboard's picture with the app's capture, and gives each one a verdict and the regions that differ | A model looking at two pictures: it misses two points of padding. Sigma's `compare-artboard`: it compares the app canvas, and refuses the components a design mounts |
-| D4 | A pixel differs when its colour is outside its neighbours' range in the other picture, both ways. A region fails from 40 of them | A plain difference with a share of the screen: text drawn by two engines differs at every glyph, and a lost icon is 0.1% of a screen |
+| D4 | A pixel differs when its colour is outside its neighbours' range in the other picture, both ways. A region fails from 40 of them, or from one solid square of 4 points: a dot is small, and a person sees it | A plain difference with a share of the screen: text drawn by two engines differs at every glyph, and a lost icon is 0.1% of a screen |
 | D5 | What the app does not control (a map, a photo, a live number) is named in `design.json` as an `ignore` box with its reason | A verdict the factory can overrule by itself |
 | D6 | The artboard is drawn at the captured device's size, and `check --hub` warns when it is not | Scaling one onto the other: the layout is what changes with the size |
-| D7 | `scripts/done.mjs` decides. It reads files in the run's `done/` folder, and recomputes the list of what must be judged | A skill's prose: a model under way to the video reads it as done |
-| D8 | A model other than the builder judges the spec's lines and its delta's planned changes, each with a `path:line` the script opens | The script alone cannot read intent; the builder would judge its own work |
+| D7 | `scripts/done.mjs` decides. It reads files in the run's `done/` folder, and recomputes the list of what must be judged. The judge names the list it answered, and an edited spec asks it again | A skill's prose: a model under way to the video reads it as done |
+| D8 | A model other than the builder judges the spec's lines and its delta's planned changes, each with a `path:line` the script opens, in a checkout it was given. The spec, the design and the run's own files prove nothing | The script alone cannot read intent; the builder would judge its own work |
 | D9 | A review note, a follow-up, a concern or a missed edge case stays open until an issue for it is done, or the judge closes it with evidence | Listing them in the report, as before |
 | D10 | The factory files an issue for each gap without asking, and launches the loop again on the same project | One more question to the owner per batch |
-| D11 | A gap that survives two batches is stuck. The owner is asked when only stuck gaps are left | No limit: the same failure bought again and again |
-| D12 | From the fourth batch on, a new minor note or a newly found edge case is reported, and holds nothing | No limit either: a review always finds one more nit |
+| D11 | A gap that survives two batches is stuck. The owner is asked when only stuck gaps are left. A launch that stopped before it tried anything is no batch, but a halt that stops three launches is the owner's | No limit: the same failure bought again and again |
+| D12 | From the fourth batch on, a new minor note, a builder's concern or a newly found edge case is reported, and holds nothing | No limit either: a review always finds one more nit |
 | D13 | A step only a person can do becomes `humanChecks`. The rest of the issue is built, and what depends on it goes on | `deferred`, which blocks its dependents |
 | D14 | `to-issues` puts every such step in one last issue, labelled `grimoire:human-test`, which blocks nothing. The loop never takes it | One per slice: a person tests the whole feature once |
 | D15 | `reel facts out` refuses a factory run whose `done.json` is missing, open or older than the run. `--unfinished` lifts it, on the owner's word | A line in the skill |
-| D16 | An open issue whose work landed in a ready pull request counts as done, waiting for its merge | Waiting for the merge: it would make the factory wait for a person |
+| D16 | An open issue whose work landed in a ready pull request counts as done, waiting for its merge. A ready pull request holds what had landed when its gate passed, and nothing later: the loop gates that repository again (`shippedBefore`) | Waiting for the merge: it would make the factory wait for a person. Trusting any ready pull request: a later batch that stopped before its gate leaves work in none |
 | D17 | `prototype.mjs check` refuses a prototype with no design, unless `noScreens` in `decisions.json` says why no screen changes | Warning: nobody reads it in an unattended run |
+| D18 | Each open point says what it needs next: an issue, a fresh picture, a corrected drawing, the judge again, a person's issue, the owner. A batch runs only when a point needs one | One route for all: a missing picture became an issue, and a point with no route stayed open for good |
+| D19 | The rows a device draws are the ones most captures of that screen size agree on, and never more than a device draws | The compared screen's own safe area view: on a short or centred screen it holds its content far from the edges, and hid everything else |
+| D20 | A section of the spec is left out by its whole title, and the check names it. Any other is read, its prose too. The judge may answer `nothing` for what stands outside a point, with why, and the check lists it | Leaving out a section whose title holds a word like "source" or "limits": a decision was lost without a word |
+| D21 | An issue is cancelled on the owner's word only. It closes nothing it was filed for | Counting it as built |
 
 ## Slices
 
@@ -73,6 +77,15 @@ The video was then made on the run as it stood.
 - A design with only `today` artboards: it draws no change, so the prototype's check refuses it.
 - A spec that builds on an unfinished one: `--also` adds that one's lines, for every batch after.
 - An issue that holds only a person's steps: put off, and what depends on it runs.
+- A pull request left ready by one batch, more work landed by the next, and a halt before its gate: that work is open, and gated again.
+- A contract check that failed, and a later batch that ran none: still open.
+- A check that cannot answer takes the last yes away first.
+- A spec or a design edited after the yes: no video before another check.
+- A measured delta, as a prototype's is: it says what a branch did, and asks for nothing.
+- A step only a person can do, found by a launch that then stopped: the checkpoint keeps it.
+- An open issue put off for something that does not exist: the next batch builds it against a stand-in. Without one, it is stuck, and the owner's.
+- A stuck point the owner takes on: recorded in the person's issue. The check takes that only for a point that was stuck.
+- Another phone's screenshot with the same shape: refused, by its pixels per point.
 - A design with more screens than Sigma's preview takes: the named states are captured past its cap.
 
 ## Measured
@@ -91,7 +104,7 @@ Two screens of the Sigma fixtures, drawn by Chrome, against the phone's own scre
 | A title of weight 500 instead of 700 | 1239 | differs |
 | A button's blue, slightly off | 2472 | differs |
 
-So the limit sits between the two engines' own difference (35) and the smallest change tried (43).
+So the limit sits between the two engines' own difference (35) and the smallest change tried (43). The largest solid square of differing points between the two engines is 2 wide, so one of 4 is never theirs.
 
 ## Self-answered questions
 
@@ -102,7 +115,7 @@ So the limit sits between the two engines' own difference (35) and the smallest 
 
 ## Reach checked
 
-The delta's `reach`. The journal's readers skip an event field they do not know. `pairDesign` is read by `match` and not changed. The engine's build and the built `.mjs` files are generated, so they have no entry.
+The delta's `reach`. The journal's readers skip an event field they do not know. `pairDesign` is read by `match`. Its `states` now hold a state found by its route. The engine's build and the built `.mjs` files are generated, so they have no entry.
 
 ## Docs drift fixed
 

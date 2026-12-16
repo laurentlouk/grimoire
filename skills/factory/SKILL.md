@@ -168,7 +168,9 @@ Then read `docs/prototypes/<id>/pick.json`:
    - With no such folder, `decisions.json` says why in `noScreens`. When it does not, draw the screens now, as the prototype skill's "Each variant's design" says.
 2. Run `to-plan` on the picked spec, `docs/prototypes/<id>/<variant>-design.md`. The prototype's code is a reference, not the base. When the plan changes a repository the pick's report did not name, give its line then, the same way, and go on.
 3. Run `to-issues` on that plan. The pick is its sign-off. Each issue names the artboards it builds. What only a person can test goes in one last issue, labelled `grimoire:human-test`, that blocks nothing.
-4. Run `orchestrate` on the spec and the plan, with `designPath: "docs/prototypes/<id>/<variant>.design"`. A folder that is not there then refuses the launch, instead of being lost. Its preview runs first and is saved, as always.
+4. Run `orchestrate` on the spec and the plan. Its preview runs first and is saved, as always.
+   - When the variant has a design folder, add `designPath: "docs/prototypes/<id>/<variant>.design"`. A folder that is not there then refuses the launch, instead of being lost.
+   - When `noScreens` says why it has none, leave `designPath` out, here and in every later batch.
 5. Compare the two estimates, in minutes:
    - the preview's: the middle of `hours.low` and `hours.high`, times 60;
    - video in's: `bill.<variant>.minutes` in `<dir>/facts.json`.
@@ -192,70 +194,86 @@ A run that ended says only that the tickets of one launch landed. This step asks
 ### The check
 
 1. **Read the batch back.** Follow orchestrate's "Read the result back": save `<run>/result.json`, then the recap. Two parts of it wait: file no follow-up there, and make no video out.
-2. **Keep what it left:**
-
-   ```
-   node <plugin root>/scripts/done.mjs items --run <run> --root <workspace> > <run>/done/items.json
-   ```
-
-   Make the folder `<run>/done` first. It lists what must be judged: each line of the spec and of its delta, and the notes, follow-ups and concerns of every batch. When the picked spec builds on an earlier one that is not finished either, add `--also <that spec>`.
-3. **Compare the screens,** when the feature has a design folder. They are compared as they are after this batch, so capture them again.
-   - Check out the branch that holds the work: the run's branch, or the base once its PR merged.
-   - `node <plugin root>/scripts/design.mjs pair <folder> --hub <workspace>` lists the states to capture, in `states`. A new artboard is found by its `route`. When it says that it names no state or route, put the story the build added in its `state`, in `design.json`.
-   - Capture them: `sigma recapture --hub <workspace> --app <name> --preview --states <those ids>`, one capture at a time on the machine.
-   - Compare them: `node <plugin root>/scripts/design.mjs match <folder> <run>/done/screens --hub <workspace>`.
-   - With no Sigma in the project, take each screen's picture yourself, in the simulator or the browser, at the artboard's size and with its data. Save each as `<shots>/<Name>.png`, and give `--shots <shots>` in place of `--hub`. For a phone, add `--insets <top>,<bottom>`: the rows of the status bar and of the home indicator.
-4. **List the issues** in `<run>/done/issues.json`: every issue of the project as the tracker has it now, the closed ones and the person's tests included.
+2. **List the issues** in `<run>/done/issues.json`: every issue of the project as the tracker has it now, the closed ones and the person's tests included. Make the folder `<run>/done` first.
 
    ```json
    [{ "id": "LIB-12", "title": "Renew a loan", "state": "open", "labels": [], "blocks": ["LIB-14"] }]
    ```
 
-   `state` is `open`, `done` or `canceled`. `blocks` lists the issues linked as blocked by this one.
+   `state` is `open`, `done` or `canceled`. `blocks` lists the issues linked as blocked by this one: an empty list when there are none.
+3. **List what must be judged:**
+
+   ```
+   node <plugin root>/scripts/done.mjs items --run <run> --root <workspace> > <run>/done/items.json
+   ```
+
+   - It holds each line of the spec and of its delta, and the notes, follow-ups and concerns of every batch that no issue holds.
+   - `skipped` names the sections of the spec it read as nothing to build. When one of them does ask for something, give it a title that says so, and run this again.
+   - When the picked spec builds on an earlier one that is not finished either, add `--also <that spec>`. `--no-also` takes back one named by mistake.
+   - Between two batches, never reorder or delete a line of the spec. Its lines are known by their place.
+4. **Compare the screens,** when the feature has a design folder. They are compared as they are after this batch, so capture them again.
+   - Check out the branch that holds the work: the run's branch, or the base once its PR merged.
+   - `node <plugin root>/scripts/design.mjs pair <folder> --hub <workspace>` lists the states to capture, in `states`, those it found by a `route` included. When a board says that it names no state or route, put the story the build added in its `state`, in `design.json`. Then run `pair` again.
+   - Capture them: `sigma recapture --hub <workspace> --app <name> --preview --states <those ids>`, one capture at a time on the machine.
+   - Compare them: `node <plugin root>/scripts/design.mjs match <folder> <run>/done/screens --hub <workspace>`.
+   - With no Sigma in the project, take each screen's picture yourself, in the simulator or the browser, with its data. Take it on the device size the artboard is drawn for, at its full size. Save each as `<shots>/<Name>.png`, in the artboard's own subfolder when it has one, and give `--shots <shots>` in place of `--hub`. For a phone, add `--insets <top>,<bottom>`: the rows of the status bar and of the home indicator.
 5. **Send the judge,** as one Agent call:
    - `subagent_type: "general-purpose"`, `model: "opus"`;
    - the prompt: a header naming the plugin root, the workspace, the spec (and each `--also`), `<run>/done/items.json`, each checkout with its branch, the design folder, `<run>/done/screens/match.json`, `<run>/done/ledger.json` and `<run>/done/judged.json`, then `<plugin root>/skills/factory/judge.md`, verbatim.
 
    Say nothing in the header about what you think is done.
+
+   To send it again for a few ids, name them and what was wrong with each. When `items` was run again since, say that the list changed: it then answers the whole list.
 6. **Ask the script:**
 
    ```
    node <plugin root>/scripts/done.mjs check --run <run> --root <workspace> --code <checkout> [--code <checkout>]… [--design <folder>]
    ```
 
+   `--design` only when the feature has a design folder.
+
    | Exit | It means | Next |
    | --- | --- | --- |
    | 0 | Done: every issue, every line of the spec, every designed screen, every leftover. | Step 7. |
-   | 1 | Not yet. Each open point is listed with its key. | The next batch, below. Ask nothing. |
+   | 1 | Not yet. Each open point is listed with its key, under what it needs next. | What is open, below. Ask nothing. |
    | 2 | It cannot say: a file is missing, or older than the batch. It names the step to run. | Run that step, then check again. |
-   | 3 | Only stuck points are left: each one survived two batches. | Ask the owner, below. |
+   | 3 | Only the owner can settle what is left: points that survived two batches, a halt three launches stopped on, or an issue someone else has started. | Ask the owner, below. |
 
 The script decides, never you. Do not write `judged.json` or `done.json` yourself.
 
+### What is open
+
+Take each point by its `next`, in this order. The check prints it above the points, and writes it in `<run>/done/done.json`.
+
+| `next` | What to do |
+| --- | --- |
+| `halt` | Settle what the halt names, as orchestrate's "How to read a halt's `kind`" says. When the fix is the owner's (a budget, a missing input, a locked account), ask for it now. |
+| `judge` | The judge did not answer, or its proof does not hold. It is no gap yet: send it again for these ids. When a second judge slips on the same id, take it as open and file it. |
+| `capture` | Capture that screen again, and compare. File an issue only when the app has no story or route that shows it. |
+| `design` | The drawing is at fault: its size, or it does not draw. Correct the artboard, and compare. |
+| `human` | A step in the project's one `grimoire:human-test` issue. Create it when there is none. It blocks nothing. |
+| `close` | Only a person's steps are left in that issue. Write them in the `grimoire:human-test` issue, then close this one, saying where they went. |
+| `unlink` | Remove that link in the tracker. |
+| `file` | An issue in the run's project. A `contract` one is for the side that is wrong. |
+| `build` | Nothing to file: the next launch builds it. |
+| `owner` | Leave it for the end: go on with the rest. |
+
+Then, when a point was `halt`, `file` or `build`, run the next batch. When none was, no batch is needed: run the check again.
+
 ### The next batch
 
-Every open point becomes work. File it without asking: the pick covers it.
+Every gap becomes work. File it without asking: the pick covers it.
 
-1. **First, the judge's own slips.** A point that says the judge did not answer, or that its evidence does not exist, is no gap yet. Send the judge again, once, with those ids. Then check again.
-2. **Take each point by its key:**
-
-   | Its key | What to do |
-   | --- | --- |
-   | `issue-…`, `task-…`, `ungated-…` | Nothing to file: the next launch builds it. |
-   | `halt` | Settle what the halt names first, as orchestrate's "How to read a halt's `kind`" says. |
-   | `spec-…`, `screen-…`, `note-…`, `followup-…`, `concern-…`, `found-…` | An issue in the run's project. |
-   | `contract` | An issue for the side that is wrong. |
-   | `human-…`, or a spec line only a person can check | A step in the project's one `grimoire:human-test` issue. Create it when there is none. |
-   | `blocks-…` | Remove that link in the tracker. |
-
-3. **Write each issue** as `to-issues` says: what is missing and where (`path:line`), the line of the spec or the artboard, what success looks like, its files, its blockers, and the next slice number.
+1. **Write each issue** as `to-issues` says: what is missing and where (`path:line`), the line of the spec or the artboard, what success looks like, its files, its blockers, and the next slice number.
    - Look for an open issue that already says it, and use that one.
    - Points that touch the same files go in one issue, when it stays small enough for one task.
    - A `screen-…` issue names the artboard, its state, and each part that differs, from `<run>/done/screens/match.json`.
-4. **Record each one,** so the point closes with its issue: `node <plugin root>/scripts/done.mjs filed --run <run> <key> <issue id>`.
-5. **An edge case the judge found joins the spec,** as a last line of its "Edge cases" section. It is then judged like every other line. When it needs a decision the spec does not hold, settle it on the prototype skill's ladder, and write the answer and its source beside it.
-6. **A gap too big for a few issues** (a new screen, a change to stored data, a part of the spec no slice covered) is a batch of its own. Run `to-plan` on that part of the spec, then `to-issues`, in the same project.
-7. **Launch again,** with `orchestrate`, on the same spec, plan, project and `designPath`:
+   - A `screen-…` point whose screen cannot be shown names the story or the route to add.
+2. **Record each one,** so the point closes when its issue is built: `node <plugin root>/scripts/done.mjs filed --run <run> --root <workspace> <key> <issue id>`. Record a person's step the same way, with the `grimoire:human-test` issue.
+3. **An edge case the judge found joins the spec,** as a last line of its "Edge cases" section. It is then judged like every other line. When it needs a decision the spec does not hold, settle it on the prototype skill's ladder, and write the answer and its source beside it.
+4. **An issue a batch put off** (`deferred`) comes back with its reason answered. When it waits for something that does not exist yet, such as an API or an account, write in it what stands in for that: a fake, a sandbox, a recorded answer. A person's step goes to the `grimoire:human-test` issue.
+5. **A gap too big for a few issues** (a new screen, a change to stored data, a part of the spec no slice covered) is a batch of its own. Run `to-plan` on that part of the spec, then `to-issues`, in the same project.
+6. **Launch again,** with `orchestrate`, on the same spec, plan, project, and `designPath` when it has one:
    - the same `runId`, with the `resumeState` read fresh from `<run>/run.json`, so only the new issues are built;
    - `maxReplans` set to the checkpoint's `replansUsed` plus 3, so a batch does not start with its replans spent;
    - the preview first, saved. Say its estimate in one line and go on: the 1.5 times rule is for the first batch only.
@@ -264,34 +282,40 @@ Every open point becomes work. File it without asking: the pick covers it.
 
    | Its PR | Next batch |
    | --- | --- |
-   | open, not queued | The same branch. The loop adds the new work to the PR at its gate. |
-   | queued to merge | Never push to it. GitHub merges it when CI is green: wait for that, then read the next row. When its CI fails, the failure is work of this batch. |
-   | merged | Close its issues in the tracker first, as done. Then give that repository a new branch: `repos[].runBranch` set to the last one with `-2`, then `-3`. |
+   | open | The same branch. The loop adds the new work to the PR at its gate. |
+   | queued to merge | Take it out of the queue, so it does not merge half-way: `gh pr merge <n> --disable-auto`. It is then open: the row above. The loop queues it again at its gate. |
+   | merged, before or meanwhile | Close its issues in the tracker first, as done. Then give that repository a new branch: `repos[].runBranch` set to the last one with `-2`, then `-3`. |
+   | its CI failed | The failure is work of this batch, on the same branch. |
 
-   Never wait for a person to merge.
-8. **When the batch ends, start this step again** from "The check".
+   Never wait for a person to merge, to approve or to review.
+7. **When the batch ends, start this step again** from "The check".
 
-From the fourth batch on, a new minor note or a new edge case holds nothing: the check lists it "for later", and the report names it.
+From the fourth batch on, a new minor note, concern or edge case holds nothing: the check lists it "for later", and the report names it.
 
-### When only stuck points are left
+### When only the owner can settle it
 
 Two batches tried, and each point is still there. Another one would buy the same failure. Ask the owner once, with AskUserQuestion, one question per point (at most four at a time): what it is, what was tried, and your recommendation. The answers are:
 
 - **Build it another way:** write what the owner says in its issue, and run the next batch.
-- **Leave it out:** write it in the spec's "Non-goals", with the date. For a screen, correct the artboard. Then check again: the judge finds it there.
-- **I will do it:** it is a step of the `grimoire:human-test` issue.
+- **Leave it out:** write it in the spec's "Non-goals", with the date and the owner's words. Cancel its issue, naming that line. For a screen, correct the artboard.
+- **I will do it:** it is a step of the `grimoire:human-test` issue. Record it there (`filed`, with that issue), and cancel its own issue, naming that one. The check takes it only for a point that was stuck.
 
-A halt of kind `budget` is the owner's too: the cap is theirs. Say what is left and what it would cost.
+After "Leave it out", send the judge again for the spec's line and its leftover: it finds the Non-goal, and answers `dropped`. Then check again. Those two answers are the only reasons to cancel an issue.
+
+- **An issue someone else has started:** ask whether to wait for it or to take it over. Nothing else waits meanwhile.
+- **A halt of kind `budget`:** the cap is the owner's. Say what is left and what it would cost.
+- **Any other halt** that stopped three launches: say what it names, and the fix only the owner can make.
 
 ### What never counts as done
 
-- An issue closed or cancelled to empty the list. Close one only when its work is in the code, or merged.
+- An issue closed or cancelled to empty the list. Close one only when its work is in the code or merged, or when only a person's steps were left in it and the `grimoire:human-test` issue now holds them. The report names every cancelled issue.
+- A judge's `nothing` on a line that asks for something. The check lists each one: read that list.
 - An `ignore` box added so that a screen matches. Only what the app does not control has one.
 - A check nobody could run. Say what stopped it, and fix that.
 
 ## 7. Video out
 
-Only once step 6 says done. `reel facts out` asks `done.json` itself, and refuses a factory's run that is not done, or that went on since its last check. Then go back to step 6, never around it. `--unfinished` is for an owner who asks, in words, to see the run as it stands. The video's last chapter then says first that it is not finished.
+Only once step 6 says done. `reel facts out` asks `done.json` itself. It refuses a factory's run that is not done, or whose batch, spec or design changed since its last check. Then go back to step 6, never around it. `--unfinished` is for an owner who asks, in words, to see the run as it stands. The video's last chapter then says first that it is not finished.
 
 Follow orchestrate's "Last, video out" section. The picked spec carries the marker `<!-- grimoire:prototype <id> <variant> -->`, so orchestrate makes video out without asking.
 
@@ -323,7 +347,7 @@ For "video out for run `<runId>`", run step 6 on that run first when it is a fac
 
 ## Rules
 
-- Ask the owner only four things: the pick, an estimate over 1.5 times video in's, what to do with points two batches could not close, and the issues to file from the review.
+- Ask the owner only five things: the pick, an estimate over 1.5 times video in's, what only they can settle (exit 3), a halt whose fix is theirs (a budget, a missing input, a locked account), and the issues to file from the review.
 - **Never say that the feature is done,** and make no video out, before `done.mjs check` exits 0. "The run drained", "every ticket landed" and "the PR is ready" are not done.
 - Never stop between two batches. A report goes to the owner in a line or two, and the next batch starts.
 - Nothing waits for a person but the person's own tests, in their own issue, which holds nothing.

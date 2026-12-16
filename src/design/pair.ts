@@ -27,7 +27,7 @@ import type { RenderCause, RenderResult } from './render.ts'
 export type Built = { app: string | null; platform: string | null; state: string | null; image: string | null; size: { width: number; height: number } | null; missing: string | null }
 export type Designed = { png: string | null; size: { width: number; height: number } | null; cause: RenderCause | null }
 export type Pair = { file: string; title: string | null; role: Role; state: string | null; route: string | null; designed: Designed; today: string | null; built: Built | null }
-export type PairResult = { schema: 1; folder: string; canvas: string | null; boards: Pair[]; states: { app: string; platform: string; ids: string[] }[] }
+export type PairResult = { schema: 1; folder: string; canvas: string | null; boards: Pair[]; states: { app: string; platform: string | null; ids: string[] }[] }
 
 const NO_RENDER: RenderCause = { kind: 'no-chrome', text: 'not rendered: run design.mjs render first' }
 
@@ -70,7 +70,10 @@ function stateOfRoute(captureDir: string, route: string): string | null {
   return null
 }
 
-/** Pairs every artboard of `folder` with its render and, with a hub, its capture. */
+/**
+ * Pairs every artboard of `folder` with its render and, with a hub, its capture. `states`: every state to
+ * capture so that each has a picture, by app and platform (null: the app was never captured).
+ */
 export function pairDesign(folderArg: string, { hub = null, render = null }: { hub?: string | null; render?: string | null } = {}): PairResult {
   const folder = resolve(folderArg)
   const readJson = (file: string): unknown => {
@@ -148,13 +151,22 @@ export function pairDesign(folderArg: string, { hub = null, render = null }: { h
     boards.push({ file, title, role: meta.role, state, route, designed, today: todayFile, built: meta.role === 'today' ? null : builtOf(state, route) })
   }
   const states: PairResult['states'] = []
-  for (const meta of Object.values(sidecar.boards)) {
-    const ref = meta.state === null ? null : STATE_REF.exec(meta.state)
-    if (ref === null) continue
-    const [, app = '', platform = '', id = ''] = ref
+  const add = (app: string, platform: string | null, id: string): void => {
     let group = states.find((entry) => entry.app === app && entry.platform === platform)
     if (group === undefined) states.push((group = { app, platform, ids: [] }))
     if (!group.ids.includes(id)) group.ids.push(id)
+  }
+  for (const [file, meta] of Object.entries(sidecar.boards)) {
+    const ref = meta.state === null ? null : STATE_REF.exec(meta.state)
+    if (ref !== null) {
+      add(ref[1] as string, ref[2] as string, ref[3] as string)
+      continue
+    }
+    // a screen known by its route: the state the catalog has for it, captured before or not
+    const built = boards.find((board) => board.file === file)?.built
+    if (built?.app == null || built.state === null) continue
+    const list = storiesAt(built.app)
+    add(built.app, built.platform ?? (typeof list === 'string' ? null : (list[0]?.platform ?? null)), built.state)
   }
   return { schema: 1, folder, canvas: sidecar.canvas === null ? null : sidecar.canvas.slug, boards, states }
 }

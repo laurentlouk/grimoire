@@ -4,10 +4,10 @@
 //   Run:  node scripts/done.test.mjs
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { HUMAN_LABEL, deltaItems, doneVerdict, evidenceFault, leftoversOf, main, specItems } from './done.mjs'
+import { HUMAN_LABEL, batchOf, deltaItems, doneVerdict, evidenceFault, factoryRun, leftoversOf, main, readSpec, specItems } from './done.mjs'
 import { designHash } from './design.mjs'
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-done-test-')))
@@ -55,11 +55,13 @@ const ISSUE = (id, more = {}) => ({ id, title: `Issue ${id}`, state: 'done', lab
  * A run folder in a project: `result`, `landed`, the issues, the judge's answers. `batch(next)` writes a
  * further batch over it, as a relaunch does, with the two files read after it.
  */
-function project({ result = {}, landed = [{ id: 'SHOP-2', repo: 'shop' }], issues = [ISSUE('SHOP-2')], judged = {}, spec = SPEC } = {}) {
+function project({ result = {}, landed = [{ id: 'SHOP-2', repo: 'shop' }], issues = [ISSUE('SHOP-2')], judged = {}, spec = SPEC, files = {} } = {}) {
   const root = join(TMP, `p${n++}`)
   const run = join(root, '.grimoire/runs/r1')
   put(join(root, 'docs/specs/gift-cards-design.md'), spec)
   put(join(root, 'src/cards.ts'), 'export const a = 1\nexport const card = () => a\n')
+  for (const [path, value] of Object.entries(files)) put(join(root, path), value)
+  const at = ['--run', run, '--root', root]
   let state = { result, landed, issues, judged }
   const write = (more = {}) => {
     state = { ...state, ...more }
@@ -68,26 +70,28 @@ function project({ result = {}, landed = [{ id: 'SHOP-2', repo: 'shop' }], issue
     const past = new Date(Date.now() - 60000)
     for (const f of ['result.json', 'landed.jsonl']) utimesSync(join(run, f), past, past)
     put(join(run, 'done/issues.json'), state.issues)
-    put(join(run, 'done/judged.json'), { spec: ITEMS.map(yes), leftovers: [], found: [], ...state.judged })
+    // the judge copies the `of` items printed
+    const asked = call('items', ...at)
+    put(join(run, 'done/judged.json'), { of: asked.code === 0 ? JSON.parse(asked.out).of : null, spec: ITEMS.map(yes), leftovers: [], found: [], ...state.judged })
   }
   write()
-  const at = ['--run', run, '--root', root]
   return { root, run, write, items: (...more) => JSON.parse(call('items', ...at, ...more).out), filed: (key, id) => call('filed', ...at, key, id), check: (...more) => ({ ...call('check', ...at, ...more), done: existsSync(join(run, 'done/done.json')) ? JSON.parse(readFileSync(join(run, 'done/done.json'), 'utf8')) : null }) }
 }
 const keys = (r) => r.done.open.map((o) => o.key)
 const only = (r, key) => { assert.deepEqual(keys(r), [key]); return r.done.open[0].text }
+const nexts = (r) => r.done.open.map((o) => [o.key, o.next])
 
 test('done: every issue closed, every line of the spec proved, nothing left', () => {
   const p = project()
   const r = p.check()
   assert.equal(r.code, 0, r.err || r.out)
   assert.equal(r.done.verdict, 'done')
-  assert.match(r.out, /^done: yes\. 1 issues, 4 lines of the spec, after batch 1$/)
-  assert.deepEqual(doneVerdict(p.run), { ok: true, why: null })
+  assert.match(r.out, /^done: yes\. 1 issues, 4 lines of the spec, after batch 1\n {2}· sections read as nothing to build: Problem · Non-goals$/)
+  assert.deepEqual(doneVerdict(p.run, p.root), { ok: true, why: null })
 })
 
 test('an issue nobody built keeps it open, and so does one the run left', () => {
-  assert.match(only(project({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-9', { state: 'open', title: 'Paid screen' })] }).check(), 'issue-shop-9'), /SHOP-9 Paid screen: not built/)
+  assert.match(only(project({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-9', { state: 'open', title: 'Paid screen' })] }).check(), 'issue-shop-9'), /SHOP-9 Paid screen: not built: no batch has taken it yet/)
   const left = { needsAttention: [{ id: 'SHOP-3', repo: 'shop', status: 'FAILED' }], blocked: [{ id: 'SHOP-4', repo: 'shop', dependsOn: ['SHOP-3'] }], deferred: [{ id: 'SHOP-5', repo: 'shop', reason: 'needs the store' }] }
   const r = project({ result: left, issues: ['SHOP-2', 'SHOP-3', 'SHOP-4', 'SHOP-5'].map((id, i) => ISSUE(id, i ? { state: 'open' } : {})) }).check()
   assert.equal(r.code, 1)
@@ -106,9 +110,64 @@ test('an issue that landed in a ready pull request only waits for its merge: tha
   assert.deepEqual(keys(project({ issues, result: { ungatedRepos: ['shop'], ungatedReasons: { shop: 'the push failed' } } }).check()), ['issue-shop-2', 'ungated-shop'])
 })
 
+test('a pull request holds what had landed when it was made ready, and nothing that landed after', () => {
+  const SHOP = (id) => ({ id, repo: 'shop' })
+  const p = project({ issues: [ISSUE('SHOP-2', { state: 'open' }), ISSUE('SHOP-3', { state: 'open' })] })
+  assert.deepEqual(keys(p.check()), ['issue-shop-3'])
+  // the second batch lands the other one, and halts before that repository's gate
+  const halt = { reason: 'the machine went to sleep', kind: 'environment' }
+  p.write({ result: { done: [SHOP('SHOP-3')], prs: [], ungatedRepos: ['shop'], halt }, landed: [SHOP('SHOP-2'), SHOP('SHOP-3')] })
+  assert.deepEqual(keys(p.check()), ['issue-shop-3', 'halt', 'ungated-shop'])
+  // the third finds nothing left to build
+  const third = (ids) => ({ inputs: RESULT.inputs, done: [], prs: [], ungatedRepos: [], resumedLanded: [SHOP('SHOP-2'), SHOP('SHOP-3')], shippedBefore: [{ repo: 'shop', pr: 'https://github.com/acme/shop/pull/9', ids }] })
+  p.write({ result: third(['SHOP-2']) })
+  const r = p.check()
+  assert.match(only(r, 'issue-shop-3'), /it landed, and no ready pull request of shop carries it/)
+  assert.deepEqual(r.done.waiting, ['SHOP-2'])
+  p.write({ result: third(['SHOP-2', 'SHOP-3']) })
+  assert.deepEqual([p.check().code, p.check().done.waiting], [0, ['SHOP-2', 'SHOP-3']])
+})
+
+test('each open point says what it needs, and a batch only when one is needed', () => {
+  const human = ISSUE('#7', { state: 'open', labels: [HUMAN_LABEL], blocks: ['SHOP-3'] })
+  const result = {
+    halt: { reason: 'the budget is spent', kind: 'budget' }, claimedElsewhere: [{ id: 'SHOP-5', by: 'sam' }],
+    deferred: [{ id: 'SHOP-4', repo: 'shop', reason: 'a person accepts the terms' }, { id: 'SHOP-3', repo: 'shop', reason: 'the bank has no test account' }],
+    humanChecks: [{ task: 'SHOP-4', repo: 'shop', check: 'Accept the terms' }],
+  }
+  const r = project({ result, issues: [ISSUE('SHOP-2'), ...['SHOP-3', 'SHOP-4', 'SHOP-5'].map((id) => ISSUE(id, { state: 'open' })), human], judged: { spec: [...ITEMS.slice(0, 2).map(yes), { id: 'slice-1', verdict: 'open', why: 'no form' }] } }).check()
+  assert.deepEqual(nexts(r).map(([k, n]) => [k.replace(/^human-.*/, 'human'), n]), [['issue-shop-3', 'build'], ['issue-shop-4', 'close'], ['issue-shop-5', 'owner'], ['blocks-7', 'unlink'], ['halt', 'halt'], ['spec-slice-1', 'file'], ['spec-edge-1', 'judge'], ['human', 'human']])
+  assert.match(r.out, /→ the halt: [\s\S]*→ the judge slipped: send it again, once, for these\n {2}✗ \[spec-edge-1\][\s\S]*→ file an issue for each[^\n]*\n {2}✗ \[spec-slice-1\]/)
+  // nothing a batch could build: it says so
+  const small = project({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-3', { state: 'open', title: 'x' }), { ...human }], landed: [{ id: 'SHOP-2', repo: 'shop' }, { id: 'SHOP-3', repo: 'shop' }], judged: { spec: [...ITEMS.slice(0, 3).map(yes), { id: 'edge-1', verdict: 'human' }] } }).check()
+  assert.deepEqual(nexts(small), [['spec-edge-1', 'human']])
+  assert.match(small.out, /No batch is needed: do what each one says, then check again/)
+  // and what someone else has started is the owner's to settle, at once
+  const theirs = project({ result: { claimedElsewhere: [{ id: 'SHOP-3', by: 'sam' }] }, issues: [ISSUE('SHOP-2'), ISSUE('SHOP-3', { state: 'open' })] }).check()
+  assert.deepEqual([theirs.code, nexts(theirs)], [3, [['issue-shop-3', 'owner']]])
+})
+
 test('a halt, a lost repair and a broken contract keep it open', () => {
   const r = project({ result: { halt: { reason: 'the signing agent is locked' }, needsAttention: [{ id: 'shop:gate', status: 'GATE_FAILED' }], contract: { verdict: 'FAIL', summary: 'the app reads a field the API dropped' } } }).check()
   assert.deepEqual(keys(r), ['halt', 'task-shop:gate', 'contract'])
+})
+
+test('two sides that disagree stay open until a check passes, or their issue is built', () => {
+  const FAIL = { verdict: 'FAIL', summary: 'the app reads a field the API dropped' }
+  const p = project({ result: { contract: FAIL } })
+  assert.deepEqual(nexts(p.check()), [['contract', 'file']])
+  p.write({ result: { waves: 2, contract: null } })
+  assert.match(only(p.check(), 'contract'), /the app reads a field the API dropped/, 'a batch that checked nothing settles nothing')
+  assert.equal(p.filed('contract', 'SHOP-8').code, 0)
+  p.write({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-8', { state: 'open' })] })
+  assert.deepEqual(nexts(p.check()), [['issue-shop-8', 'build'], ['contract', 'build']])
+  p.write({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-8')] })
+  assert.equal(p.check().code, 0)
+  p.write({ result: { waves: 3, contract: FAIL } })
+  assert.match(only(p.check(), 'contract'), /SHOP-8, filed for it, is built, and it is still open/)
+  p.write({ result: { waves: 4, contract: { verdict: 'PASS' } } })
+  assert.equal(p.check().code, 0)
+  assert.equal(p.filed('contract', 'SHOP-8').code, 2, 'nothing left to file')
 })
 
 test('a line of the spec is done only with a path:line that exists', () => {
@@ -117,10 +176,25 @@ test('a line of the spec is done only with a path:line that exists', () => {
   assert.match(only(judge({ verdict: 'open', why: 'no message is shown' }), 'spec-edge-1'), /no message is shown/)
   assert.match(only(judge({ verdict: 'done' }), 'spec-edge-1'), /gives no path:line/)
   assert.match(only(judge({ verdict: 'done', evidence: ['src/gone.ts:1'] }), 'spec-edge-1'), /src\/gone\.ts does not exist/)
-  assert.match(only(judge({ verdict: 'done', evidence: ['src/cards.ts:2', 'src/cards.ts:40'] }), 'spec-edge-1'), /has 3 lines, not 40/)
+  assert.match(only(judge({ verdict: 'done', evidence: ['src/cards.ts:2', 'src/cards.ts:40'] }), 'spec-edge-1'), /has 2 lines, not 40/)
   assert.match(only(judge({ verdict: 'fine', evidence: ['src/cards.ts:2'] }), 'spec-edge-1'), /"fine" is not a verdict/)
   assert.match(only(judge({ verdict: 'dropped', evidence: ['docs/specs/gift-cards-design.md:3'] }), 'spec-edge-1'), /dropped, with no reason/)
   assert.equal(judge({ verdict: 'dropped', evidence: ['docs/specs/gift-cards-design.md:3'], why: 'the owner took it out on 3 January' }).code, 0)
+  // the spec says what to build, the run's files what was said of it: neither is the code
+  assert.match(only(judge({ verdict: 'done', evidence: ['docs/specs/gift-cards-design.md:22'] }), 'spec-edge-1'), /says what to build, not that it is built/)
+  assert.match(only(judge({ verdict: 'done', evidence: ['.grimoire/runs/r1/result.json:1'] }), 'spec-edge-1'), /says what to build/)
+})
+
+test('what a spec says beside its points may promise nothing: the judge says so, with why, and it is shown', () => {
+  const spec = SPEC.replace('- The payment is declined.', 'Most of these were found by hand.\n\n- The payment is declined.').replace('## Edge cases', '## Rollout\n- Behind a flag first.\n\n## Edge cases')
+  const loose = (verdicts) => project({ spec, judged: { spec: [...ITEMS.map(yes), ...verdicts] } }).check()
+  assert.deepEqual(readSpec(spec).items.filter((i) => i.loose).map((i) => i.id), ['item-1', 'edge-p-1'])
+  const nothing = (id, why = 'it says where they come from') => ({ id, verdict: 'nothing', why })
+  const ok = loose([yes('item-1'), nothing('edge-p-1')])
+  assert.equal(ok.code, 0, ok.out)
+  assert.match(ok.out, /said to promise nothing: edge-p-1 Most of these were found by hand\.: it says where they come from/)
+  assert.match(only(loose([yes('item-1'), nothing('edge-p-1', '-')]), 'spec-edge-p-1'), /with no reason/)
+  assert.match(only(project({ judged: { spec: [...ITEMS.slice(0, 3).map(yes), nothing('edge-1')] } }).check(), 'spec-edge-1'), /one of the spec's own points/)
 })
 
 test('the evidence is read in the checkout the judge read', () => {
@@ -130,6 +204,15 @@ test('the evidence is read in the checkout the judge read', () => {
   put(join(lane, 'src/new.ts'), 'one\ntwo\n')
   assert.equal(p.check('--code', '.worktrees/judge').code, 0)
   assert.equal(evidenceFault('src/new.ts', [lane]), '"src/new.ts" is not a path:line')
+  // in whichever checkout holds that line, and never outside them
+  assert.equal(evidenceFault(['src/new.ts:2', 'src/cards.ts:2'], [lane, p.root]), null)
+  put(join(lane, 'src/cards.ts'), 'one\n')
+  assert.equal(evidenceFault('src/cards.ts:2', [lane, p.root]), null)
+  assert.match(evidenceFault('src/cards.ts:2', [lane]), /has 1 lines, not 2/)
+  put(join(p.root, '../beside.ts'), 'one\n')
+  symlinkSync(join(p.root, '../beside.ts'), join(p.root, 'link.ts'))
+  for (const out of ['../beside.ts:1', `${join(p.root, '../beside.ts')}:1`, 'link.ts:1', '/etc/hosts:1']) assert.match(evidenceFault(out, [p.root]), /does not exist in a checkout given/, out)
+  assert.equal(evidenceFault(`${join(p.root, 'src/cards.ts')}:1`, [p.root]), null)
 })
 
 test('a person’s test stays open in its own issue, and nowhere else', () => {
@@ -167,6 +250,23 @@ test('what the review noted stays open until its issue is built, or the judge cl
   assert.equal(p.filed('note-nothing', 'SHOP-11').code, 2)
 })
 
+test('a cancelled issue built nothing: what it was filed for is open again, and the judge is asked again', () => {
+  const p = project({ result: { followUps: [{ task: 'SHOP-2', repo: 'shop', severity: 'minor', where: 'src/pay.ts:9', issue: 'no retry' }] } })
+  const [{ key }] = p.items().leftovers
+  p.filed(key, 'SHOP-10')
+  p.write({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-10', { state: 'open' })] })
+  assert.deepEqual(p.items().leftovers, [], 'while its issue is open, no judge settles it')
+  p.write({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-10', { state: 'canceled' })] })
+  assert.deepEqual(p.items().leftovers.map((l) => l.key), [key])
+  assert.match(only(p.check(), key), /the judge did not answer it/)
+  p.write({ judged: { leftovers: [{ key, verdict: 'open' }] } })
+  const r = p.check()
+  assert.match(only(r, key), /SHOP-10, filed for it, was cancelled/)
+  assert.match(r.out, /cancelled, not built: SHOP-10/)
+  p.write({ judged: { leftovers: [{ key, verdict: 'dropped', why: 'the bank retries by itself' }] } })
+  assert.equal(p.check().code, 0)
+})
+
 test('a check only a person can make, found by the build, needs its issue', () => {
   const p = project({ result: { humanChecks: [{ task: 'SHOP-2', repo: 'shop', check: 'Pay with a real card' }] } })
   const [l] = leftoversOf({ humanChecks: [{ task: 'SHOP-2', repo: 'shop', check: 'Pay with a real card' }] })
@@ -181,11 +281,17 @@ test('an edge case the judge found becomes work, and a later batch cannot forget
   const p = project({ judged: { found: [{ title: 'No screen says the card is paid', where: 'src/cards.ts:2', why: 'the shopper sees the form again' }] } })
   const [key] = keys(p.check())
   assert.match(key, /^found-/)
+  assert.deepEqual(nexts(p.check()), [[key, 'file']])
   p.write({ result: { waves: 2 }, judged: {} })
   assert.deepEqual(keys(p.check()), [key], 'the next judge did not name it again')
   p.filed(key, 'SHOP-12')
   p.write({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-12')] })
   assert.equal(p.check().code, 0)
+  // one with no title is named by its reason; one that says nothing is refused, never lost
+  p.write({ judged: { found: [{ why: 'a second tap pays twice' }] } })
+  assert.match(p.check().done.open[0].text, /^a second tap pays twice: no issue|^a second tap pays twice/)
+  p.write({ judged: { found: [{ where: 'src/cards.ts:1' }] } })
+  assert.match(p.check().err, /found 0: it says nothing/)
 })
 
 test('the same note in two batches is one point, and one of the first batch is still known in the second', () => {
@@ -209,20 +315,67 @@ test('a point that survives two batches is stuck; when only those are left, the 
   const r = p.check()
   assert.equal(r.code, 3)
   assert.equal(r.done.verdict, 'stuck')
-  assert.match(r.out, /ask the owner\n {2}✗ \[issue-shop-3\] STUCK/)
+  assert.match(r.out, /ask the owner: no batch settles these\n {2}✗ \[issue-shop-3\] STUCK/)
+  assert.match(r.out, /: only the owner can settle what is left/)
   // something new beside it: still work to do
   p.write({ issues: [...issues, ISSUE('SHOP-4', { state: 'open' })] })
   assert.equal(p.check().code, 1)
+})
+
+test('what two batches could not close, the owner may take on; before that, it is work', () => {
+  const found = { title: 'A card bought abroad', why: 'the bank refuses it' }
+  const human = ISSUE('#7', { state: 'open', title: 'On a phone', labels: [HUMAN_LABEL] })
+  const p = project({ judged: { found: [found] }, issues: [ISSUE('SHOP-2'), human] })
+  const [key] = keys(p.check())
+  p.filed(key, '#7')
+  p.write({ judged: {} })
+  assert.match(only(p.check(), key), /#7, filed for it, is a person's test, and this is work/)
+  for (const waves of [2, 3]) { p.write({ result: { waves } }); p.check() }
+  const r = p.check()
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /the owner does it, in #7: A card bought abroad: the bank refuses it/)
+  p.write({ result: { waves: 4 } })
+  assert.equal(p.check().code, 0, 'and it stays taken')
+})
+
+test('a launch that stopped before it tried anything wears nothing out, but the same halt does', () => {
+  const issues = [ISSUE('SHOP-2'), ISSUE('SHOP-3', { state: 'open' })]
+  const p = project({ issues })
+  assert.equal(p.check().code, 1)
+  const stopped = (waves) => ({ result: { waves, done: [], halt: { reason: 'the signing agent is locked', kind: 'environment' }, needsAttention: [{ id: 'SHOP-3', repo: 'shop', status: 'DIED' }] } })
+  for (const waves of [2, 3]) {
+    p.write(stopped(waves))
+    const r = p.check()
+    assert.deepEqual([r.code, r.done.batch, r.done.open.some((o) => o.stuck)], [1, 1, false])
+  }
+  p.write(stopped(4))
+  const r = p.check()
+  assert.equal(r.code, 3, 'three launches stopped on it: the owner is asked')
+  assert.deepEqual(r.done.open.filter((o) => o.stuck).map((o) => o.key), ['halt'])
+  // one that tried, and failed, is a batch
+  p.write({ result: { waves: 5, done: [], halt: { reason: 'the budget is spent', kind: 'budget' }, needsAttention: [{ id: 'SHOP-3', repo: 'shop', status: 'FAILED' }] } })
+  assert.equal(p.check().done.batch, 2)
+})
+
+test('a batch is what the run returned, not how the file is written', () => {
+  const p = project()
+  const file = join(p.run, 'result.json')
+  const of = batchOf(p.run)
+  const value = JSON.parse(readFileSync(file, 'utf8'))
+  writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(value).reverse()), null, 2))
+  assert.equal(batchOf(p.run), of)
+  writeFileSync(file, JSON.stringify({ ...value, waves: 9 }))
+  assert.notEqual(batchOf(p.run), of)
 })
 
 test('from the fourth batch, a new minor note or edge case is reported and holds nothing; a major one does', () => {
   const p = project()
   for (const waves of [1, 2, 3]) { p.write({ result: { waves } }); assert.equal(p.check().code, 0) }
   const note = (severity, issue) => ({ task: 'SHOP-2', repo: 'shop', severity, where: 'src/cards.ts:1', issue })
-  p.write({ result: { waves: 4, advisoryNotes: [note('minor', 'a name could be clearer')] }, judged: { found: [{ title: 'Nothing on a watch', why: 'it is small' }] } })
+  p.write({ result: { waves: 4, advisoryNotes: [note('minor', 'a name could be clearer')], done: [{ id: 'SHOP-2', repo: 'shop', impl: { concerns: 'The form could be shorter.' } }] }, judged: { found: [{ title: 'Nothing on a watch', why: 'it is small' }] } })
   const r = p.check()
   assert.equal(r.code, 0, r.out)
-  assert.deepEqual(r.done.later.map((l) => l.text.replace(/ \(SHOP-2\)$/, '')), ['src/cards.ts:1: a name could be clearer', 'Nothing on a watch: it is small'])
+  assert.deepEqual(r.done.later.map((l) => l.text.replace(/ \(SHOP-2\)$/, '')), ['src/cards.ts:1: a name could be clearer', 'The form could be shorter.', 'Nothing on a watch: it is small'])
   p.write({ result: { waves: 5, advisoryNotes: [note('major', 'the code is guessable')] } })
   assert.equal(p.check().code, 1)
 })
@@ -251,6 +404,17 @@ test('a design beside the spec is compared, screen by screen, or there is no ver
   assert.match(ok.out, /2 designed screens[\s\S]*not compared: Main\.dc\.html, 200×90 at 0,0: a map/)
 })
 
+test('a screen that differs is work; a missing picture or a wrong drawing is settled without a batch', () => {
+  const p = project()
+  const folder = design(p, Object.fromEntries(['A', 'B', 'C', 'D'].map((n) => [`${n}.dc.html`, { role: 'new' }])))
+  matched(p, folder, [['A', 'differs'], ['B', 'size'], ['C', 'not-captured'], ['D', 'not-drawn']].map(([n, verdict]) => ({ file: `${n}.dc.html`, verdict, why: 'x' })))
+  assert.deepEqual(nexts(p.check()), [['screen-A.dc.html', 'file'], ['screen-B.dc.html', 'design'], ['screen-C.dc.html', 'capture'], ['screen-D.dc.html', 'design']])
+  // no story shows it: an issue builds one
+  p.filed('screen-C.dc.html', 'SHOP-9')
+  p.write({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-9', { state: 'open' })] })
+  assert.deepEqual(nexts(p.check()).find(([k]) => k === 'screen-C.dc.html'), ['screen-C.dc.html', 'build'])
+})
+
 test('a comparison of another design, or of the app before the last landing, proves nothing', () => {
   const p = project()
   const folder = design(p, { 'Main.dc.html': { role: 'changed' } })
@@ -261,6 +425,10 @@ test('a comparison of another design, or of the app before the last landing, pro
   matched(p, folder, [{ file: 'Main.dc.html', verdict: 'match' }])
   put(join(folder, 'Main.dc.html'), '<x-dc><p>Paid</p></x-dc>\n')
   assert.match(p.check().err, /the design changed since/)
+  // and the drawing is no proof that it is built
+  matched(p, folder, [{ file: 'Main.dc.html', verdict: 'match' }])
+  p.write({ judged: { spec: [...ITEMS.slice(0, 3).map(yes), { id: 'edge-1', verdict: 'done', evidence: ['docs/specs/gift-cards.design/Main.dc.html:1'] }] } })
+  assert.match(only(p.check(), 'spec-edge-1'), /says what to build/)
 })
 
 test('the design the run was launched with is the one compared, and one that is gone is said', () => {
@@ -284,21 +452,67 @@ test('it never says done on a guess: a missing, old or foreign file is exit 2', 
   assert.match(p.check().err, /lists no issue/)
   p.write({ issues: [{ id: 'SHOP-2', state: 'Done', labels: [] }] })
   assert.match(p.check().err, /a state \(open, done or canceled\)/)
+  p.write({ issues: [ISSUE('SHOP-2'), { id: '#7', title: 'x', state: 'open', labels: [HUMAN_LABEL] }] })
+  assert.match(p.check().err, /must say what it blocks/)
   for (const result of [{ preview: true }, { error: 'parse_failed' }]) assert.equal(project({ result }).check().code, 2)
   assert.equal(project({ spec: '# Gift cards\n' }).check().code, 2)
   for (const args of [[], ['check'], ['check', '--run'], ['check', '--run', p.run, '--fast'], ['nothing', '--run', p.run]]) assert.equal(call(...args).code, 2, args.join(' '))
 })
 
-test('what video out asks: a check, its answer, and nothing landed since', () => {
+test('what video out asks: a check, its answer, and nothing changed since', () => {
   const p = project({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-3', { state: 'open' })] })
-  assert.deepEqual(doneVerdict(p.run), { ok: false, why: 'nothing has checked that the feature is done' })
+  const folder = design(p, { 'Main.dc.html': { role: 'changed' } })
+  const compare = () => matched(p, folder, [{ file: 'Main.dc.html', verdict: 'match' }])
+  const asks = () => doneVerdict(p.run, p.root)
+  compare()
+  assert.deepEqual(asks(), { ok: false, why: 'nothing has checked that the feature is done' })
   p.check()
-  assert.match(doneVerdict(p.run).why, /^1 point is open: SHOP-3/)
+  assert.match(asks().why, /^1 point is open: SHOP-3/)
   p.write({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-3')] })
-  p.check()
-  assert.equal(doneVerdict(p.run).ok, true)
+  assert.equal(p.check().code, 0)
+  assert.equal(asks().ok, true)
+  // the spec, then the design, edited after the yes
+  const spec = join(p.root, 'docs/specs/gift-cards-design.md')
+  writeFileSync(spec, `${SPEC}- The card is empty.\n`)
+  assert.match(asks().why, /gift-cards-design\.md changed since the last check/)
+  writeFileSync(spec, SPEC)
+  assert.equal(asks().ok, true)
+  put(join(folder, 'Main.dc.html'), '<x-dc><p>Paid</p></x-dc>\n')
+  assert.match(asks().why, /the design changed since the last check/)
+  compare()
+  assert.equal(p.check().code, 0)
   p.write({ landed: [{ id: 'SHOP-2', repo: 'shop' }, { id: 'SHOP-3', repo: 'shop' }] })
-  assert.deepEqual(doneVerdict(p.run), { ok: false, why: 'the run went on since the last check' })
+  assert.deepEqual(asks(), { ok: false, why: 'the run went on since the last check' })
+})
+
+test('an earlier yes never outlives a check that could not answer', () => {
+  const p = project()
+  assert.equal(p.check().code, 0)
+  rmSync(join(p.run, 'done/issues.json'))
+  assert.equal(p.check().code, 2)
+  assert.deepEqual(doneVerdict(p.run, p.root), { ok: false, why: 'nothing has checked that the feature is done' })
+})
+
+test('the judge answers the spec as it is: one that changed since is asked again', () => {
+  const p = project()
+  put(join(p.root, 'docs/specs/gift-cards-design.md'), `${SPEC}- The card is empty.\n`)
+  assert.match(p.check().err, /the spec changed since the judge answered: run items again/)
+  p.write({ judged: { of: undefined } })
+  assert.match(p.check().err, /does not say what it answers/)
+  p.write({ judged: {} })
+  assert.equal(only(p.check(), 'spec-edge-2').length > 0, true)
+})
+
+test('a factory’s run is told by its ledger, its spec’s marker or its spec’s path', () => {
+  const p = project()
+  assert.equal(factoryRun(p.run, p.root), true, 'checked here before')
+  rmSync(join(p.run, 'done'), { recursive: true })
+  assert.equal(factoryRun(p.run, p.root), true, 'the marker in its spec')
+  put(join(p.root, 'docs/specs/gift-cards-design.md'), SPEC.replace(/^<!--.*\n/, ''))
+  assert.equal(factoryRun(p.run, p.root), false)
+  // the branch that held the spec is gone: its path still says it
+  const at = (specPath) => { put(join(p.run, 'result.json'), { inputs: { specPath } }); return factoryRun(p.run, p.root) }
+  assert.deepEqual([at('docs/prototypes/2026-01-02-gift-cards/b-design.md'), at('docs/specs/gone-design.md')], [true, false])
 })
 
 // ── the spec's lines ──
@@ -310,6 +524,17 @@ test('the spec’s lines, however it is written, and never what it leaves out', 
   assert.deepEqual(ids('# T\n## Decisions\n### D1: a code\nShort.\n### D2: a date\n- one year\n'), ['D1', 'D2'])
   // goals in prose, beside what is not one
   assert.deepEqual(specItems('# T\n## 2. Goals and non-goals\n**Goals:** a shopper buys one.\n\n**Non-goals:** plastic cards.\n').map((i) => i.text), ['**Goals:** a shopper buys one.'])
+  // a title that only holds one of the silent words is no silent section
+  for (const title of ['S2: Preferences screen', 'S3: Resource limits', 'D2: One source of truth', 'Resource limits', 'Background sync', 'Problem reports', 'Question of the day']) assert.equal(ids(`# T\n## ${title}\n- A form.\n`).length, 1, title)
+  assert.deepEqual(readSpec('# T\n## Decisions\n### Context\nKept on the device.\n').items.map((i) => i.text), ['Context · Kept on the device.'], 'a decision named like one is a decision')
+  for (const title of ['Problem', '1. The problem', '**Context**', 'Non-goals (v1)', 'Sources consulted', 'Open questions', 'Questions still owned by the owner', 'Problem and context', 'Measured (2 January)', 'Reach checked']) {
+    const r = readSpec(`# T\n## Goals\n- One.\n## ${title}\n- x\n### Q1: which\n- y\n`)
+    assert.deepEqual([r.items.map((i) => i.id), r.skipped.length], [['goal-1'], 2], title)
+  }
+  // beside known sections, one of no known kind is read too, and so is the prose beside a list
+  assert.deepEqual(readSpec('# T\nDate: today\n## Goals\nIt has to be quick:\n- One tap.\n\nIt works offline too.\n## Rollout\n- A flag.\n').items.map((i) => [i.id, i.text, !!i.loose]), [['goal-1', 'One tap.', false], ['goal-p-1', 'It works offline too.', true], ['item-1', 'A flag.', true]])
+  // a block of code ends where its own marker says
+  assert.deepEqual(ids('# T\n## Goals\n~~~\n```\n## Not this\n- nor this\n~~~\n- One.\n````\n```\n- nor this\n````\n- Two.\n'), ['goal-1', 'goal-2'])
   // a spec with none of the usual sections is read whole, but for what promises nothing
   assert.deepEqual(specItems('# T\n## Buying\n- A form.\n## Background\n- History.\n## Sending\n| | What |\n| --- | --- |\n| 1 | An email |\n').map((i) => i.text), ['A form.', '1 · An email'])
   // code, comments, and the same id twice
@@ -323,5 +548,25 @@ test('the delta’s planned changes and an earlier spec are judged too', () => {
   put(join(p.root, 'docs/specs/gift-cards.delta.json'), delta)
   put(join(p.root, 'docs/specs/shop-design.md'), '# Shop\n## Goals\n- A card can be given back.\n')
   assert.deepEqual(p.items('--also', 'docs/specs/shop-design.md').items.map((i) => i.id), [...ITEMS, 'delta-C1', 'delta-F1', 'shop/goal-1'])
+  assert.match(p.check().err, /the spec changed since the judge answered/)
+  p.write()
   assert.deepEqual(keys(p.check()), ['spec-delta-C1', 'spec-delta-F1', 'spec-shop/goal-1'], 'and the check keeps them')
+  // the earlier spec's delta too; and one named by mistake is taken back
+  put(join(p.root, 'docs/specs/shop.delta.json'), { schema: 1, data: [{ id: 'C1', op: 'add', target: 'shop:db/refunds' }] })
+  assert.equal(p.items().items.some((i) => i.id === 'shop/delta-C1'), true)
+  assert.deepEqual(p.items('--no-also').items.map((i) => i.id), [...ITEMS, 'delta-C1', 'delta-F1'])
+})
+
+test('what a prototype’s branch did is no plan: a measured delta asks for nothing', () => {
+  const change = { id: 'M1', op: 'add', target: 'shop:db/drafts', origin: 'measured' }
+  assert.deepEqual(deltaItems({ schema: 1, measured: { base: 'abc' }, data: [change] }), [])
+  assert.deepEqual(deltaItems({ schema: 1, data: [change, { id: 'C1', op: 'add', target: 'shop:db/cards' }] }).map((i) => i.id), ['delta-C1'])
+})
+
+test('a ledger someone emptied is filled again', () => {
+  const p = project()
+  for (const text of ['{}', '{"batches":[{"of":"x"}],"filed":null}']) {
+    writeFileSync(join(p.run, 'done/ledger.json'), text)
+    assert.equal(p.check().code, 0, text)
+  }
 })

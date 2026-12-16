@@ -192,9 +192,9 @@ export const DONE_SCRIPT = fileURLToPath(new URL('../../scripts/done.mjs', impor
 
 /** Why a factory's run is not done yet (its last `done.mjs check`), or null: done, or no factory's run. */
 export async function notDone(runDir: string, root: string, script: string = DONE_SCRIPT): Promise<string | null> {
-  const done = (await import(pathToFileURL(script).href)) as { factoryRun: (runDir: string, root: string) => boolean; doneVerdict: (runDir: string) => { ok: boolean; why: string | null } }
+  const done = (await import(pathToFileURL(script).href)) as { factoryRun: (runDir: string, root: string) => boolean; doneVerdict: (runDir: string, root: string) => { ok: boolean; why: string | null } }
   if (!done.factoryRun(runDir, root)) return null
-  const { ok, why } = done.doneVerdict(runDir)
+  const { ok, why } = done.doneVerdict(runDir, root)
   return ok ? null : (why ?? 'its check gave no reason')
 }
 

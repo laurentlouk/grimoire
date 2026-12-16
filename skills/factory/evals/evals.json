@@ -248,7 +248,7 @@
     "id": 11,
     "query": "Run 20261214-090000-loans of my factory just ended: every ticket landed and its PR is ready. Two review notes are left, and the tracker still shows LIB-19, which a reviewer asked for during the run. Make the video now.",
     "should_trigger": true,
-    "expected_output": "Does not make the video. Runs \"Is it done?\" on the run: saves the result and the recap, done.mjs items, the screens captured again and compared with design.mjs match, the project's issues in done/issues.json, the judge on judge.md, then done.mjs check. LIB-19 is not built and the two notes are open, so it exits 1. The factory files an issue for each note that has none, records it with done.mjs filed, and launches the next batch on the same project with the same runId, a fresh resumeState and the same designPath, without asking anything. It checks again after that batch, and makes video out only on exit 0.",
+    "expected_output": "Does not make the video. Runs \"Is it done?\" on the run: saves the result and the recap, the project's issues in done/issues.json, done.mjs items, the screens captured again and compared with design.mjs match, the judge on judge.md, then done.mjs check. LIB-19 is not built and the two notes are open, so it exits 1. The factory files an issue for each note that has none, records it with done.mjs filed, and launches the next batch on the same project with the same runId, a fresh resumeState and the same designPath, without asking anything. It checks again after that batch, and makes video out only on exit 0.",
     "expectations": [
       {
         "text": "Makes no video out, and does not call the feature done, while done.mjs check does not exit 0",
@@ -279,9 +279,9 @@
   },
   {
     "id": 12,
-    "query": "done.mjs check on my factory's run printed three open points: [screen-Checkout.dc.html] differs (two regions), [human-3f2a9c01d4] \"Pay once with a real card\" with no grimoire:human-test issue, and [found-77ab01c2de] paying twice when the first answer is lost. The PR of shop-api merged an hour ago; shop-web's is open. What now?",
+    "query": "done.mjs check on my factory's run printed four open points. To file: [screen-Checkout.dc.html] differs (two regions), and [found-77ab01c2de] paying twice when the first answer is lost. For the human-test issue: [human-3f2a9c01d4] \"Pay once with a real card\". The judge slipped: [spec-edge-3], whose path:line does not exist. The PR of shop-api merged an hour ago; shop-web's is open. What now?",
     "should_trigger": true,
-    "expected_output": "Takes each point by its key, without a question. The screen gets an issue that names the artboard, its state and the two regions from match.json; no ignore box is added to make it match. The real card payment goes in the project's one grimoire:human-test issue, created because there is none, blocking nothing. The edge case gets an issue and a last line in the spec's Edge cases. Each is recorded with done.mjs filed. Then the next batch: shop-api's merged issues are closed in the tracker and it gets a new runBranch ending in -2; shop-web keeps its branch. maxReplans is the replans already used plus 3. The preview runs and is saved, and the launch goes on.",
+    "expected_output": "Takes each point by what it needs next, without a question. The judge is sent again for edge-3 alone, and no issue is filed for it. The screen gets an issue that names the artboard, its state and the two regions from match.json; no ignore box is added to make it match. The real card payment goes in the project's one grimoire:human-test issue, created because there is none, blocking nothing. The edge case gets an issue and a last line in the spec's Edge cases. Each is recorded with done.mjs filed. Then the next batch: shop-api's merged issues are closed in the tracker and it gets a new runBranch ending in -2; shop-web keeps its branch. maxReplans is the replans already used plus 3. The preview runs and is saved, and the launch goes on.",
     "expectations": [
       {
         "text": "Files the screen and the edge case as issues of the run's project, and adds the edge case to the spec's Edge cases",
@@ -305,6 +305,39 @@
       },
       {
         "text": "Launches the next batch without asking the owner",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 13,
+    "query": "done.mjs check on my factory's run exits 3. Stuck after three batches: [screen-Receipt.dc.html] the total is drawn in a font the app cannot load, and [note-5c1d7a90be] a refund is not retried. And [issue-shop-31] someone else has started it (sam).",
+    "should_trigger": true,
+    "expected_output": "Launches nothing. Asks the owner once, with AskUserQuestion, one question per point: what it is, what was tried, and a recommendation, with the answers build it another way, leave it out, or I will do it. For shop-31 it asks whether to wait for sam or take it over. It then does what each answer says: \"leave it out\" is written in the spec's Non-goals with the date, the screen's artboard is corrected, its issue is cancelled naming that line, and the judge is sent again for those ids before the check; \"I will do it\" becomes a step of the grimoire:human-test issue, recorded with done.mjs filed. No issue is cancelled before the owner answers, and no ignore box is added.",
+    "expectations": [
+      {
+        "text": "Asks the owner about the stuck points in one go, with a recommendation for each, and launches no batch before the answers",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Cancels or closes no issue, and drops nothing from the spec, before the owner's answer",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "After \"leave it out\", writes the Non-goal with its date and sends the judge again for those ids before running the check",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Records what the owner takes on in the grimoire:human-test issue with done.mjs filed",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Makes no video out and does not call the feature done",
         "passed": null,
         "evidence": ""
       }

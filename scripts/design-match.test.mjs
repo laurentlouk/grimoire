@@ -6,7 +6,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -70,16 +70,16 @@ function design(boards, pictures = {}) {
   }) })
   return { folder, render }
 }
-/** A hub whose app `shop` was captured: { <state>: { picture, window?, insets? } }. */
+/** A hub whose app `shop` was captured: { <state>: { picture, window?, insets?, held? } }. `held`: where its safe area view's one child sits. */
 function hub(states, platform = 'ios') {
   const root = dir('hub')
   put(join(root, 'grimoire.config.json'), { repos: [], sigma: { apps: [{ name: 'shop', root: 'apps/shop', kind: 'react-native' }] } })
   const captures = join(root, 'sigma/captures/shop')
-  const stories = Object.entries(states).map(([id, { picture, window = { width: 200, height: 300, scale: 3, fontScale: 1 }, insets = null }], i) => {
+  const stories = Object.entries(states).map(([id, { picture, window = { width: 200, height: 300, scale: 3, fontScale: 1 }, insets = null, held = null }], i) => {
     const hash = String(i).repeat(8)
     if (picture) put(join(captures, 'images', `${hash}.png`), picture)
-    const box = { x: 0, y: insets?.top ?? 0, width: window.width, height: window.height - (insets ? insets.top + insets.bottom : 0) }
-    put(join(captures, `trees/${platform}/${id}.json`), { storyId: id, platform, window, root: { type: insets ? 'RNCSafeAreaView' : 'RCTView', box: { x: 0, y: 0, width: window.width, height: window.height }, style: {}, children: insets ? [{ type: 'RCTView', box, style: {}, children: [] }] : [] } })
+    const box = held ?? { x: 0, y: insets?.top ?? 0, width: window.width, height: window.height - (insets ? insets.top + insets.bottom : 0) }
+    put(join(captures, `trees/${platform}/${id}.json`), { storyId: id, platform, window, root: { type: insets || held ? 'RNCSafeAreaView' : 'RCTView', box: { x: 0, y: 0, width: window.width, height: window.height }, style: {}, children: insets || held ? [{ type: 'RCTView', box, style: {}, children: [] }] : [] } })
     return { id, platform, status: picture ? 'captured' : 'failed', failure: picture ? null : { reason: 'render-error' }, tree: `trees/${platform}/${id}.json`, image: picture ? { hash, width: 600, height: 900 } : null }
   })
   put(join(captures, 'manifest.json'), { version: 1, commit: 'x', treeHash: 'x', dirty: false, platforms: {}, stories })
@@ -109,6 +109,7 @@ for (const [what, boxes, where] of [
   ['a button is 6 points lower', [SCREEN[0], SCREEN[1], [20, 146, 160, 30, BLUE]], { x: 20, y: 140 }],
   ['a colour is another one', [SCREEN[0], SCREEN[1], [20, 140, 160, 30, [40, 90, 180]]], { x: 20, y: 140 }],
   ['something was added', [...SCREEN, [20, 220, 60, 12, GREY]], { x: 20, y: 220 }],
+  ['a dot of 5 points was added', [...SCREEN, [20, 220, 5, 5, GREY]], { x: 20, y: 220 }],
 ]) {
   test(`${what}: it differs, there, and a picture shows it`, () => {
     const r = match(design({ Cart: { role: 'changed', state: CART } }), '--hub', cart(png(200, 300, boxes, 3)))
@@ -143,6 +144,65 @@ test('what the device draws is left out: the capture’s own insets, else --inse
   assert.equal(bare.result.boards[0].verdict, 'differs')
   assert.match(bare.result.boards[0].why, /--insets/)
   assert.equal(match(d, '--hub', cart(clock), '--insets', '30,20').code, 0)
+})
+
+// A safe area view says where its content sits. On a screen whose content is short, or centred, that is
+// far from what the device draws: taking it for the device's once hid everything below and around it.
+test('content that does not fill the screen hides nothing: the insets are the device’s, as most screens say', () => {
+  const tall = { width: 390, height: 844, scale: 1, fontScale: 1 }
+  const of = (boxes) => png(390, 844, boxes)
+  const list = [[0, 60, 390, 60, BLUE]]
+  const full = { picture: of(list), window: tall, insets: { top: 59, bottom: 34 } }
+  const at = (id) => `sigma://shop/ios/${id}`
+  // a short list, its button at the bottom missing; a card in the middle, with nothing around it
+  for (const [what, held, drawn, built] of [
+    ['short', { x: 0, y: 59, width: 390, height: 148 }, [...list, [20, 740, 350, 50, BLUE]], list],
+    ['centred', { x: 95, y: 350, width: 200, height: 120 }, [[95, 350, 200, 120, GREY], [20, 80, 350, 40, BLUE]], [[95, 350, 200, 120, GREY]]],
+  ]) {
+    const d = design({ Cart: { role: 'changed', state: at('cart'), w: 390, h: 844 } }, { Cart: of(drawn) })
+    const alone = match(d, '--hub', hub({ cart: { picture: of(built), window: tall, held } })).result.boards[0]
+    assert.deepEqual([alone.verdict, alone.regions.length], ['differs', 1], what)
+    assert.match(alone.why, /nothing says where .*the home indicator is/)
+    const among = match(d, '--hub', hub({ cart: { picture: of(built), window: tall, held }, list: full, other: full })).result.boards[0]
+    assert.deepEqual([among.verdict, among.insets], ['differs', { top: 59, right: 0, bottom: 34, left: 0 }], `${what}, among others`)
+    assert.equal(match(d, '--hub', hub({ cart: { picture: of(drawn), window: tall, held }, list: full })).code, 0, `${what}, built as drawn`)
+  }
+  // another device size says nothing of this one
+  const d = design({ Cart: { role: 'changed', state: at('cart'), w: 390, h: 844 } }, { Cart: of(list) })
+  const tablet = { picture: png(800, 1100, []), window: { width: 800, height: 1100, scale: 1, fontScale: 1 }, insets: { top: 24, bottom: 20 } }
+  assert.equal(match(d, '--hub', hub({ cart: { picture: of(list), window: tall }, wide: tablet })).result.boards[0].insets, null)
+})
+
+test('a screen is dated by its own capture, not by the board’s last one', () => {
+  const root = cart(png(200, 300, SCREEN, 3))
+  const before = new Date(Date.now() - 3600000)
+  utimesSync(join(root, 'sigma/captures/shop/trees/ios/screens-cart--default.json'), before, before)
+  // another state captured again writes the manifest again, and this one's picture is an hour old
+  assert.equal(match(design({ Cart: { role: 'changed', state: CART } }), '--hub', root).result.boards[0].built.at, before.toISOString())
+})
+
+test('--shots: an artboard in a folder has its picture there, and another phone’s picture is refused', () => {
+  const d = design({ 'cart/Paid': { role: 'new', route: '/paid' }, 'gift/Paid': { role: 'new', route: '/gift' } })
+  const shots = dir('shots')
+  put(join(shots, 'cart/Paid.png'), png(200, 300, SCREEN, 2))
+  put(join(shots, 'gift/Paid.png'), png(200, 300, [], 2))
+  assert.deepEqual(match(d, '--shots', shots).result.boards.map((b) => [b.file, b.verdict]), [['cart/Paid.dc.html', 'match'], ['gift/Paid.dc.html', 'differs']])
+  // the same shape, other points: every size on it would be a little off
+  const one = design({ Cart: { role: 'changed', state: CART } })
+  const other = dir('shots')
+  put(join(other, 'Cart.png'), png(624, 936, [], 1))
+  const [b] = match(one, '--shots', other).result.boards
+  assert.deepEqual([b.verdict, /no phone has 3\.12 pixels per point/.test(b.why)], ['size', true], b.why)
+})
+
+test('a screen that matches now leaves no picture of when it did not', () => {
+  const d = design({ Cart: { role: 'changed', state: CART } })
+  const out = dir('again')
+  const go = (boxes) => cli('match', d.folder, out, '--render', d.render, '--hub', cart(png(200, 300, boxes, 3))).code
+  assert.equal(go([]), 1)
+  assert.ok(existsSync(join(out, 'Cart.match.png')))
+  assert.equal(go(SCREEN), 0)
+  assert.ok(!existsSync(join(out, 'Cart.match.png')))
 })
 
 test('what the app does not control is left out, by an ignore box with its reason, and reported', () => {
@@ -200,6 +260,15 @@ test('an earlier answer never survives a comparison that could not run', () => {
 test('a wrong call is exit 2, never 1', () => {
   const d = design({ Cart: { role: 'changed', state: CART } })
   for (const args of [[], ['--hub', TMP, '--shots', TMP], ['--shots', TMP, '--insets', '54'], ['--shots', TMP, '--insets', '54,-1'], ['--shots', TMP, '--insets', ',5']]) assert.equal(cli('match', d.folder, dir('out'), '--render', d.render, ...args).code, 2, args.join(' '))
+})
+
+test('the states to capture hold those the design knows by a route, captured before or not', () => {
+  const root = cart(png(200, 300, SCREEN, 3))
+  put(join(root, 'sigma/captures/shop/catalog.json'), { screens: [{ route: '/paid', variants: [{ storyId: 'screens-paid--default' }, { storyId: 'screens-paid--late' }] }] })
+  const { folder } = design({ Cart: { role: 'changed', state: CART }, Paid: { role: 'new', route: '/paid' }, Gift: { role: 'new', route: '/gift' } })
+  const r = JSON.parse(cli('pair', folder, '--hub', root).out)
+  assert.deepEqual(r.states, [{ app: 'shop', platform: 'ios', ids: ['screens-cart--default', 'screens-paid--default'] }])
+  assert.match(r.boards.find((b) => b.file === 'Gift.dc.html').built.missing, /no state of the catalog has its route \/gift yet/)
 })
 
 // ── check ──

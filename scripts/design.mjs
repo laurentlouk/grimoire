@@ -2356,7 +2356,10 @@ function stateOfRoute(captureDir, route) {
   return null
 }
 
-/** Pairs every artboard of `folder` with its render and, with a hub, its capture. */
+/**
+ * Pairs every artboard of `folder` with its render and, with a hub, its capture. `states`: every state to
+ * capture so that each has a picture, by app and platform (null: the app was never captured).
+ */
 function pairDesign(folderArg, { hub = null, render = null } = {}) {
   const folder = resolve(folderArg)
   const readJson = (file) => {
@@ -2434,13 +2437,22 @@ function pairDesign(folderArg, { hub = null, render = null } = {}) {
     boards.push({ file, title, role: meta.role, state, route, designed, today: todayFile, built: meta.role === 'today' ? null : builtOf(state, route) })
   }
   const states = []
-  for (const meta of Object.values(sidecar.boards)) {
-    const ref = meta.state === null ? null : STATE_REF.exec(meta.state)
-    if (ref === null) continue
-    const [, app = '', platform = '', id = ''] = ref
+  const add = (app, platform, id) => {
     let group = states.find((entry) => entry.app === app && entry.platform === platform)
     if (group === undefined) states.push((group = { app, platform, ids: [] }))
     if (!group.ids.includes(id)) group.ids.push(id)
+  }
+  for (const [file, meta] of Object.entries(sidecar.boards)) {
+    const ref = meta.state === null ? null : STATE_REF.exec(meta.state)
+    if (ref !== null) {
+      add(ref[1], ref[2], ref[3])
+      continue
+    }
+    // a screen known by its route: the state the catalog has for it, captured before or not
+    const built = boards.find((board) => board.file === file)?.built
+    if (built?.app == null || built.state === null) continue
+    const list = storiesAt(built.app)
+    add(built.app, built.platform ?? (typeof list === 'string' ? null : (list[0]?.platform ?? null)), built.state)
   }
   return { schema: 1, folder, canvas: sidecar.canvas === null ? null : sidecar.canvas.slug, boards, states }
 }
@@ -2453,19 +2465,26 @@ function pairDesign(folderArg, { hub = null, render = null } = {}) {
 //  `design.mjs match <folder> <out> (--hub <hub> | --shots <dir>) [--render <dir>]`
 //  (docs/specs/2026-12-16-factory-done-design.md, D3 to D6). Each new or changed artboard's picture
 //  (render.ts) is compared, at one pixel per point, with the app's own picture of its state: the hub's
-//  last Sigma capture, or `<shots>/<Name>.png`, taken any other way at the artboard's size.
+//  last Sigma capture, or `<shots>/<Name>.png` (an artboard in a folder: `<shots>/<folder>/<Name>.png`),
+//  taken any other way at the artboard's size.
 //    - A pixel differs when its colour is outside the range its neighbours have in the other picture,
 //      both ways. Two engines never draw a letter the same: its edge moves by part of a point.
-//    - Differing pixels that touch are one region. A screen differs from REGION_LIMIT of them on.
-//  Left out: the rows the device draws (the status bar, the home indicator), as the capture's safe area
-//  view says or `--insets` gives them, and the artboard's `ignore` boxes (design.json).
+//    - Differing pixels that touch are one region. A screen differs from REGION_LIMIT of them on, or
+//      from one solid square of SOLID_LIMIT points: a dot that is missing, however small the region.
+//  Left out: the rows the device draws (the status bar, the home indicator), as the safe area views of
+//  the app's captures say or `--insets` gives them, and the artboard's `ignore` boxes (design.json).
+//  A safe area view says where its content starts and ends, which is the device's rows only when the
+//  content fills it. So each edge is the one most captures of that screen size agree on, and never more
+//  than a device draws. An edge nobody says is compared whole.
 //  Each board gets one verdict, in `<out>/match.json`:
 //    match         nothing differs
 //    differs       the regions, in points, and `<out>/<Name>.match.png`: designed, built, what differs
 //    size          the capture is another device size: draw the artboard at that size
 //    not-drawn     the artboard has no picture, and why
 //    not-captured  the app has no picture of it, and why
-//  A colour off by 16 of 255 or less is not seen: a simulator and Chrome round that far apart.
+//  Not seen: a colour off by 16 of 255 or less (a simulator and Chrome round that far apart), and a mark
+//  smaller than both limits, such as a word one letter away from the drawn one. The design review reads
+//  the words. Each board's `built.at` is when that state was captured, not when the board was last written.
 
 
 /** A channel inside its neighbours' range, give or take this, of 255, is the same. */
@@ -2477,6 +2496,8 @@ const MATCH_REACH = 1
  * photographed on a phone: the engines' own difference reaches 35, the smallest change tried 43.
  */
 const REGION_LIMIT = 40
+/** The side of a square of differing pixels that makes a difference by itself. The same two screens: the engines' own reach 2. */
+const SOLID_LIMIT = 4
 /** The regions listed for one board, the largest first. */
 const REGIONS_SHOWN = 20
 /** Differing pixels closer than this are one region, in points. */
@@ -2552,6 +2573,8 @@ function comparePictures(designed, built, leftOut = []) {
   const columns = Math.ceil(width / MATCH_CELL)
   const rows = Math.ceil(height / MATCH_CELL)
   const cells = new Uint32Array(columns * rows)
+  const solids = new Uint16Array(columns * rows)
+  const square = new Uint16Array(width * height) // the side of the solid square each pixel closes
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const at = y * width + x
@@ -2559,6 +2582,8 @@ function comparePictures(designed, built, leftOut = []) {
       differs[at] = 1
       const cell = Math.floor(y / MATCH_CELL) * columns + Math.floor(x / MATCH_CELL)
       cells[cell] = (cells[cell]) + 1
+      square[at] = x === 0 || y === 0 ? 1 : 1 + Math.min(square[at - 1], square[at - width], square[at - width - 1])
+      solids[cell] = Math.max(solids[cell], square[at])
     }
   }
   const regions = []
@@ -2567,12 +2592,13 @@ function comparePictures(designed, built, leftOut = []) {
     if (cells[start] === 0 || seen[start] === 1) continue
     seen[start] = 1
     const stack = [start]
-    let [left, top, right, bottom, pixels] = [columns, rows, 0, 0, 0]
+    let [left, top, right, bottom, pixels, solid] = [columns, rows, 0, 0, 0, 0]
     while (stack.length > 0) {
       const cell = stack.pop()
       const cx = cell % columns
       const cy = (cell - cx) / columns
       pixels += cells[cell]
+      solid = Math.max(solid, solids[cell])
       left = Math.min(left, cx)
       top = Math.min(top, cy)
       right = Math.max(right, cx + 1)
@@ -2588,7 +2614,7 @@ function comparePictures(designed, built, leftOut = []) {
     }
     const x = left * MATCH_CELL
     const y = top * MATCH_CELL
-    regions.push({ x, y, w: Math.min(width, right * MATCH_CELL) - x, h: Math.min(height, bottom * MATCH_CELL) - y, pixels })
+    regions.push({ x, y, w: Math.min(width, right * MATCH_CELL) - x, h: Math.min(height, bottom * MATCH_CELL) - y, pixels, solid })
   }
   return { differs, regions: regions.sort((a, b) => b.pixels - a.pixels || a.y - b.y || a.x - b.x) }
 }
@@ -2635,34 +2661,63 @@ function designHash(folderArg) {
 
 const isCollectedTree = (value) => isRecord(value) && isRecord(value['window']) && typeof value['window']['width'] === 'number' && typeof value['window']['scale'] === 'number' && isRecord(value['root'])
 
-/** What a capture says of one state beside its picture: its pixels per point, its insets, and when it was taken. */
-function captureOf(hub, app, platform, state) {
-  const none = { scale: null, insets: null, at: null }
-  const dirs = captureDirsOf(hub)
-  const dir = typeof dirs === 'string' ? undefined : dirs.get(app)
-  if (dir === undefined) return none
-  const manifest = join(dir, 'manifest.json')
-  try {
-    const at = statSync(manifest).mtime.toISOString()
-    const raw = JSON.parse(readFileSync(manifest, 'utf8'))
-    const stories = isRecord(raw) && Array.isArray(raw['stories']) ? raw['stories'] : []
-    const story = stories.find((entry) => isRecord(entry) && entry['id'] === state && entry['platform'] === platform)
-    const treeFile = isRecord(story) && typeof story['tree'] === 'string' ? join(dir, story['tree']) : null
-    if (treeFile === null || !existsSync(treeFile)) return { ...none, at }
-    const tree = JSON.parse(readFileSync(treeFile, 'utf8'))
-    if (!isCollectedTree(tree)) return { ...none, at }
-    return { scale: tree.window.scale, insets: platform === 'web' ? null : safeAreaInsetsOf(tree), at }
-  } catch {
-    return none
+const EDGES = ['top', 'right', 'bottom', 'left']
+/** The most a device draws over an app, in points: past it, what a safe area view says is where its content sits. */
+const DEVICE_MOST = { upright: { top: 72, right: 0, bottom: 48, left: 0 }, sideways: { top: 72, right: 72, bottom: 48, left: 72 } }
+
+/**
+ * The rows and columns a device draws, from the trees captured on it at one screen size: for each edge, the
+ * distance most of their safe area views hold their content at, the smallest of those that tie. One of 0
+ * says nothing: a view may leave an edge to its parent. Null when no tree says any.
+ */
+function deviceInsets(trees, size) {
+  const most = DEVICE_MOST[size.width > size.height ? 'sideways' : 'upright']
+  const said = trees.filter((tree) => tree.window.width === size.width && tree.window.height === size.height).map(safeAreaInsetsOf)
+  const insets = { top: 0, right: 0, bottom: 0, left: 0 }
+  for (const edge of EDGES) {
+    const times = new Map()
+    for (const one of said) if (one !== null && one[edge] > 0 && one[edge] <= most[edge]) times.set(one[edge], (times.get(one[edge]) ?? 0) + 1)
+    insets[edge] = [...times].sort(([a, n], [b, m]) => m - n || a - b)[0]?.[0] ?? 0
   }
+  return EDGES.some((edge) => insets[edge] > 0) ? insets : null
 }
+
+const NOTHING = { trees: new Map(), at: new Map() }
+
+/** Reads a capture folder's states of one platform. A state's tree is written each time it is captured, and by nothing else. */
+function readCaptured(dir, platform) {
+  if (dir === undefined) return NOTHING
+  let stories
+  try {
+    const raw = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))
+    stories = isRecord(raw) ? raw['stories'] : null
+  } catch {
+    return NOTHING
+  }
+  const captured = { trees: new Map(), at: new Map() }
+  for (const story of Array.isArray(stories) ? stories : []) {
+    if (!isRecord(story) || story['platform'] !== platform || typeof story['id'] !== 'string' || typeof story['tree'] !== 'string') continue
+    const file = join(dir, story['tree'])
+    try {
+      const tree = JSON.parse(readFileSync(file, 'utf8'))
+      captured.at.set(story['id'], statSync(file).mtime.toISOString())
+      if (isCollectedTree(tree)) captured.trees.set(story['id'], tree)
+    } catch {
+      // a state with no tree to read has no date, and no insets to give
+    }
+  }
+  return captured
+}
+
+/** The pixels a point can have: what iPhones, iPads and Android's densities come to. */
+const DENSITIES = [1, 1.5, 2, 2.5, 2.625, 2.75, 2.8125, 3, 3.5, 4]
 
 const NAMES_STATE = `name each one's state in ${SIDECAR_FILE}`
 
 /** One board's verdict, and its picture when it differs. */
 function matchBoard(board, ignored, twin, options) {
-  const { hub, shots, out } = options
-  const shot = shots === null ? null : join(shots, `${basename(board.file, '.dc.html')}.png`)
+  const { shots, picture } = options
+  const shot = shots === null ? null : join(shots, board.file.replace(/\.dc\.html$/, '.png'))
   const built = { app: board.built?.app ?? null, platform: board.built?.platform ?? null, state: board.built?.state ?? null, image: board.built?.image ?? null, size: null, at: null }
   if (shot !== null) built.image = existsSync(shot) ? shot : null
   const base = { file: board.file, title: board.title, role: board.role, state: board.state, route: board.route, designed: { png: board.designed.png, size: board.designed.size }, built, regions: [], more: 0, picture: null, ignored, insets: null }
@@ -2682,16 +2737,16 @@ function matchBoard(board, ignored, twin, options) {
   } catch (error) {
     return say('not-captured', (error).message)
   }
-  const captured = hub === null || built.app === null || built.platform === null || built.state === null || shot !== null
-    ? { scale: null, insets: null, at: statSync(built.image).mtime.toISOString() }
-    : captureOf(hub, built.app, built.platform, built.state)
-  built.at = captured.at
   const { width, height } = designed
-  const scale = captured.scale ?? photo.width / width
+  const of = built.app === null || built.platform === null || built.state === null || shot !== null ? null : options.captured(built.app, built.platform)
+  const tree = of?.trees.get(built.state ?? '')
+  built.at = of === null ? statSync(built.image).mtime.toISOString() : (of.at.get(built.state ?? '') ?? null)
+  const scale = tree?.window.scale ?? photo.width / width
   const size = { width: Math.round(photo.width / scale), height: Math.round(photo.height / scale) }
   built.size = size
+  if (shot !== null && !DENSITIES.some((density) => Math.abs(scale / density - 1) < 0.005)) return say('size', `drawn ${width} points wide, and ${shot} is ${photo.width} pixels wide: no phone has ${Math.round(scale * 100) / 100} pixels per point. Take it on the phone the artboard is drawn for, at its full size`)
   if (size.width !== width || Math.abs(size.height - height) > 1) return say('size', `drawn at ${width}×${height}, captured at ${size.width}×${size.height}: draw the artboard at the captured size`)
-  const insets = options.insets ?? captured.insets
+  const insets = options.insets ?? (of === null || tree === undefined || built.platform === 'web' ? null : deviceInsets([...of.trees.values()], tree.window))
   const leftOut = insets === null ? [] : [
     { x: 0, y: 0, w: width, h: insets.top },
     { x: 0, y: height - insets.bottom, w: width, h: insets.bottom },
@@ -2700,12 +2755,12 @@ function matchBoard(board, ignored, twin, options) {
   ].filter((box) => box.w > 0 && box.h > 0)
   const points = toPoints(photo, width, height)
   const { differs, regions } = comparePictures(designed, points, [...leftOut, ...ignored])
-  const past = regions.filter((region) => region.pixels >= REGION_LIMIT)
+  const past = regions.filter((region) => region.pixels >= REGION_LIMIT || region.solid >= SOLID_LIMIT)
   if (past.length === 0) return { ...base, verdict: 'match', why: null, insets }
-  const picture = join(out, `${board.file.replace(/\.dc\.html$/, '')}.match.png`)
   mkdirSync(dirname(picture), { recursive: true })
   writeFileSync(picture, encodePng(matchPicture(designed, points, differs, past)))
-  const noInsets = insets === null && built.platform !== 'web' ? '; nothing says where the status bar is: give --insets <top>,<bottom> when it is what differs' : ''
+  const unsaid = built.platform === 'web' || options.insets !== null ? [] : [...((insets?.top ?? 0) > 0 ? [] : ['the status bar']), ...((insets?.bottom ?? 0) > 0 ? [] : ['the home indicator'])]
+  const noInsets = unsaid.length === 0 ? '' : `; nothing says where ${unsaid.join(' or ')} is: give --insets <top>,<bottom> when it is what differs`
   return { ...base, verdict: 'differs', why: `${past.length} region${past.length === 1 ? '' : 's'} differ${past.length === 1 ? 's' : ''}${noInsets}`, regions: past.slice(0, REGIONS_SHOWN), more: Math.max(0, past.length - REGIONS_SHOWN), picture, insets }
 }
 
@@ -2727,6 +2782,14 @@ async function matchDesign(folderArg, outArg, options) {
     const compared = boards.filter((board) => board.role !== 'today')
     const stateOf = (board) => (board.built === null || board.built.state === null ? null : `${board.built.app}/${board.built.platform}/${board.built.state}`)
     mkdirSync(out, { recursive: true })
+    const dirs = hub === null ? null : captureDirsOf(hub)
+    const read = new Map()
+    const captured = (app, platform) => {
+      const key = `${platform}/${app}`
+      const known = read.get(key) ?? readCaptured(dirs instanceof Map ? dirs.get(app) : undefined, platform)
+      read.set(key, known)
+      return known
+    }
     const result = {
       schema: 1,
       folder,
@@ -2735,7 +2798,9 @@ async function matchDesign(folderArg, outArg, options) {
       boards: compared.map((board) => {
         const state = stateOf(board)
         const twin = state === null ? null : (compared.find((other) => other !== board && stateOf(other) === state)?.file ?? null)
-        const entry = matchBoard(board, sidecar.boards[board.file]?.ignore ?? [], twin, { hub, shots, insets: options.insets ?? null, out })
+        const picture = join(out, `${board.file.replace(/\.dc\.html$/, '')}.match.png`)
+        rmSync(picture, { force: true }) // an earlier comparison's, of a board that may match now
+        const entry = matchBoard(board, sidecar.boards[board.file]?.ignore ?? [], twin, { captured, shots, insets: options.insets ?? null, picture })
         // a picture drawn into a folder that goes away is not named
         return own === null ? entry : { ...entry, designed: { ...entry.designed, png: null } }
       }),
@@ -3142,4 +3207,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exitCode = 2
     })
 }
-// grimoire build · sha256 9194e39d2e1193f2cb4b36458ddfd32cc09b553a80f8206fcf8d12c68e327907 · body 5d91c83222f6eab2511f072f72dd43151748660dc175606d5ecdbff5d2ee6e1e · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/sigma/png.ts src/sigma/canvas/insets.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/match.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 b2a08b49f5496554fff5536b0f75df03555467b6cdf2127d33d091c326d9a906 · body 20d85a44ef235c661a107831722580a851e481b9bba247e8f1ec13a58a73c24b · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/sigma/png.ts src/sigma/canvas/insets.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/match.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build

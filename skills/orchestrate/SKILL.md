@@ -372,7 +372,7 @@ Report:
 
 - `done`, `needsAttention`, `blocked`;
 - `ungatedRepos`, with `ungatedReasons`: a repo whose certified tree could not be pushed or its PR opened, or whose gate could not take the repo's ship lock, for the user to ship by hand;
-- the PRs: `prs` holds only PRs the terminal slot marked ready, one per repo, from its latest gate;
+- the PRs: `prs` holds only PRs the terminal slot marked ready, one per repo, from its latest gate. `shippedBefore` holds those an earlier launch left ready, with the tasks each one holds;
 - the draft PRs;
 - `autoMerge`: for each repo that opted in, whether its PR was queued (GitHub merges it once its required checks pass), merged already, refused, failed or held, with why. A PR not queued waits for a person;
 - `advisoryNotes`: what a person still has to look at. That is a minor or nit the three fix rounds could not clear, a repeated footprint precheck, or a harness finding. Every other finding was fixed, so an empty list is the normal outcome;

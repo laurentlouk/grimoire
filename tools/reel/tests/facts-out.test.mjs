@@ -843,7 +843,7 @@ test("a factory's run has its video once its feature is done, and not before", a
 
   // batch 1: the note is open, so is the spec's line
   const issue = (id, more = {}) => ({ id, title: id, state: 'done', labels: [], blocks: [], ...more })
-  const files = (issues, judged) => { put(path.join(run, 'done/issues.json'), issues); put(path.join(run, 'done/judged.json'), judged) }
+  const files = (issues, judged) => { put(path.join(run, 'done/issues.json'), issues); put(path.join(run, 'done/judged.json'), { of: todo.of, ...judged }) }
   const todo = JSON.parse(script('items').stdout)
   assert.deepEqual([todo.items.map((i) => i.id), todo.leftovers.map((l) => l.text)], [['goal-1'], ['the parser error names no line number']])
   const landed = [issue('#13', { state: 'open' }), issue('#14', { state: 'open' }), issue('#15', { state: 'open' })]
