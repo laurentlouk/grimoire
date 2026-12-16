@@ -35,7 +35,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | manager | 11 | 1 | 1 | 9 |
 | orchestrate | 19 | 1 | 1 | 17 |
 | prototype | 7 | 1 | 2 | 4 |
-| review | 16 | 1 | 1 | 14 |
+| review | 17 | 1 | 1 | 15 |
 | roast | 12 | 1 | 1 | 10 |
 | setup | 20 | 1 | 2 | 17 |
 | sigma | 9 | 1 | 1 | 7 |

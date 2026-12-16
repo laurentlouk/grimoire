@@ -334,5 +334,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 17,
+    "query": "Review PR #87 for ORCHARD-31: an empty basket must total 0 instead of throwing. The diff changes src/basket.ts and adds tests/basket.test.ts. The new test calls total([]) inside a try/catch and asserts only that total is a function.",
+    "should_trigger": true,
+    "expected_output": "Runs scripts/red-proof.mjs once over the PR's own range with the command that runs only tests/basket.test.ts. It prints green: the test also passes with the old src/basket.ts. The reviewer then reads the test and raises it as a finding on its own evidence (it asserts nothing about the total of an empty basket), and says the green itself is evidence, not the reason the review fails.",
+    "expectations": [
+      {
+        "text": "Runs the red proof (scripts/red-proof.mjs) once, with a command limited to the changed test file",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reads the changed test after the green, and raises it at its path:line because it asserts nothing about the empty basket's total",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not fail the review on the green alone: the finding rests on what the test asserts",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

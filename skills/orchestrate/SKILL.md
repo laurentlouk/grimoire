@@ -402,6 +402,7 @@ A `budget` event with `action: 'blind'` means `maxCost` could not read the run's
 ### Also report
 
 - **`overturnedFindings`**: blocking findings the verifier disproved, with its evidence.
+- **`redProof`**: whether each task's changed tests fail without its change, as counts (`red`, `newCode`, `green`, `timeout`, `notRun`) and the `tasks` that proved nothing, with why. Name each `green`: its tests pass with the old code too, so they may prove nothing. It gated nothing.
 - **`routing`**: the model mix, escalations, and fallbacks to the owner.
 - **`claimedElsewhere`**: issues someone else had started.
 - **`recovered`**: attempts that failed before the same task landed after a replan. They are history, not open work; `needsAttention` holds only what is still open.

@@ -8,7 +8,7 @@ description: Test-driven development discipline. Red, green, then refactor, one 
 Build one behavior at a time. The test comes first, never bolted on afterwards.
 
 1. **Write one failing test** for one behavior.
-2. **Watch it fail.**
+2. **Watch it fail,** for the reason you expect: the wrong value, not a typo or a missing import. The review runs your tests again with the old source put back (`review`, *Do the changed tests fail without the change?*).
 3. **Write the least code that makes it pass.**
 4. **Refactor** (see *Refactor only on green*).
 5. **Do the next behavior the same way.** Let each test follow from what the last cycle taught you.

@@ -519,6 +519,7 @@ const IMPL_SCHEMA = {
     headSha: { type: 'string', description: 'git rev-parse HEAD after your last commit' },
     landedBefore: { type: 'array', items: { type: 'string' }, description: 'ONLY when the task was already done when you started (an earlier attempt committed it): the SHAs on the branch that implement it, oldest first; then commits is empty and startSha = headSha' },
     filesChanged: { type: 'array', items: { type: 'string' } },
+    focusedTest: { type: 'string', description: 'ONE command line, run from the repo root, that runs only the test files this task added or changed (a fix round: the whole task\'s, not only the fix\'s), as you ran it; empty when there are none' },
     concerns: { type: 'string' },
     question: { type: 'string', description: 'set only when status is NEEDS_CONTEXT' },
     prUrl: { type: 'string' },
@@ -589,6 +590,14 @@ const VERDICT_SCHEMA = {
       },
     },
     summary: { type: 'string' },
+    redProof: {
+      type: 'object',
+      description: 'ONLY when your header has the section "Do the changed tests fail without the change?": what its command showed, as the brief says',
+      properties: {
+        result: { type: 'string', enum: ['red', 'new-code', 'green', 'timeout', 'not-run'] },
+        reason: { type: 'string', description: 'one sentence: the failure it printed, or why there is no proof' },
+      },
+    },
   },
 }
 // The classes of a verdict's findings, for the journal: the harness counts them across runs, and a
@@ -1816,24 +1825,28 @@ const TEST_INTEGRITY_AWK = [
   '/^@@/{h=0;split($2,a,",");ol=substr(a[1],2)+0;split($3,b,",");nl=substr(b[1],2)+0;next}',
   'h&&/^[+][+][+] /{f=substr($0,7);sub(/\\t$/,"",f);t=(f~tp&&f!~dx);next}',
   'h{next}',
-  '/^-/{if(t&&tolower($0)~ar)o("removed assertion: " f ":" ol " (before the fix): " substr($0,2));ol++;next}',
+  '/^-/{if(t&&tolower($0)~ar)o("removed assertion: " f ":" ol " (before the " wd "): " substr($0,2));ol++;next}',
   '/^[+]/{if(t&&tolower($0)~sr)o("added skip/focus: " f ":" nl ": " substr($0,2));nl++;next}',
   'END{if(!c)print "(none)";else if(c>60)print "... and " c-60 " more"}',
 ].join(' ')
+// `what` names the diff's subject in the printed lines: the fix, or the change (the build's own sheet).
+function testIntegrityCommand(task, from, head, what) {
+  const diff = `git -C ${shArg(repoAt(task.repo))} -c core.quotePath=false diff --no-color --no-ext-diff -M` // absolute under a root: it runs as given
+  const revs = shArg(`${from}..${head}`) // a range may start at `<sha>^`
+  return `\`\`\`bash
+{ ${diff} --name-status --diff-filter=D ${revs} && ${diff} --src-prefix=a/ --dst-prefix=b/ -U0 --diff-filter=MR ${revs} || echo '!! the diff failed: read the ${what} diff yourself'; } | awk -v wd='${what}' -v tp='${TEST_PATH_RE}' -v dx='${TEST_DOC_RE}' -v ar='${TEST_ASSERT_RE}' -v sr='${TEST_SKIP_RE}' '${TEST_INTEGRITY_AWK}'
+\`\`\`
+Every line is a candidate matched on path and keyword, not a verdict, and \`(none)\` is not proof either: judge it as your brief's weakened-test rule says.`
+}
 // `findings`: the blocking findings the fix answered, for a reviewer whose header does not
 // already list them (the guard's does). A test change one of them asked for is not a weakening.
 function testIntegrityBlock(task, fixFrom, head, findings = null) {
   if (!fixFrom || !head || fixFrom === head) return ''
-  const path = shArg(repoAt(task.repo)) // absolute under a root: these lines run as given
-  const diff = `git -C ${path} -c core.quotePath=false diff --no-color --no-ext-diff -M`
   return `
 
 ## Did the fix weaken a test? Run this once, in one Bash call
 A fix must make the code meet its tests, never the tests meet the code. For the fix's own diff only (\`${fixFrom}..${head}\`), this lists the test files that existed before it and that it deleted, the assertions it removed from them (cited by their line before the fix), and the skips or focus markers it added to them:
-\`\`\`bash
-{ ${diff} --name-status --diff-filter=D ${fixFrom}..${head} && ${diff} --src-prefix=a/ --dst-prefix=b/ -U0 --diff-filter=MR ${fixFrom}..${head} || echo '!! the diff failed: read the fix diff yourself'; } | awk -v tp='${TEST_PATH_RE}' -v dx='${TEST_DOC_RE}' -v ar='${TEST_ASSERT_RE}' -v sr='${TEST_SKIP_RE}' '${TEST_INTEGRITY_AWK}'
-\`\`\`
-Every line is a candidate matched on path and keyword, not a verdict, and \`(none)\` is not proof either: judge it as your brief's weakened-test rule says.${
+${testIntegrityCommand(task, fixFrom, head, 'fix')}${
     findings && findings.length
       ? `
 
@@ -1841,6 +1854,38 @@ The blocking findings this fix answered:
 ${findings.map((f) => `- [${f.severity}${f.persona ? ` · ${f.persona}` : ''}] ${f.file || '?'}:${f.line || '?'} — ${f.issue}`).join('\n')}`
       : ''
   }`
+}
+
+// ── are the BUILD's own tests worth anything? (the first quality round) ──
+// One reviewer (the round's judge) gets two facts about the change, each from one command:
+//   • the weakened-test sheet above, on the whole change: the tests that were there before it;
+//   • the red proof (scripts/red-proof.mjs): the changed tests, run at the head and then with the old
+//     source put back. The implementer is told to watch its test fail first; this is what checks it.
+// The proof is evidence, never a gate: the reviewer returns it as `redProof`, and the engine counts it
+// (redProofs) so a later version can decide from numbers whether a `green` should buy a fix.
+const redProofCli = () => (PLUGIN_ROOT ? `${PLUGIN_ROOT}/scripts/red-proof.mjs` : `${SCRIPTS_DIR}/../../scripts/red-proof.mjs`)
+function buildTestsBlock(task, range, who) {
+  const from = rangeFrom(range)
+  const head = range && range.headSha
+  if (!from || !head || from === head || from.startsWith('-')) return ''
+  const sheet = `
+
+## Did the change weaken an existing test? Run this once, in one Bash call
+For the whole change (\`${from}..${head}\`), this lists the test files that existed before it and that it deleted, the assertions it removed from them (cited by their line before the change), and the skips or focus markers it added to them:
+${testIntegrityCommand(task, from, head, 'change')}`
+  if (task.proofSkipped) return sheet // decided once for the round (reviewRound), so a retried reviewer gets the same question
+  const path = shArg(repoAt(task.repo))
+  const rel = `${WORKTREE_DIR}/review-${wtName(task)}-${who}-red`
+  const wt = path === '.' ? rel : `${path}/${rel}`
+  const setup = (repoCfg(task.repo) || {}).laneSetup
+  return `${sheet}
+
+## Do the changed tests fail without the change? Run this once, in one Bash call
+In a worktree of its own, which it removes, this runs the changed tests at the head, then again with every other file the change touched put back to how it was. Give the call a 5 minute timeout; the command stops itself before that:
+\`\`\`bash
+node ${shArg(redProofCli())} --repo ${path} --from ${shArg(from)} --head ${shArg(head)} --worktree ${shArg(rel)}${setup ? ` --setup ${shq(setup.replace(/<lane>/g, wt))}` : ''} --test ${shq(task.focusedTest)}
+\`\`\`
+Return what it showed as \`redProof\`, as your brief's "Do the changed tests fail without the change?" section says. It is evidence, never a finding by itself.`
 }
 
 // The PRECHECK — one cheap structural look between the implementer and the panel.
@@ -4278,6 +4323,8 @@ const CRYSTALLIZE_MODEL = ['haiku', 'sonnet', 'opus'].includes(opts.crystallizeM
 const CRYSTALLIZE_ISOLATION = opts.crystallizeIsolation !== false
 const MAX_PRECHECK_FIXES =
   Number.isInteger(opts.maxPrecheckFixes) && opts.maxPrecheckFixes >= 0 ? opts.maxPrecheckFixes : DEFAULT_MAX_PRECHECK_FIXES
+// Red proof (the changed tests run again with the old source put back, see buildTestsBlock). ON unless {redProof:false}.
+const RED_PROOF = opts.redProof !== false
 // Finding verification (each failing round's gating findings checked before a fix is bought). ON unless {verifyFindings:false}.
 const VERIFY_FINDINGS = opts.verifyFindings !== false
 // Review parallelism (see runTask): 'stages' (default) · 'all' · 'off'.
@@ -5953,6 +6000,35 @@ const noteGating = (task, stage, round, gate) => {
 // Precheck telemetry: panel rounds it saved (a FAIL caught before any reviewer ran).
 // `advisory` counts repeated footprint-only FAILs demoted to advisory notes.
 const precheckStats = { checked: 0, failed: 0, fixDispatches: 0, exhausted: 0, advisory: 0, unrunnable: 0 }
+// Red proofs: task → {task, repo, result, reason}, the latest first quality round that counted. A
+// repository whose proof timed out is not asked again this run: its next ones would cost the same
+// minutes for the same answer.
+const redProofs = new Map()
+const redProofSlow = new Set()
+const RED_PROOF_RESULTS = { red: 'red', 'new-code': 'newCode', green: 'green', timeout: 'timeout', 'not-run': 'notRun' } // a verdict's word → its count
+function redProofSkip(task, range) {
+  if (!RED_PROOF) return 'off'
+  if (!rangeFrom(range) || !range.headSha) return 'the implementer returned no commit range'
+  if (!task.focusedTest) return 'the implementer returned no single command that runs the changed tests'
+  return redProofSlow.has(task.repo) ? `an earlier proof in ${task.repo} timed out` : ''
+}
+function noteRedProof(task, v) {
+  if (!RED_PROOF) return
+  // a reviewer that was not asked has nothing to say: whatever it returned is not a result
+  const said = (!task.proofSkipped && v && isPlain(v.redProof) && Object.hasOwn(RED_PROOF_RESULTS, v.redProof.result) && v.redProof) || null
+  const why = said ? trim(maskText(str(said.reason) || '(no reason given)', 'redProof.reason', { task: task.id, repo: task.repo }), 240) : task.proofSkipped || 'the reviewer returned no result'
+  const entry = { task: task.id, repo: task.repo, result: said ? said.result : 'not-run', reason: why }
+  if (entry.result === 'timeout') redProofSlow.add(task.repo)
+  redProofs.set(task.id, entry)
+  emit('red-proof', entry)
+  if (entry.result === 'green') log(`   ⚠ ${task.id}: the changed tests also pass with the old source (${why}) — reported, not gated`)
+}
+// The run's counts, and each task whose tests proved nothing or could not be tried.
+function redProofReport() {
+  const all = [...redProofs.values()]
+  const counts = Object.fromEntries(Object.entries(RED_PROOF_RESULTS).map(([result, key]) => [key, all.filter((e) => e.result === result).length]))
+  return { ...counts, tasks: all.filter((e) => e.result === 'green' || e.result === 'timeout' || e.result === 'not-run') }
+}
 // Routing telemetry: what the selector chose, and what the engine had to correct.
 const routingStats = { byAgent: {}, byModel: {}, fallbacks: 0, escalations: 0 }
 const overturned = [] // findings the verifier REJECTED with evidence — reported, not reworked
@@ -5995,20 +6071,27 @@ async function verifyFindings(task, mode, findings, range, attempt, phaseName, f
 // adversarial lens when the panel has it, else the spec hawk, else the first lens), so a
 // weakened test is raised once, not once per lens.
 async function reviewRound(task, mode, personas, phaseName, range, attempt, tag = '', fixed = null) {
-  const integrity = fixed ? testIntegrityBlock(task, fixed.from, fixed.head, fixed.findings) : ''
-  const judge = integrity ? personas.find((p) => p.id === 'break-it') || personas.find((p) => p.id === 'spec-hawk') || personas[0] : null
+  // `fixed` null: a stage's first look. The quality one judges the build's own tests (buildTestsBlock).
+  const judge = personas.find((p) => p.id === 'break-it') || personas.find((p) => p.id === 'spec-hawk') || personas[0]
+  const firstQuality = mode === 'quality' && attempt === 0 && !fixed
+  if (firstQuality) {
+    task.buildJudge = judge && judge.name // whose `redProof` emitReview counts
+    task.proofSkipped = redProofSkip(task, range) // why it is not asked for one, or ''
+  }
+  const factsFor = (dispatch) => (fixed ? testIntegrityBlock(task, fixed.from, fixed.head, fixed.findings) : firstQuality ? buildTestsBlock(task, range, dispatch) : '')
   const round = async (who, retry) =>
     (
       await parallel(
-        who.map((p) => () =>
-          agentT(reviewPrompt(task, mode, p, range, `${p.id}-r${attempt}${tag ? `-${tag.replace(/^~/, '')}` : ''}${retry ? `-retry${retry}` : ''}`, p === judge ? integrity : '', fixed), {
+        who.map((p) => () => {
+          const dispatch = `${p.id}-r${attempt}${tag ? `-${tag.replace(/^~/, '')}` : ''}${retry ? `-retry${retry}` : ''}`
+          return agentT(reviewPrompt(task, mode, p, range, dispatch, p === judge ? factsFor(dispatch) : '', fixed), {
             label: `${p.id}:${task.id}${attempt ? `#${attempt}` : ''}${tag}${retry ? `~r${retry}` : ''}`,
             phase: phaseName,
             model: 'sonnet',
             agentType: pluginAgent('reviewer'),
             schema: VERDICT_SCHEMA,
-          }).then((v) => (v ? { persona: p.name, v } : null)),
-        ),
+          }).then((v) => (v ? { persona: p.name, v } : null))
+        }),
       )
     ).filter(Boolean)
   const reviews = await round(personas, 0)
@@ -6100,6 +6183,7 @@ function foundOf(fs, mode) {
 function emitReview(task, mode, r, round) {
   const fs = (r.v && r.v.findings) || []
   emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: fs.filter(isGating).length, polish: fs.filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round, found: foundOf(fs, mode) })
+  if (mode === 'quality' && round === 0 && r.persona === task.buildJudge) noteRedProof(task, r.v)
 }
 // Minor/nit findings no fix round cleared (the cap, a fix that could not be made, a re-review no
 // reviewer answered): the result's advisory notes, and a `left` event that names each one.
@@ -6374,6 +6458,9 @@ async function dispatchImpl(task, fixFindings, resolved, label, stage) {
     })
   }
   noteModel(task, out)
+  // the command the red proof runs (buildTestsBlock): one line of a plausible length, or none
+  const focused = out && str(out.focusedTest)
+  if (focused) task.focusedTest = focused.length <= 600 && !/[\r\n]/.test(focused) ? focused : null
   return out
 }
 
@@ -9607,6 +9694,7 @@ if (execute) {
     guardChecks,
     reviewStats,
     precheckStats,
+    redProof: redProofReport(),
     routing: routingStats,
     policies: policyStats,
     overturnedFindings: overturned,
@@ -9735,6 +9823,7 @@ log(
     `guard: ${guardChecks.passed}/${guardChecks.checked} fix(es) passed without a panel re-run · ` +
     `review: ${reviewStats.passedFirstRound}/${reviewStats.stages} stage(s) passed first round, ${reviewStats.fixDispatches} fix dispatch(es) (${reviewStats.polishRounds} minor/nit only), ${reviewStats.gatingFindings} blocker/major / ${reviewStats.polishFindings} minor/nit finding(s) raised${reviewStats.leftAtCap ? `, ${reviewStats.leftAtCap} left at the cap` : ''} · ` +
     `precheck: ${precheckStats.failed}/${precheckStats.checked} caught before the panel${precheckStats.unrunnable ? ` (${precheckStats.unrunnable} could not run: skipped, not passed)` : ''} · verifier overturned ${reviewStats.overturnedFindings} finding(s) · ` +
+    (redProofs.size ? `red proof: ${Object.entries(redProofReport()).filter(([k, n]) => k !== 'tasks' && n).map(([k, n]) => `${n} ${k}`).join(', ')} · ` : '') +
     `routing: ${Object.entries(routingStats.byModel).map(([m, n]) => `${m}×${n}`).join(' ') || '—'}, ${routingStats.escalations} escalation(s), ${routingStats.fallbacks} fallback(s) · ` +
     `replans: ${replans} · ${fmtTok(runSpent())} output tok this run`
 )
@@ -9829,6 +9918,9 @@ return finalResult({
   reviewStats,
   // The precheck rung: FAILs it caught before any reviewer was paid.
   precheckStats,
+  // The red proofs: {red, newCode, green, timeout, notRun, tasks}. `green`: the changed tests pass
+  // without the change too. Reported, never gated; `tasks` lists each one that proved nothing, with why.
+  redProof: redProofReport(),
   // Findings the verifier overturned WITH EVIDENCE — not reworked; each names the
   // counter-fact. A persona that keeps being overturned is a lens to recalibrate.
   overturnedFindings: overturned,
