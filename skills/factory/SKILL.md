@@ -106,28 +106,32 @@ For each variant that built something:
 
 ### Say first whether the build will merge by itself
 
-The owner is here now, and not at the end of the run. So read it before the question, for each repository the picked build will change:
+The owner is here now, and may not be at the end of the run. So report, before the question, what will become of the build's PRs.
 
-1. Its `autoMerge` in the workspace's `grimoire.config.json` (`repos[]`).
-2. With `"all"`, whether its base branch requires a CI check. Run both from its checkout. A number over 0 from either one is a yes:
+1. **The repositories:** each one A's spec or B's spec says it changes. A single-repository project has one. The plan is written after the pick and may add another: step 5 reports that one.
+2. **The opt-in:** each one's `autoMerge` in the workspace's `grimoire.config.json` (`repos[]`).
+3. **The required check:** whether GitHub requires a CI check on its base branch. `<base>` is the `baseBranch` the run will be launched with (`origin/main` by default), without its `origin/` and with each `/` in it written `%2F`. Run both from the repository's checkout. A number over 0 from either one is a yes:
 
    ```bash
-   gh api "repos/{owner}/{repo}/rules/branches/<base>" --jq '[.[] | select(.type == "required_status_checks")] | length'
-   gh api "repos/{owner}/{repo}/branches/<base>/protection/required_status_checks" --jq '((.contexts // []) + (.checks // [])) | length'
+   gh api "repos/{owner}/{repo}/rules/branches/<base>" --jq '[.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // [])[] | .context] | unique | length'
+   gh api "repos/{owner}/{repo}/branches/<base>/protection/required_status_checks" --jq '((.contexts // []) + [(.checks // [])[] | .context]) | unique | length'
    ```
 
-   The second one answers 404 on a branch without that protection: that is a no. Any other failure (no `gh`, no access, no network) is neither: report `not known`, with the error.
+   The second one answers 404 on a branch without that protection: that is a no. Any other failure (no `gh`, no access, no network) is not an answer.
 
 Give one line per repository, above the pick:
 
-| What you read | The line |
-| --- | --- |
-| `"all"`, and a required check | `<repo>: merges by itself once CI is green` |
-| `"all"`, and no required check | `<repo>: stops at its PR. <base> requires no CI check on GitHub, so the loop refuses to merge` |
-| anything else | `<repo>: stops at its PR. To let it merge by itself, set "autoMerge": "all" on it in grimoire.config.json` (and the required check, when `<base>` has none) |
+| `autoMerge` | Required check | The line |
+| --- | --- | --- |
+| `"all"` | yes | `<repo>: set to merge by itself. The run queues the merge at its end, and GitHub merges once CI is green` |
+| `"all"` | no | `<repo>: will stop at its PR. <base> requires no CI check on GitHub, and the loop refuses to merge without one` |
+| anything else | yes | `<repo>: will stop at its PR. To let it merge by itself, set "autoMerge": "all" on it in grimoire.config.json` |
+| anything else | no | `<repo>: will stop at its PR. To let it merge by itself, set "autoMerge": "all" on it in grimoire.config.json, and require a CI check on <base> on GitHub` |
+| any | no answer | `<repo>: not known whether it can merge by itself (<the error>)`, with the `autoMerge` it has |
 
 - It is a report, never a question, and never a reason to wait. The pick goes on as it is.
-- Change neither setting yourself. When the owner asks for `autoMerge`, set it before step 5: the run reads it at launch. The required check is theirs to add on GitHub, any time before the run ends.
+- Set to merge is not merged. The loop still holds a repository with open work or a failed cross-repo check, and refuses when its account could merge past the checks. Its `autoMerge` result says so at the end.
+- Change `autoMerge` only when the owner asks, and before step 5: the run takes its configuration at launch. The required check is theirs to add on GitHub, any time before the run ends.
 
 ### Ask
 
@@ -156,7 +160,7 @@ Then read `docs/prototypes/<id>/pick.json`:
 
 ## 5. Build the pick
 
-1. Run `to-plan` on the picked spec, `docs/prototypes/<id>/<variant>-design.md`. The prototype's code is a reference, not the base.
+1. Run `to-plan` on the picked spec, `docs/prototypes/<id>/<variant>-design.md`. The prototype's code is a reference, not the base. When the plan changes a repository the pick's report did not name, give its line then, the same way, and go on.
 2. Run `to-issues` on that plan.
 3. Run `orchestrate` on the spec and the plan. Its preview runs first and is saved, as always.
 4. Compare the two estimates, in minutes:
@@ -217,8 +221,8 @@ Factory: <intent>
 Prototype: docs/prototypes/<id> · A <built>/<slices> · B <built>/<slices> | no B
 Video in: <dir>/video-in.mp4 · review page <URL>
 Pick: a | b | neither (<notes>) | not yet
-Merge: <repo> by itself | <repo> stops at its PR: <why>
 Build: run <runId> · estimate <preview> vs video in <minutes> min · executed | stopped: <why>
+Merge: <repo> merged | queued | refused, failed or held: <why> | its PR waits for a person (autoMerge off) | not run yet
 Video out: <path> | not yet
 Notes: <n> routed (<issues> issues, <roasts> roasts) | none
 ```

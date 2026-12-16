@@ -4,9 +4,9 @@
 
 The loop can merge a run's PR with no one there (`autoMerge: "all"`, once the required CI checks pass). It is off by default, and it refuses a branch that requires no check. The factory never said so: a build could run to its end and stop at a PR its owner thought would merge.
 
-- **At the pick, one line per repository** (`skills/factory/SKILL.md`): it merges by itself, or it stops at its PR, with what to set. The owner is there then, and the build has not started.
+- **At the pick, one line per repository** (`skills/factory/SKILL.md`): it is set to merge by itself, or it will stop at its PR, with what to set. The check is the one the loop makes at the run's end. The owner is there then, and the build has not started.
   - It is a report. It asks nothing more, holds nothing, and changes no setting by itself.
-  - The factory's final report repeats it.
+- **The factory's final report says what became of each PR:** merged, queued, refused or held with why, or waiting for a person.
 
 Tests: a new case in `skills/factory/evals/evals.json`. It has not been run against a model.
 
