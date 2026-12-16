@@ -16,7 +16,19 @@ For each issue, return one task:
 - `order`: its topological position within its repo;
 - `dependsOn`: the tracker ids blocking it.
 
-Read the plan and the spec ALONGSIDE the issues. Take each task's `specExcerpt` from the ACTUAL spec/plan text, not from the issue's paraphrase. Report a contradiction between an issue and the plan/spec in `inputProblems`, instead of silently picking a side.
+Read the plan and the spec ALONGSIDE the issues. Take each task's `specExcerpt` from the ACTUAL spec/plan text, not from the issue's paraphrase. Never silently pick a side when they disagree: report it.
+
+## A problem stops the run, a note does not
+
+One entry in `inputProblems` halts the whole run: every task not yet started waits for a person. So choose the field by one question: can the task be built before a person decides something?
+
+| What you found | Where | What you do with the task |
+| --- | --- | --- |
+| The issue and the plan or spec ask for different things, and nothing settles which | `inputProblems` | Name the issue and both sides. |
+| A listed issue you cannot fetch | `inputProblems` | Name it. |
+| A discrepancy that leaves what to build clear: a reference to something the delta does not hold, a stale path, a wrong count | `inputNotes` | Return it, with what it builds from stated in `taskText`. Name the issue, the discrepancy and that choice in the note. |
+
+If you are about to write "the task can proceed", it is a note.
 
 Declaring `files` well is what buys parallelism. Tasks whose declared files are disjoint run concurrently, in their own worktree lanes. A task with no declared files runs alone in its repo. Be specific and complete.
 
@@ -42,6 +54,8 @@ Copy into each task's `deltaChanges` the changes of both lists it builds:
 - or that its issue names (`to-issues` lists them).
 
 Copy each as `{id, op, target, why}`, verbatim, nothing paraphrased. Use `[]` when none.
+
+An issue or the plan may name a change the delta does not hold. Never invent its entry: leave it out of `deltaChanges`, and report it in `inputNotes` when the issue and the plan still say what to build.
 
 The implementer builds them and reports the state of each. The changes of other slices are not its business.
 
@@ -78,7 +92,7 @@ Set `policy` (with a one-sentence `policyReason`) ONLY to propose a STRICTER one
 
 If the header carries learnings from earlier work, fold them into `taskText` where relevant, so this work does not repeat a failure.
 
-Where an issue is silent on something the implementer will need (a path, a table, an existing helper), look it up in the repo and state it in the task. Don't leave a gap the implementer must guess at or ask about. Report in `inputProblems` only what neither the artifacts nor the code settle.
+Where an issue is silent on something the implementer will need (a path, a table, an existing helper), look it up in the repo and state it in the task. Don't leave a gap the implementer must guess at or ask about. Report in `inputProblems` only what neither the artifacts nor the code settle and the task cannot be built without.
 
 ## Read-only, and plan from reading
 

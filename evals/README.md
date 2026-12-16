@@ -33,7 +33,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | launch-agent | 5 | 1 | 1 | 3 |
 | logs | 7 | 1 | 1 | 5 |
 | manager | 11 | 1 | 1 | 9 |
-| orchestrate | 18 | 1 | 1 | 16 |
+| orchestrate | 19 | 1 | 1 | 17 |
 | prototype | 7 | 1 | 2 | 4 |
 | review | 16 | 1 | 1 | 14 |
 | roast | 12 | 1 | 1 | 10 |

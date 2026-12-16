@@ -335,6 +335,7 @@ It carries the halt reason, what landed and what is still open, any agent still 
 
 - unlock or approve the commit-signing agent, or restore the remote (`kind: 'environment'`);
 - let a still-running agent finish (`kind: 'wedged'`: check `git log` and live processes in that repo before relaunching);
+- settle what the reason names, a contradiction or an issue that could not be fetched, in the tracker, the plan or the spec (`kind: 'input'`);
 - or the replanner's reason.
 
 Fix that first, then relaunch as above. Relaunching into a locked signing agent only halts again.
@@ -381,6 +382,7 @@ Report:
   4. Comment on its repo's open PR, naming the issues filed for that repo. On GitHub: `gh pr comment <n> --body-file <file>`, with the `requireHook.raw` prefix when the config sets one (`rtk proxy gh pr comment <n> …`). Elsewhere, the forge's equivalent.
   5. Report the issues in the summary, each with its link, the existing ones included;
 - the replans (the ones charged to `maxReplans`) and their learnings;
+- `hydrationNotes`: discrepancies between the issues, the plan, the spec and the delta that did not stop the run. Name each one, so the user can correct the artifact;
 - any halt reason, with its `kind`.
 
 A halt reading `reviewers unavailable` (tasks marked `REVIEWERS_UNAVAILABLE`) is a harness failure, not failed code: check that the reviewer agent resolves and dispatches, then resume.
@@ -393,6 +395,7 @@ How to read a halt's `kind`:
 | `kind: 'wedged'` | A writer past its hard limit that has not returned. A machine state, not failed code, and no replan was spent on it. | Let the agent finish, then resume by state. |
 | `kind: 'harness'` | The loop itself failing: reviewers that never answer, hydration dying twice, agents dying instantly, the replanner dying, or a replanner that halted on agents that died or ran late. | Check the agents dispatch, then resume. |
 | `kind: 'budget'` | A cost cap, named in the reason: the cost cap or the output-token cap. | Raise `maxCost` (the cost cap) or `maxOutputTokens` (the output-token cap), or accept the stop. |
+| `kind: 'input'` | Hydration found an issue that contradicts the plan or spec, or could not fetch it. Not failed code, and no replan was spent on it. The reason names the issue and the conflict. | Settle it with the user, correct the issue, the plan or the spec, then resume by state: what is left is hydrated again. |
 
 A `budget` event with `action: 'blind'` means `maxCost` could not read the run's cost and was not enforcing it.
 

@@ -96,7 +96,8 @@ Where each answer lives:
 - **"Why did T-12 fail?"** → its last `settle` event. From 0.65.0, a task that did not land has a `reason` there: the implementer's concerns, the findings that failed it, or the harness error.
 - **"Did an agent leak a credential?"** → `grep '"type":"redacted"'`. From 0.77.0, the loop masks a credential as `«redacted»` in every record it writes. Each `redacted` event says where (`settle.reason`, `pr.body`, `ledger.learnings.text`) and how many, never the value. Any count means an agent read a live one: rotate it.
 - **"Why did it halt?"** → `grep -E '"type":"(halt|replan|budget|env)"'`, and the `status`, `summary.halt` and `checkpoint` in `run.json`.
-  - The `halt` event's `kind` says what kind of stop it was: `environment`, `wedged`, `harness`, `budget`, or none.
+  - The `halt` event's `kind` says what kind of stop it was: `environment`, `wedged`, `harness`, `budget`, `input` (from 0.127.3: an issue contradicts the plan or spec, or could not be fetched), or none.
+  - A `hydrate-note` event (from 0.127.3) is a discrepancy hydration found and built in spite of. It never halts.
   - Each `replan` carries the `cause` the replanner named.
   - A failed stall check is re-checked once before it halts. The `env` event with `recheck: true` is that re-check. `ok: true` means the first failure was transient and the run went on.
   - An `env` event with `cleared` names the checks a later green check found answering, which lifted the environment halt.

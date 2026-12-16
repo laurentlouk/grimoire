@@ -399,7 +399,13 @@ const TASK_LIST_SCHEMA = {
       type: 'array',
       items: { type: 'string' },
       description:
-        'set when hydration hits something that must stop the run — an issue that contradicts the plan/spec, or a listed issue that cannot be fetched. One entry per problem, naming the issue and the conflict; never silently pick a side.',
+        'ANY entry stops the run, every other task with it: only what leaves a task impossible to build before a person decides — an issue that contradicts the plan/spec, or a listed issue that cannot be fetched. One entry per problem, naming the issue and the conflict; never silently pick a side. A discrepancy the task can be built in spite of goes in inputNotes.',
+    },
+    inputNotes: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'does not stop the run: a discrepancy between the issue, the plan, the spec and the delta that leaves what to build clear (a delta change the plan names and the delta does not hold, a wrong path). One entry each, naming the issue, the discrepancy and what the task was built from',
     },
   },
 }
@@ -6037,6 +6043,7 @@ function haltComment(repo, stop, variant = 'ok', ctx = {}) {
   const open = openWork(repo)
   const running = wedged.filter((w) => w.repo === repo)
   const fixes = [
+    ...(stop.kind === 'input' ? ['- settle what the reason names (a contradiction, or an issue that could not be fetched) in the tracker, the plan or the spec, then resume: the issue is read again'] : []),
     ...envState.failures.filter((f) => !f.repo || f.repo === repo).map((f) => `- \`${f.name}\`: ${f.fix ? maskText(f.fix, 'pr.comment', { repo }) : 'see its output in the run log'}`),
     ...(running.length ? [`- let the agent still running finish (${running.map((w) => `\`${w.label}\``).join(', ')}): check \`git log\` and the live processes in this repo before relaunching`] : []),
   ]
@@ -6297,6 +6304,16 @@ function rideAlongFor(picks) {
     .sort((a, b) => readyOrder(a.i, b.i))
     .slice(0, HYDRATE_AHEAD)
 }
+const hydrationNotes = []
+function noteHydration(hyd, label) {
+  for (const n of Array.isArray(hyd.inputNotes) ? hyd.inputNotes : []) {
+    const note = typeof n === 'string' ? maskText(n.trim(), 'hydrate-note.note') : ''
+    if (!note || hydrationNotes.includes(note)) continue
+    hydrationNotes.push(note)
+    log(`◎ hydration note (${label}): ${note}`)
+    emit('hydrate-note', { label, note })
+  }
+}
 function prefetchHydration(cands) {
   if (!cands.length || prefetchBusy) return
   const n = ++prefetchN
@@ -6312,6 +6329,7 @@ function prefetchHydration(cands) {
       log(`⚠ prefetch hydrate:p${n} ${hyd ? 'reported input problems' : 'returned nothing'} — ${issues.map((i) => i.id).join(', ')} will hydrate at dispatch`)
       return
     }
+    noteHydration(hyd, `hydrate:p${n}`)
     const wrote = new Set()
     for (const t of hyd.tasks || []) {
       if ((invalidatedAt[t.repo] || 0) > epoch) continue
@@ -6840,6 +6858,7 @@ if (earlyHydration) {
   const hyd = await earlyHydration
   if (!hyd || (Array.isArray(hyd.inputProblems) && hyd.inputProblems.length)) log(`◎ early hydration ${hyd ? 'reported input problems' : 'returned nothing'} — the first cycle hydrates as usual`)
   else {
+    noteHydration(hyd, 'hydrate:early')
     const ready = []
     const ahead = []
     let unused = 0
@@ -6914,9 +6933,10 @@ while (true) {
           log(`⚠ hydration of cycle ${waves} returned nothing — retrying it once before the run stops`)
           hyd = await hydrateOnce('~r1')
         }
+        if (hyd) noteHydration(hyd, `hydrate:w${waves}`)
         if (!hyd) halt = { reason: `hydration died on cycle ${waves} (${toHydrate.map((i) => i.id).join(', ')}), twice`, kind: 'harness' }
         else if (Array.isArray(hyd.inputProblems) && hyd.inputProblems.length)
-          halt = { reason: `hydration found input problems: ${hyd.inputProblems.join(' · ')}` }
+          halt = { reason: `hydration found input problems: ${hyd.inputProblems.join(' · ')}`, kind: 'input' }
         if (halt) {
           log(`⛔ ${halt.reason} — in-flight work will settle, then the run stops (landed work is absorbed on the next invocation)`)
           continue
@@ -7375,7 +7395,7 @@ const draftPrsOf = () => Object.fromEntries(Object.entries(shipState).filter(([r
 const environmentOf = () => ({ checks: [...envState.ran], failures: envState.failures.map(({ name, exit, output, fix }) => ({ name, exit, output, fix })), warnings: envState.warnings, transient: envState.transient })
 
 for (const r of allResults) maskDeep(r, 'result', { task: r.id, repo: r.repo })
-maskDeep({ learnings, halt, questions: contextResolves.questions || [], overturned, environment: envState.failures, ungatedReasons, claimedElsewhere }, 'run')
+maskDeep({ learnings, halt, hydrationNotes, questions: contextResolves.questions || [], overturned, environment: envState.failures, ungatedReasons, claimedElsewhere }, 'run')
 const finalJournalDone = (async () => {
   await Promise.all(sealsInFlight)
   drainRedactions()
@@ -7600,6 +7620,7 @@ return finalResult({
   replans,
   learnings: learnings.map(learningText),
   halt,
+  hydrationNotes,
   claimedElsewhere,
   claimsReleased,
   trackerStatus: TRACKER_STATUS ? { ...statusCounts, ...(statusUnsupported.size ? { unsupported: [...statusUnsupported].map((k) => STATUS_LABEL[k]) } : {}) } : null,
@@ -7642,4 +7663,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 2f975074e5187bf6e4e1801194b2cfeabf2c394e6603c28a0cc101d6bfcdafbe · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 9745bd2a5b3588f0e4f4f62c8ff8dbc1f292c39f1a5502a3aa217534ce66b19c · do not edit: scripts/build-engine.mjs
