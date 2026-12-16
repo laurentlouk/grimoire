@@ -2376,7 +2376,9 @@ The result holds these fields.
   repo gated green. History, not work.
 - `blocked`: never ran.
 - `alreadyDone`: absorbed.
-- `deferred`.
+- `deferred` (`[{id, repo, reason, person?}]`): the issues put off. `person: true` says that nothing
+  but a person's steps is left in it. One put off for its own work never has it, whatever steps were
+  noted in it before.
 - `humanChecks` (`[{task, repo, check}]`): the steps only a person can do, taken out of the issues.
 - `humanIssues` (`[{id, repo, title}]`): the open issues a person tests. The run built none.
 - `resumedLanded`: tasks absorbed from an earlier session, verified on the run branch, each with

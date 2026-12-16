@@ -3437,7 +3437,7 @@ ${
 
 // ═══════════════════════════════ helpers ═══════════════════════════════
 function deferredSummary(list) {
-  return list.map((t) => ({ id: t.id, repo: t.repo, reason: t.deferredReason }))
+  return list.map((t) => ({ id: t.id, repo: t.repo, reason: t.deferredReason, ...(t.personOnly ? { person: true } : {}) })) // person: nothing but a person's steps is left in it
 }
 
 // A persona applies to a repo when its `appliesTo` is '*' or intersects the repo's TAGS.
@@ -6072,7 +6072,7 @@ if (!execute) {
   log(`⏱ estimated wall clock ≈ ${hours.low}–${hours.high} h — ${estimate.basis}`)
   log(resumeProofLine())
   const stillToBuild = pendingIndex.map((i) => ({ id: i.id, repo: i.repo, title: i.title || '' }))
-  return { preview: true, ...(FRESH_START ? { freshStart: true } : {}), inputs: { specPath, planPath, project, designPath: hasDesign ? designPath : null }, resumedLanded, unverifiedLanded, stillToBuild, humanIssues, branches: branchesView, estimate, note: `PREVIEW ONLY — index level (no hydration), no implementers ran, no branch touched (the reconcile ran read-only). ${resumeProofLine().replace(/^◎ /, '')}. Estimated wall clock ≈ ${hours.low}–${hours.high} h for what is still to build (estimate.basis says why). Scheduling is dependsOn-driven: "startable" issues run first, in parallel across repos AND within a repo when their declared files are disjoint (worktree lanes, up to maxPerRepo). Re-invoke with {execute:true} to dispatch.`, inputs: { specPath, planPath, project }, repos: repoView, plan: planView, reviewPanels, policies: policyView, routing: Object.fromEntries(repoList.map((r) => [r.name, { owner: r.agent, specialists: specialistsFor(r.name).map((sp) => sp.agent) }])), reviewerAgent: pluginAgent('reviewer'), alreadyDone, claimedElsewhere, maxPerRepo: MAX_PER_REPO, maxReplans: MAX_REPLANS, maxFixAttempts: MAX_FIX_ATTEMPTS, maxContextResolves: MAX_CONTEXT_RESOLVES, agentTimeoutMin: AGENT_TIMEOUT_MIN, agentHardTimeoutMin: AGENT_HARD_TIMEOUT_MIN, hydrateAhead: HYDRATE_AHEAD, precheck: PRECHECK, verifyFindings: VERIFY_FINDINGS, escalateAtFixRound: ESCALATE_AT_FIX_ROUND, maxOutputTokens: MAX_OUTPUT_TOKENS, maxCost: MAX_COST, meta: runMeta }
+  return { preview: true, ...(FRESH_START ? { freshStart: true } : {}), inputs: { specPath, planPath, project, designPath: hasDesign ? designPath : null }, resumedLanded, unverifiedLanded, stillToBuild, humanIssues, branches: branchesView, estimate, note: `PREVIEW ONLY — index level (no hydration), no implementers ran, no branch touched (the reconcile ran read-only). ${resumeProofLine().replace(/^◎ /, '')}. Estimated wall clock ≈ ${hours.low}–${hours.high} h for what is still to build (estimate.basis says why). Scheduling is dependsOn-driven: "startable" issues run first, in parallel across repos AND within a repo when their declared files are disjoint (worktree lanes, up to maxPerRepo). Re-invoke with {execute:true} to dispatch.`, repos: repoView, plan: planView, reviewPanels, policies: policyView, routing: Object.fromEntries(repoList.map((r) => [r.name, { owner: r.agent, specialists: specialistsFor(r.name).map((sp) => sp.agent) }])), reviewerAgent: pluginAgent('reviewer'), alreadyDone, claimedElsewhere, maxPerRepo: MAX_PER_REPO, maxReplans: MAX_REPLANS, maxFixAttempts: MAX_FIX_ATTEMPTS, maxContextResolves: MAX_CONTEXT_RESOLVES, agentTimeoutMin: AGENT_TIMEOUT_MIN, agentHardTimeoutMin: AGENT_HARD_TIMEOUT_MIN, hydrateAhead: HYDRATE_AHEAD, precheck: PRECHECK, verifyFindings: VERIFY_FINDINGS, escalateAtFixRound: ESCALATE_AT_FIX_ROUND, maxOutputTokens: MAX_OUTPUT_TOKENS, maxCost: MAX_COST, meta: runMeta }
 }
 
 // ═══════════════════════ 1 · per-task lifecycle ═══════════════════════
@@ -9175,6 +9175,7 @@ while (true) {
           deferred.push(t)
           // nothing in it but a person's step: no code is missing to what depends on it
           if (person.length) {
+            t.personOnly = true
             inProject.delete(i.id)
             released = true
           }
@@ -9412,6 +9413,7 @@ while (true) {
       deferred.push(...revisedDeferred)
       let freed = 0 // revised to a person's step: what waits for each runs
       for (const t of revisedDeferred.filter((x) => noteHumanChecks(x).length)) {
+        t.personOnly = true
         t.id = matchId(inProject, t.ticket) || matchId(inProject, t.id) || t.id
         inProject.delete(t.id)
         const fi = failures.findIndex((f) => f.id === t.id)

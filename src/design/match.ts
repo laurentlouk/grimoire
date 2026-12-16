@@ -9,8 +9,11 @@
 //  taken any other way at the artboard's size.
 //    - A pixel differs when its colour is outside the range its neighbours have in the other picture,
 //      both ways. Two engines never draw a letter the same: its edge moves by part of a point.
-//    - Differing pixels that touch are one region. A screen differs from REGION_LIMIT of them on, or
-//      from one solid square of SOLID_LIMIT points: a dot that is missing, however small the region.
+//    - Where both pictures are one plain colour, nothing moves: the two colours are the same, or differ.
+//    - A straight edge differs when it is a point away: a phone rounds to part of a point, and Chrome to
+//      a whole one, so their own difference is half a point at most.
+//    - Differing pixels that touch are one region. A screen differs from REGION_LIMIT of them on, from
+//      one solid square of SOLID_LIMIT points (a dot that is missing), or from EDGE_LIMIT of an edge.
 //  Left out: the rows the device draws (the status bar, the home indicator), as the safe area views of
 //  the app's captures say or `--insets` gives them, and the artboard's `ignore` boxes (design.json).
 //  A safe area view says where its content starts and ends, which is the device's rows only when the
@@ -22,9 +25,10 @@
 //    size          the capture is another device size: draw the artboard at that size
 //    not-drawn     the artboard has no picture, and why
 //    not-captured  the app has no picture of it, and why
-//  Not seen: a colour off by 16 of 255 or less (a simulator and Chrome round that far apart), and a mark
-//  smaller than both limits, such as a word one letter away from the drawn one. The design review reads
-//  the words. Each board's `built.at` is when that state was captured, not when the board was last written.
+//    broken        the app has that state, and its capture failed: the error it gave
+//  Not seen: a faint colour on a thin mark or on text (16 of 255 or less), and a mark smaller than the
+//  limits, such as a round dot of 4 points, or a word one letter away from the drawn one. The design
+//  review reads the words. Each board's `built.at` is when that state was captured, not when the board was last written.
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,6 +48,11 @@ import { renderDesign } from './render.ts'
 
 /** A channel inside its neighbours' range, give or take this, of 255, is the same. */
 export const MATCH_TOLERANCE = 16
+/** The same where both pictures are one plain colour, FLAT_REACH points around: the two screens below differ by 0 there. */
+export const FLAT_TOLERANCE = 3
+const FLAT_REACH = 2
+/** How far one plain colour goes, of 255. A soft shadow goes further, and two engines draw it apart. */
+const FLAT_SPREAD = 1
 /** How far a pixel's neighbours reach, in points. */
 export const MATCH_REACH = 1
 /**
@@ -53,6 +62,15 @@ export const MATCH_REACH = 1
 export const REGION_LIMIT = 40
 /** The side of a square of differing pixels that makes a difference by itself. The same two screens: the engines' own reach 2. */
 export const SOLID_LIMIT = 4
+/**
+ * The length of a straight edge that is out of place, and the share of its contrast from which it is: a
+ * whole point is 1, the half point the engines may round apart 0.5. Their own longest on the same two
+ * screens is 13 points at 0.4.
+ */
+export const EDGE_LIMIT = 24
+const EDGE_SHARE = 0.6
+/** The least contrast of an edge, of 255. */
+const EDGE_CONTRAST = 8
 /** The regions listed for one board, the largest first. */
 const REGIONS_SHOWN = 20
 /** Differing pixels closer than this are one region, in points. */
@@ -62,9 +80,9 @@ export const MATCH_FILE = 'match.json'
 
 export type Insets = { top: number; right: number; bottom: number; left: number }
 export type MatchBox = { x: number; y: number; w: number; h: number }
-/** `solid`: the side of the largest square in it whose every pixel differs. */
-export type MatchRegion = MatchBox & { pixels: number; solid: number }
-export type MatchVerdict = 'match' | 'differs' | 'size' | 'not-drawn' | 'not-captured'
+/** `solid`: the side of the largest square in it whose every pixel differs. `edge`: the longest edge in it that is out of place. */
+export type MatchRegion = MatchBox & { pixels: number; solid: number; edge: number }
+export type MatchVerdict = 'match' | 'differs' | 'size' | 'not-drawn' | 'not-captured' | 'broken'
 export type BoardMatch = {
   file: string
   title: string | null
@@ -138,6 +156,63 @@ function inRange(one: Raster, other: Raster, x: number, y: number): boolean {
   return true
 }
 
+/** Where a picture is one plain colour around each pixel. */
+function flatOf({ width, height, rgba }: Raster): Uint8Array {
+  const flat = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let plain = true
+      for (let channel = 0; channel < 3 && plain; channel++) {
+        let low = 255
+        let high = 0
+        for (let ny = Math.max(0, y - FLAT_REACH); ny <= Math.min(height - 1, y + FLAT_REACH); ny++) {
+          for (let nx = Math.max(0, x - FLAT_REACH); nx <= Math.min(width - 1, x + FLAT_REACH); nx++) {
+            const value = rgba[(ny * width + nx) * 4 + channel] as number
+            if (value < low) low = value
+            if (value > high) high = value
+          }
+        }
+        plain = high - low <= FLAT_SPREAD
+      }
+      if (plain) flat[y * width + x] = 1
+    }
+  }
+  return flat
+}
+
+/** The largest gap of a channel between pixel `at` of `one` and pixel `to` of `other`. */
+function gapOf(one: Raster, at: number, other: Raster, to: number): number {
+  let gap = 0
+  for (let channel = 0; channel < 3; channel++) gap = Math.max(gap, Math.abs((one.rgba[at * 4 + channel] as number) - (other.rgba[to * 4 + channel] as number)))
+  return gap
+}
+
+/** The length of the misplaced straight edge each pixel is on, 0 for none: along the rows, then the columns. */
+function edgesOf(designed: Raster, built: Raster, out: Uint8Array): Uint16Array {
+  const { width, height } = designed
+  const edges = new Uint16Array(width * height)
+  for (const [along, across, step, side] of [[width, height, 1, width], [height, width, width, 1]] as const) {
+    for (let line = 1; line < across - 1; line++) {
+      let run = 0
+      for (let place = 0; place <= along; place++) {
+        const at = line * side + place * step
+        let apart = false
+        if (place < along && out[at] === 0 && out[at - side] === 0 && out[at + side] === 0) {
+          const contrast = Math.max(gapOf(designed, at - side, designed, at + side), gapOf(built, at - side, built, at + side))
+          apart = contrast >= EDGE_CONTRAST && gapOf(designed, at, built, at) >= contrast * EDGE_SHARE
+        }
+        if (apart) {
+          run++
+          continue
+        }
+        if (run >= EDGE_LIMIT) for (let back = 1; back <= run; back++) edges[at - back * step] = Math.max(edges[at - back * step] as number, run)
+        run = 0
+      }
+    }
+  }
+  return edges
+}
+
 /** The pixels that differ between two pictures of one size, outside `leftOut`, and their regions, the largest first. */
 export function comparePictures(designed: Raster, built: Raster, leftOut: readonly MatchBox[] = []): { differs: Uint8Array; regions: MatchRegion[] } {
   const { width, height } = designed
@@ -153,16 +228,23 @@ export function comparePictures(designed: Raster, built: Raster, leftOut: readon
   const rows = Math.ceil(height / MATCH_CELL)
   const cells = new Uint32Array(columns * rows)
   const solids = new Uint16Array(columns * rows)
+  const lengths = new Uint16Array(columns * rows)
+  const [flatDesigned, flatBuilt] = [flatOf(designed), flatOf(built)]
+  const edges = edgesOf(designed, built, out)
   const square = new Uint16Array(width * height) // the side of the solid square each pixel closes
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const at = y * width + x
-      if (out[at] === 1 || (inRange(designed, built, x, y) && inRange(built, designed, x, y))) continue
+      if (out[at] === 1) continue
+      const plain = flatDesigned[at] === 1 && flatBuilt[at] === 1
+      const same = edges[at] === 0 && (plain ? gapOf(designed, at, built, at) <= FLAT_TOLERANCE : inRange(designed, built, x, y) && inRange(built, designed, x, y))
+      if (same) continue
       differs[at] = 1
       const cell = Math.floor(y / MATCH_CELL) * columns + Math.floor(x / MATCH_CELL)
       cells[cell] = (cells[cell] as number) + 1
       square[at] = x === 0 || y === 0 ? 1 : 1 + Math.min(square[at - 1] as number, square[at - width] as number, square[at - width - 1] as number)
       solids[cell] = Math.max(solids[cell] as number, square[at] as number)
+      lengths[cell] = Math.max(lengths[cell] as number, edges[at] as number)
     }
   }
   const regions: MatchRegion[] = []
@@ -171,13 +253,14 @@ export function comparePictures(designed: Raster, built: Raster, leftOut: readon
     if (cells[start] === 0 || seen[start] === 1) continue
     seen[start] = 1
     const stack = [start]
-    let [left, top, right, bottom, pixels, solid] = [columns, rows, 0, 0, 0, 0]
+    let [left, top, right, bottom, pixels, solid, edge] = [columns, rows, 0, 0, 0, 0, 0]
     while (stack.length > 0) {
       const cell = stack.pop() as number
       const cx = cell % columns
       const cy = (cell - cx) / columns
       pixels += cells[cell] as number
       solid = Math.max(solid, solids[cell] as number)
+      edge = Math.max(edge, lengths[cell] as number)
       left = Math.min(left, cx)
       top = Math.min(top, cy)
       right = Math.max(right, cx + 1)
@@ -193,10 +276,13 @@ export function comparePictures(designed: Raster, built: Raster, leftOut: readon
     }
     const x = left * MATCH_CELL
     const y = top * MATCH_CELL
-    regions.push({ x, y, w: Math.min(width, right * MATCH_CELL) - x, h: Math.min(height, bottom * MATCH_CELL) - y, pixels, solid })
+    regions.push({ x, y, w: Math.min(width, right * MATCH_CELL) - x, h: Math.min(height, bottom * MATCH_CELL) - y, pixels, solid, edge })
   }
   return { differs, regions: regions.sort((a, b) => b.pixels - a.pixels || a.y - b.y || a.x - b.x) }
 }
+
+/** Is a region more than what two engines draw apart? */
+export const isPast = (region: MatchRegion): boolean => region.pixels >= REGION_LIMIT || region.solid >= SOLID_LIMIT || region.edge >= EDGE_LIMIT
 
 /** Designed, built, and the built one faded with what differs in magenta and each region framed: one picture to look at. */
 export function matchPicture(designed: Raster, built: Raster, differs: Uint8Array, regions: readonly MatchBox[]): Raster {
@@ -306,6 +392,7 @@ function matchBoard(board: Pair, ignored: IgnoreBox[], twin: string | null, opti
   const say = (verdict: MatchVerdict, why: string): BoardMatch => ({ ...base, verdict, why })
   if (board.designed.png === null) return say('not-drawn', board.designed.cause?.text ?? 'it has no picture: run design.mjs render')
   if (shot === null && twin !== null) return say('not-captured', `${twin} stands for the same state: ${NAMES_STATE}`)
+  if (built.image === null && board.built?.failed === true && shot === null) return say('broken', board.built.missing ?? 'its capture failed')
   if (built.image === null) return say('not-captured', shot === null ? (board.built?.missing ?? 'the capture holds no picture of it') : `${shot}: no such picture`)
   let designed: Raster
   let photo: Raster
@@ -337,7 +424,7 @@ function matchBoard(board: Pair, ignored: IgnoreBox[], twin: string | null, opti
   ].filter((box) => box.w > 0 && box.h > 0)
   const points = toPoints(photo, width, height)
   const { differs, regions } = comparePictures(designed, points, [...leftOut, ...ignored])
-  const past = regions.filter((region) => region.pixels >= REGION_LIMIT || region.solid >= SOLID_LIMIT)
+  const past = regions.filter(isPast)
   if (past.length === 0) return { ...base, verdict: 'match', why: null, insets }
   mkdirSync(dirname(picture), { recursive: true })
   writeFileSync(picture, encodePng(matchPicture(designed, points, differs, past)))

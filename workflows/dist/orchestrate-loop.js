@@ -2707,7 +2707,7 @@ ${
 }
 
 function deferredSummary(list) {
-  return list.map((t) => ({ id: t.id, repo: t.repo, reason: t.deferredReason }))
+  return list.map((t) => ({ id: t.id, repo: t.repo, reason: t.deferredReason, ...(t.personOnly ? { person: true } : {}) }))
 }
 
 function panelFor(repo, stage) {
@@ -4705,7 +4705,7 @@ if (!execute) {
   log(`⏱ estimated wall clock ≈ ${hours.low}–${hours.high} h — ${estimate.basis}`)
   log(resumeProofLine())
   const stillToBuild = pendingIndex.map((i) => ({ id: i.id, repo: i.repo, title: i.title || '' }))
-  return { preview: true, ...(FRESH_START ? { freshStart: true } : {}), inputs: { specPath, planPath, project, designPath: hasDesign ? designPath : null }, resumedLanded, unverifiedLanded, stillToBuild, humanIssues, branches: branchesView, estimate, note: `PREVIEW ONLY — index level (no hydration), no implementers ran, no branch touched (the reconcile ran read-only). ${resumeProofLine().replace(/^◎ /, '')}. Estimated wall clock ≈ ${hours.low}–${hours.high} h for what is still to build (estimate.basis says why). Scheduling is dependsOn-driven: "startable" issues run first, in parallel across repos AND within a repo when their declared files are disjoint (worktree lanes, up to maxPerRepo). Re-invoke with {execute:true} to dispatch.`, inputs: { specPath, planPath, project }, repos: repoView, plan: planView, reviewPanels, policies: policyView, routing: Object.fromEntries(repoList.map((r) => [r.name, { owner: r.agent, specialists: specialistsFor(r.name).map((sp) => sp.agent) }])), reviewerAgent: pluginAgent('reviewer'), alreadyDone, claimedElsewhere, maxPerRepo: MAX_PER_REPO, maxReplans: MAX_REPLANS, maxFixAttempts: MAX_FIX_ATTEMPTS, maxContextResolves: MAX_CONTEXT_RESOLVES, agentTimeoutMin: AGENT_TIMEOUT_MIN, agentHardTimeoutMin: AGENT_HARD_TIMEOUT_MIN, hydrateAhead: HYDRATE_AHEAD, precheck: PRECHECK, verifyFindings: VERIFY_FINDINGS, escalateAtFixRound: ESCALATE_AT_FIX_ROUND, maxOutputTokens: MAX_OUTPUT_TOKENS, maxCost: MAX_COST, meta: runMeta }
+  return { preview: true, ...(FRESH_START ? { freshStart: true } : {}), inputs: { specPath, planPath, project, designPath: hasDesign ? designPath : null }, resumedLanded, unverifiedLanded, stillToBuild, humanIssues, branches: branchesView, estimate, note: `PREVIEW ONLY — index level (no hydration), no implementers ran, no branch touched (the reconcile ran read-only). ${resumeProofLine().replace(/^◎ /, '')}. Estimated wall clock ≈ ${hours.low}–${hours.high} h for what is still to build (estimate.basis says why). Scheduling is dependsOn-driven: "startable" issues run first, in parallel across repos AND within a repo when their declared files are disjoint (worktree lanes, up to maxPerRepo). Re-invoke with {execute:true} to dispatch.`, repos: repoView, plan: planView, reviewPanels, policies: policyView, routing: Object.fromEntries(repoList.map((r) => [r.name, { owner: r.agent, specialists: specialistsFor(r.name).map((sp) => sp.agent) }])), reviewerAgent: pluginAgent('reviewer'), alreadyDone, claimedElsewhere, maxPerRepo: MAX_PER_REPO, maxReplans: MAX_REPLANS, maxFixAttempts: MAX_FIX_ATTEMPTS, maxContextResolves: MAX_CONTEXT_RESOLVES, agentTimeoutMin: AGENT_TIMEOUT_MIN, agentHardTimeoutMin: AGENT_HARD_TIMEOUT_MIN, hydrateAhead: HYDRATE_AHEAD, precheck: PRECHECK, verifyFindings: VERIFY_FINDINGS, escalateAtFixRound: ESCALATE_AT_FIX_ROUND, maxOutputTokens: MAX_OUTPUT_TOKENS, maxCost: MAX_COST, meta: runMeta }
 }
 
 
@@ -7150,6 +7150,7 @@ while (true) {
           pendingById.delete(i.id)
           deferred.push(t)
           if (person.length) {
+            t.personOnly = true
             inProject.delete(i.id)
             released = true
           }
@@ -7330,6 +7331,7 @@ while (true) {
       deferred.push(...revisedDeferred)
       let freed = 0
       for (const t of revisedDeferred.filter((x) => noteHumanChecks(x).length)) {
+        t.personOnly = true
         t.id = matchId(inProject, t.ticket) || matchId(inProject, t.id) || t.id
         inProject.delete(t.id)
         const fi = failures.findIndex((f) => f.id === t.id)
@@ -7849,4 +7851,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 cff74143516157da5207958b4e2f9f21d55b91a2f22ff9bb65e8d6a65e8c0796 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 cdb05c2eb68cacc0e7928b834c44761969b7893e4afeb8b3d7c46c72a30e602c · do not edit: scripts/build-engine.mjs

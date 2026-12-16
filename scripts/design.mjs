@@ -2416,7 +2416,7 @@ function pairDesign(folderArg, { hub = null, render = null } = {}) {
     const story = list.find((entry) => entry.id === id && (platform === null || entry.platform === platform))
     if (story === undefined) return none(`the capture holds no state ${id}${platform === null ? '' : ` on ${platform}`}: it was never captured, or it no longer exists`, at)
     const where = { ...at, platform: story.platform }
-    if (story.status !== 'captured' || story.image === null) return none(`its capture ${story.status === 'captured' ? 'recorded no picture' : `is ${story.status}${story.failure === null ? '' : `: ${story.failure}`}`}`, where)
+    if (story.status !== 'captured' || story.image === null) return none(`its capture ${story.status === 'captured' ? 'recorded no picture' : `is ${story.status}${story.failure === null ? '' : `: ${story.failure}`}`}`, { ...where, ...(story.status === 'captured' ? {} : { failed: true }) })
     const dir = (dirs).get(app)
     const image = join(dir, 'images', `${story.image.hash}.png`)
     if (!existsSync(image)) return none(`its picture ${story.image.hash}.png is not in ${join(dir, 'images')}`, where)
@@ -2469,8 +2469,11 @@ function pairDesign(folderArg, { hub = null, render = null } = {}) {
 //  taken any other way at the artboard's size.
 //    - A pixel differs when its colour is outside the range its neighbours have in the other picture,
 //      both ways. Two engines never draw a letter the same: its edge moves by part of a point.
-//    - Differing pixels that touch are one region. A screen differs from REGION_LIMIT of them on, or
-//      from one solid square of SOLID_LIMIT points: a dot that is missing, however small the region.
+//    - Where both pictures are one plain colour, nothing moves: the two colours are the same, or differ.
+//    - A straight edge differs when it is a point away: a phone rounds to part of a point, and Chrome to
+//      a whole one, so their own difference is half a point at most.
+//    - Differing pixels that touch are one region. A screen differs from REGION_LIMIT of them on, from
+//      one solid square of SOLID_LIMIT points (a dot that is missing), or from EDGE_LIMIT of an edge.
 //  Left out: the rows the device draws (the status bar, the home indicator), as the safe area views of
 //  the app's captures say or `--insets` gives them, and the artboard's `ignore` boxes (design.json).
 //  A safe area view says where its content starts and ends, which is the device's rows only when the
@@ -2482,13 +2485,19 @@ function pairDesign(folderArg, { hub = null, render = null } = {}) {
 //    size          the capture is another device size: draw the artboard at that size
 //    not-drawn     the artboard has no picture, and why
 //    not-captured  the app has no picture of it, and why
-//  Not seen: a colour off by 16 of 255 or less (a simulator and Chrome round that far apart), and a mark
-//  smaller than both limits, such as a word one letter away from the drawn one. The design review reads
-//  the words. Each board's `built.at` is when that state was captured, not when the board was last written.
+//    broken        the app has that state, and its capture failed: the error it gave
+//  Not seen: a faint colour on a thin mark or on text (16 of 255 or less), and a mark smaller than the
+//  limits, such as a round dot of 4 points, or a word one letter away from the drawn one. The design
+//  review reads the words. Each board's `built.at` is when that state was captured, not when the board was last written.
 
 
 /** A channel inside its neighbours' range, give or take this, of 255, is the same. */
 const MATCH_TOLERANCE = 16
+/** The same where both pictures are one plain colour, FLAT_REACH points around: the two screens below differ by 0 there. */
+const FLAT_TOLERANCE = 3
+const FLAT_REACH = 2
+/** How far one plain colour goes, of 255. A soft shadow goes further, and two engines draw it apart. */
+const FLAT_SPREAD = 1
 /** How far a pixel's neighbours reach, in points. */
 const MATCH_REACH = 1
 /**
@@ -2498,6 +2507,15 @@ const MATCH_REACH = 1
 const REGION_LIMIT = 40
 /** The side of a square of differing pixels that makes a difference by itself. The same two screens: the engines' own reach 2. */
 const SOLID_LIMIT = 4
+/**
+ * The length of a straight edge that is out of place, and the share of its contrast from which it is: a
+ * whole point is 1, the half point the engines may round apart 0.5. Their own longest on the same two
+ * screens is 13 points at 0.4.
+ */
+const EDGE_LIMIT = 24
+const EDGE_SHARE = 0.6
+/** The least contrast of an edge, of 255. */
+const EDGE_CONTRAST = 8
 /** The regions listed for one board, the largest first. */
 const REGIONS_SHOWN = 20
 /** Differing pixels closer than this are one region, in points. */
@@ -2559,6 +2577,63 @@ function inRange(one, other, x, y) {
   return true
 }
 
+/** Where a picture is one plain colour around each pixel. */
+function flatOf({ width, height, rgba }) {
+  const flat = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let plain = true
+      for (let channel = 0; channel < 3 && plain; channel++) {
+        let low = 255
+        let high = 0
+        for (let ny = Math.max(0, y - FLAT_REACH); ny <= Math.min(height - 1, y + FLAT_REACH); ny++) {
+          for (let nx = Math.max(0, x - FLAT_REACH); nx <= Math.min(width - 1, x + FLAT_REACH); nx++) {
+            const value = rgba[(ny * width + nx) * 4 + channel]
+            if (value < low) low = value
+            if (value > high) high = value
+          }
+        }
+        plain = high - low <= FLAT_SPREAD
+      }
+      if (plain) flat[y * width + x] = 1
+    }
+  }
+  return flat
+}
+
+/** The largest gap of a channel between pixel `at` of `one` and pixel `to` of `other`. */
+function gapOf(one, at, other, to) {
+  let gap = 0
+  for (let channel = 0; channel < 3; channel++) gap = Math.max(gap, Math.abs((one.rgba[at * 4 + channel]) - (other.rgba[to * 4 + channel])))
+  return gap
+}
+
+/** The length of the misplaced straight edge each pixel is on, 0 for none: along the rows, then the columns. */
+function edgesOf(designed, built, out) {
+  const { width, height } = designed
+  const edges = new Uint16Array(width * height)
+  for (const [along, across, step, side] of [[width, height, 1, width], [height, width, width, 1]]) {
+    for (let line = 1; line < across - 1; line++) {
+      let run = 0
+      for (let place = 0; place <= along; place++) {
+        const at = line * side + place * step
+        let apart = false
+        if (place < along && out[at] === 0 && out[at - side] === 0 && out[at + side] === 0) {
+          const contrast = Math.max(gapOf(designed, at - side, designed, at + side), gapOf(built, at - side, built, at + side))
+          apart = contrast >= EDGE_CONTRAST && gapOf(designed, at, built, at) >= contrast * EDGE_SHARE
+        }
+        if (apart) {
+          run++
+          continue
+        }
+        if (run >= EDGE_LIMIT) for (let back = 1; back <= run; back++) edges[at - back * step] = Math.max(edges[at - back * step], run)
+        run = 0
+      }
+    }
+  }
+  return edges
+}
+
 /** The pixels that differ between two pictures of one size, outside `leftOut`, and their regions, the largest first. */
 function comparePictures(designed, built, leftOut = []) {
   const { width, height } = designed
@@ -2574,16 +2649,23 @@ function comparePictures(designed, built, leftOut = []) {
   const rows = Math.ceil(height / MATCH_CELL)
   const cells = new Uint32Array(columns * rows)
   const solids = new Uint16Array(columns * rows)
+  const lengths = new Uint16Array(columns * rows)
+  const [flatDesigned, flatBuilt] = [flatOf(designed), flatOf(built)]
+  const edges = edgesOf(designed, built, out)
   const square = new Uint16Array(width * height) // the side of the solid square each pixel closes
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const at = y * width + x
-      if (out[at] === 1 || (inRange(designed, built, x, y) && inRange(built, designed, x, y))) continue
+      if (out[at] === 1) continue
+      const plain = flatDesigned[at] === 1 && flatBuilt[at] === 1
+      const same = edges[at] === 0 && (plain ? gapOf(designed, at, built, at) <= FLAT_TOLERANCE : inRange(designed, built, x, y) && inRange(built, designed, x, y))
+      if (same) continue
       differs[at] = 1
       const cell = Math.floor(y / MATCH_CELL) * columns + Math.floor(x / MATCH_CELL)
       cells[cell] = (cells[cell]) + 1
       square[at] = x === 0 || y === 0 ? 1 : 1 + Math.min(square[at - 1], square[at - width], square[at - width - 1])
       solids[cell] = Math.max(solids[cell], square[at])
+      lengths[cell] = Math.max(lengths[cell], edges[at])
     }
   }
   const regions = []
@@ -2592,13 +2674,14 @@ function comparePictures(designed, built, leftOut = []) {
     if (cells[start] === 0 || seen[start] === 1) continue
     seen[start] = 1
     const stack = [start]
-    let [left, top, right, bottom, pixels, solid] = [columns, rows, 0, 0, 0, 0]
+    let [left, top, right, bottom, pixels, solid, edge] = [columns, rows, 0, 0, 0, 0, 0]
     while (stack.length > 0) {
       const cell = stack.pop()
       const cx = cell % columns
       const cy = (cell - cx) / columns
       pixels += cells[cell]
       solid = Math.max(solid, solids[cell])
+      edge = Math.max(edge, lengths[cell])
       left = Math.min(left, cx)
       top = Math.min(top, cy)
       right = Math.max(right, cx + 1)
@@ -2614,10 +2697,13 @@ function comparePictures(designed, built, leftOut = []) {
     }
     const x = left * MATCH_CELL
     const y = top * MATCH_CELL
-    regions.push({ x, y, w: Math.min(width, right * MATCH_CELL) - x, h: Math.min(height, bottom * MATCH_CELL) - y, pixels, solid })
+    regions.push({ x, y, w: Math.min(width, right * MATCH_CELL) - x, h: Math.min(height, bottom * MATCH_CELL) - y, pixels, solid, edge })
   }
   return { differs, regions: regions.sort((a, b) => b.pixels - a.pixels || a.y - b.y || a.x - b.x) }
 }
+
+/** Is a region more than what two engines draw apart? */
+const isPast = (region) => region.pixels >= REGION_LIMIT || region.solid >= SOLID_LIMIT || region.edge >= EDGE_LIMIT
 
 /** Designed, built, and the built one faded with what differs in magenta and each region framed: one picture to look at. */
 function matchPicture(designed, built, differs, regions) {
@@ -2724,6 +2810,7 @@ function matchBoard(board, ignored, twin, options) {
   const say = (verdict, why) => ({ ...base, verdict, why })
   if (board.designed.png === null) return say('not-drawn', board.designed.cause?.text ?? 'it has no picture: run design.mjs render')
   if (shot === null && twin !== null) return say('not-captured', `${twin} stands for the same state: ${NAMES_STATE}`)
+  if (built.image === null && board.built?.failed === true && shot === null) return say('broken', board.built.missing ?? 'its capture failed')
   if (built.image === null) return say('not-captured', shot === null ? (board.built?.missing ?? 'the capture holds no picture of it') : `${shot}: no such picture`)
   let designed
   let photo
@@ -2755,7 +2842,7 @@ function matchBoard(board, ignored, twin, options) {
   ].filter((box) => box.w > 0 && box.h > 0)
   const points = toPoints(photo, width, height)
   const { differs, regions } = comparePictures(designed, points, [...leftOut, ...ignored])
-  const past = regions.filter((region) => region.pixels >= REGION_LIMIT || region.solid >= SOLID_LIMIT)
+  const past = regions.filter(isPast)
   if (past.length === 0) return { ...base, verdict: 'match', why: null, insets }
   mkdirSync(dirname(picture), { recursive: true })
   writeFileSync(picture, encodePng(matchPicture(designed, points, differs, past)))
@@ -3036,7 +3123,7 @@ function today(folderArg, options) {
 //   node scripts/design.mjs match <folder> <out> (--hub <hub> | --shots <dir>) [--render <dir>] [--insets <top>,<bottom>]
 //       each new or changed artboard compared with what was built, at one pixel per point: the hub's last
 //       Sigma capture of its state, or <shots>/<Name>.png. <out>/match.json holds one verdict each (match,
-//       differs, size, not-drawn, not-captured), and <out>/<Name>.match.png shows what differs. --render: the
+//       differs, size, not-drawn, not-captured, broken), and <out>/<Name>.match.png shows what differs. --render: the
 //       pictures an earlier render drew; without it, they are drawn now. --insets: the rows the device draws,
 //       when the capture does not say. Exit 0 when every one matches, 1 when one does not.
 // pack, record, today, unpack, render, pair and match print JSON. Exit 2: a usage error, or a crash (an error that
@@ -3207,4 +3294,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exitCode = 2
     })
 }
-// grimoire build · sha256 b2a08b49f5496554fff5536b0f75df03555467b6cdf2127d33d091c326d9a906 · body 20d85a44ef235c661a107831722580a851e481b9bba247e8f1ec13a58a73c24b · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/sigma/png.ts src/sigma/canvas/insets.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/match.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 017a211c85d94bc16192d91c1743d87e2b9f4add41b2614a04b3d45024c29358 · body f25b7b13ededdff80a99a602ee4d9375ce58ff54594e7ba134d78397ab429102 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/sigma/png.ts src/sigma/canvas/insets.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/match.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build

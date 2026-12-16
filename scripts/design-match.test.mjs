@@ -110,6 +110,10 @@ for (const [what, boxes, where] of [
   ['a colour is another one', [SCREEN[0], SCREEN[1], [20, 140, 160, 30, [40, 90, 180]]], { x: 20, y: 140 }],
   ['something was added', [...SCREEN, [20, 220, 60, 12, GREY]], { x: 20, y: 220 }],
   ['a dot of 5 points was added', [...SCREEN, [20, 220, 5, 5, GREY]], { x: 20, y: 220 }],
+  ['a button is 1 point lower', [SCREEN[0], SCREEN[1], [20, 141, 160, 30, BLUE]], { x: 20, y: 140 }],
+  ['an icon is 1 point wider', [SCREEN[0], [20, 60, 49, 48, GREY], SCREEN[2]], { x: 68, y: 60 }],
+  ['a button’s blue is slightly off', [SCREEN[0], SCREEN[1], [20, 140, 160, 30, [52, 102, 206]]], { x: 20, y: 140 }],
+  ['a pale field was added', [...SCREEN, [20, 220, 160, 40, [250, 250, 250]]], { x: 20, y: 220 }],
 ]) {
   test(`${what}: it differs, there, and a picture shows it`, () => {
     const r = match(design({ Cart: { role: 'changed', state: CART } }), '--hub', cart(png(200, 300, boxes, 3)))
@@ -122,6 +126,18 @@ for (const [what, boxes, where] of [
     assert.deepEqual([size.readUInt32BE(16), size.readUInt32BE(20)], [200 * 3 + 24, 300], 'designed, built and what differs, side by side')
   })
 }
+
+test('a page built on another white, or without its cards, is not the one drawn', () => {
+  const [page, card] = [[0, 0, 200, 300, [242, 242, 247]], [16, 200, 168, 80, [255, 255, 255]]]
+  const drawn = design({ Cart: { role: 'changed', state: CART } }, { Cart: png(200, 300, [page, ...SCREEN, card]) })
+  const verdict = (boxes) => match(drawn, '--hub', cart(png(200, 300, boxes, 3))).result.boards[0].verdict
+  assert.deepEqual([[page, ...SCREEN, card], [page, ...SCREEN], SCREEN].map(verdict), ['match', 'differs', 'differs'])
+})
+
+test('a phone rounds to a third of a point, and Chrome to a whole one: that is no difference', () => {
+  const d = design({ Cart: { role: 'changed', state: CART } })
+  for (const by of [1 / 3, -1 / 3]) assert.equal(match(d, '--hub', cart(png(200, 300, SCREEN.map(([x, y, w, h, c]) => [x, y && y + by, w, h, c]), 3))).result.boards[0].verdict, 'match', String(by))
+})
 
 test('the engines’ own difference is not one: two screens Chrome drew, and a phone’s screenshots of them', () => {
   const d = design({ SignIn: { role: 'new', route: '/sign-in', w: 390, h: 844 }, Article: { role: 'new', route: '/article', w: 390, h: 844 } }, { SignIn: readFileSync(join(DRAWN, 'SignIn.png')), Article: readFileSync(join(DRAWN, 'Article.png')) })
@@ -223,7 +239,7 @@ test('a screen that cannot be compared never matches: each says why', () => {
   assert.deepEqual(why(match(design({ Cart: states }, { Cart: null }), '--hub', cart(png(200, 300, SCREEN, 3)))), ['not-drawn', 'Total is not defined'])
   // no capture of the state, a failed one, a new screen nobody built
   assert.equal(why(match(design({ Cart: { role: 'changed', state: 'sigma://shop/ios/screens-paid--default' } }), '--hub', cart(png(200, 300, SCREEN, 3))))[0], 'not-captured')
-  assert.deepEqual(why(match(design({ Cart: states }), '--hub', cart(null))), ['not-captured', 'its capture is failed: render-error'])
+  assert.deepEqual(why(match(design({ Cart: states }), '--hub', cart(null))), ['broken', 'its capture is failed: render-error'])
   assert.match(why(match(design({ Paid: { role: 'new', route: '/paid' } }), '--hub', cart(png(200, 300, SCREEN, 3))))[1], /a new screen: no state of the catalog has its route \/paid yet/)
   // with --shots
   assert.match(why(match(design({ Cart: states }), '--shots', dir('empty')))[1], /Cart\.png: no such picture/)

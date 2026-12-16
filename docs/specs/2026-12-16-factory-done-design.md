@@ -34,24 +34,26 @@ The video was then made on the run as it stood.
 | D1 | The engine takes `designPath`, by default the `.design` folder beside the spec. The index says whether it exists, the hydration gives each task its `screens`, and the implementer's and spec reviewer's briefs name them | Writing "look at the design" in each issue: it depends on whoever wrote the issue |
 | D2 | A `designPath` given by name and not found refuses the run | Going on without it: that is how the design was lost |
 | D3 | `design.mjs match` compares each artboard's picture with the app's capture, and gives each one a verdict and the regions that differ | A model looking at two pictures: it misses two points of padding. Sigma's `compare-artboard`: it compares the app canvas, and refuses the components a design mounts |
-| D4 | A pixel differs when its colour is outside its neighbours' range in the other picture, both ways. A region fails from 40 of them, or from one solid square of 4 points: a dot is small, and a person sees it | A plain difference with a share of the screen: text drawn by two engines differs at every glyph, and a lost icon is 0.1% of a screen |
+| D4 | A pixel differs when its colour is outside its neighbours' range in the other picture, both ways. A region fails from 40 of them, from one solid square of 4 points (a dot is small, and a person sees it), or from 24 points of a straight edge that sits a point away. Where both pictures are one plain colour, the two colours are the same or differ | A plain difference with a share of the screen: text drawn by two engines differs at every glyph, and a lost icon is 0.1% of a screen |
 | D5 | What the app does not control (a map, a photo, a live number) is named in `design.json` as an `ignore` box with its reason | A verdict the factory can overrule by itself |
 | D6 | The artboard is drawn at the captured device's size, and `check --hub` warns when it is not | Scaling one onto the other: the layout is what changes with the size |
-| D7 | `scripts/done.mjs` decides. It reads files in the run's `done/` folder, and recomputes the list of what must be judged. The judge names the list it answered, and an edited spec asks it again | A skill's prose: a model under way to the video reads it as done |
-| D8 | A model other than the builder judges the spec's lines and its delta's planned changes, each with a `path:line` the script opens, in a checkout it was given. The spec, the design and the run's own files prove nothing | The script alone cannot read intent; the builder would judge its own work |
-| D9 | A review note, a follow-up, a concern or a missed edge case stays open until an issue for it is done, or the judge closes it with evidence | Listing them in the report, as before |
+| D7 | `scripts/done.mjs` decides. It reads files in the run's `done/` folder, and recomputes the list of what must be judged. The judge names the list it answered, whole lines and not cut ones, and an edited spec asks it again | A skill's prose: a model under way to the video reads it as done |
+| D8 | A model other than the builder judges the spec's lines and its delta's planned changes, each with a `path:line` the script opens, in a checkout it was given. The spec, the plan, the design and the run's own files prove nothing, nor does a copy of them in a worktree | The script alone cannot read intent; the builder would judge its own work |
+| D9 | A review note, a follow-up, a concern or a missed edge case stays open until an issue for it is done, or the judge closes it with evidence. One raised again after its issue was filed goes back to the judge. An issue that was already done cannot hold it | Listing them in the report, as before |
 | D10 | The factory files an issue for each gap without asking, and launches the loop again on the same project | One more question to the owner per batch |
-| D11 | A gap that survives two batches is stuck. The owner is asked when only stuck gaps are left. A launch that stopped before it tried anything is no batch, but a halt that stops three launches is the owner's | No limit: the same failure bought again and again |
+| D11 | A gap that survives two batches is stuck. The owner is asked when only stuck gaps are left. A launch that stopped before it tried anything is no batch, but a halt that stops three launches is the owner's. A launch that returns what the last one did is a batch. A line of the spec is followed by its words, not by its place | No limit: the same failure bought again and again |
 | D12 | From the fourth batch on, a new minor note, a builder's concern or a newly found edge case is reported, and holds nothing | No limit either: a review always finds one more nit |
 | D13 | A step only a person can do becomes `humanChecks`. The rest of the issue is built, and what depends on it goes on | `deferred`, which blocks its dependents |
 | D14 | `to-issues` puts every such step in one last issue, labelled `grimoire:human-test`, which blocks nothing. The loop never takes it | One per slice: a person tests the whole feature once |
 | D15 | `reel facts out` refuses a factory run whose `done.json` is missing, open or older than the run. `--unfinished` lifts it, on the owner's word | A line in the skill |
-| D16 | An open issue whose work landed in a ready pull request counts as done, waiting for its merge. A ready pull request holds what had landed when its gate passed, and nothing later: the loop gates that repository again (`shippedBefore`) | Waiting for the merge: it would make the factory wait for a person. Trusting any ready pull request: a later batch that stopped before its gate leaves work in none |
+| D16 | An open issue whose work landed in a ready pull request counts as done, waiting for its merge. A ready pull request holds what had landed when its gate passed, and nothing later: the loop gates that repository again (`shippedBefore`). One whose checks fail is work, and one that someone closed is the owner's. Checks that still run are waited for | Waiting for the merge: it would make the factory wait for a person. Trusting any ready pull request: a later batch that stopped before its gate leaves work in none |
 | D17 | `prototype.mjs check` refuses a prototype with no design, unless `noScreens` in `decisions.json` says why no screen changes | Warning: nobody reads it in an unattended run |
 | D18 | Each open point says what it needs next: an issue, a fresh picture, a corrected drawing, the judge again, a person's issue, the owner. A batch runs only when a point needs one | One route for all: a missing picture became an issue, and a point with no route stayed open for good |
 | D19 | The rows a device draws are the ones most captures of that screen size agree on, and never more than a device draws | The compared screen's own safe area view: on a short or centred screen it holds its content far from the edges, and hid everything else |
 | D20 | A section of the spec is left out by its whole title, and the check names it. Any other is read, its prose too. The judge may answer `nothing` for what stands outside a point, with why, and the check lists it | Leaving out a section whose title holds a word like "source" or "limits": a decision was lost without a word |
-| D21 | An issue is cancelled on the owner's word only. It closes nothing it was filed for | Counting it as built |
+| D21 | An issue is cancelled on the owner's word only. It closes nothing it was filed for, a person's test included | Counting it as built |
+| D22 | "I will do it" counts only when it is recorded after the check gave the point to the owner | Reading it from a person's issue filed for a stuck point: one filed there by mistake hid work nobody had taken on |
+| D23 | A list of issues or of pull requests that leaves out one the run knows is refused | Reading what is there: a list cut at its first page hides the rest |
 
 ## Slices
 
@@ -85,6 +87,11 @@ The video was then made on the run as it stood.
 - A step only a person can do, found by a launch that then stopped: the checkpoint keeps it.
 - An open issue put off for something that does not exist: the next batch builds it against a stand-in. Without one, it is stuck, and the owner's.
 - A stuck point the owner takes on: recorded in the person's issue. The check takes that only for a point that was stuck.
+- A spec whose sections are all `#` headings: each is read. What stands above the first one is named.
+- An issue put off for its own work, with a person's step in it: put off, never closed as a person's.
+- A screen that crashes when it is captured: work, not a picture to take again.
+- A batch that only gates a repository again: every picture is older than it, and taken again.
+- A page built on a slightly other white, or without its pale cards: a difference.
 - Another phone's screenshot with the same shape: refused, by its pixels per point.
 - A design with more screens than Sigma's preview takes: the named states are captured past its cap.
 
@@ -105,6 +112,8 @@ Two screens of the Sigma fixtures, drawn by Chrome, against the phone's own scre
 | A button's blue, slightly off | 2472 | differs |
 
 So the limit sits between the two engines' own difference (35) and the smallest change tried (43). The largest solid square of differing points between the two engines is 2 wide, so one of 4 is never theirs.
+
+Where both pictures are one plain colour, the two engines differ by 0 of 255, on all 480,000 such points. So 4 is already another colour there, and the wider limit (16) is kept for text and edges. Their longest straight edge out of place is 13 points, by 0.4 of a point. A phone rounds to a third of a point and Chrome to a whole one, so a whole point over 24 is never theirs.
 
 ## Self-answered questions
 

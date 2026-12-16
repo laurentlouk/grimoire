@@ -36,7 +36,7 @@
 //   node scripts/design.mjs match <folder> <out> (--hub <hub> | --shots <dir>) [--render <dir>] [--insets <top>,<bottom>]
 //       each new or changed artboard compared with what was built, at one pixel per point: the hub's last
 //       Sigma capture of its state, or <shots>/<Name>.png. <out>/match.json holds one verdict each (match,
-//       differs, size, not-drawn, not-captured), and <out>/<Name>.match.png shows what differs. --render: the
+//       differs, size, not-drawn, not-captured, broken), and <out>/<Name>.match.png shows what differs. --render: the
 //       pictures an earlier render drew; without it, they are drawn now. --insets: the rows the device draws,
 //       when the capture does not say. Exit 0 when every one matches, 1 when one does not.
 // pack, record, today, unpack, render, pair and match print JSON. Exit 2: a usage error, or a crash (an error that

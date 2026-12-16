@@ -53,7 +53,7 @@ const ISSUE = (id, more = {}) => ({ id, title: `Issue ${id}`, state: 'done', lab
 
 /**
  * A run folder in a project: `result`, `landed`, the issues, the judge's answers. `batch(next)` writes a
- * further batch over it, as a relaunch does, with the two files read after it.
+ * further batch over it, as a relaunch does, with the files read after it.
  */
 function project({ result = {}, landed = [{ id: 'SHOP-2', repo: 'shop' }], issues = [ISSUE('SHOP-2')], judged = {}, spec = SPEC, files = {} } = {}) {
   const root = join(TMP, `p${n++}`)
@@ -62,16 +62,19 @@ function project({ result = {}, landed = [{ id: 'SHOP-2', repo: 'shop' }], issue
   put(join(root, 'src/cards.ts'), 'export const a = 1\nexport const card = () => a\n')
   for (const [path, value] of Object.entries(files)) put(join(root, path), value)
   const at = ['--run', run, '--root', root]
-  let state = { result, landed, issues, judged }
-  const write = (more = {}) => {
+  let state = { result, landed, issues, judged, prs: {} }
+  let past = new Date(Date.now() - 60000)
+  const write = (more = {}, { again = false } = {}) => {
     state = { ...state, ...more }
     put(join(run, 'result.json'), { ...RESULT, ...state.result })
     put(join(run, 'landed.jsonl'), state.landed.map((l) => `${JSON.stringify(l)}\n`).join(''))
-    const past = new Date(Date.now() - 60000)
+    if (again) past = new Date(past.getTime() + 1000) // another launch, whatever it returned
     for (const f of ['result.json', 'landed.jsonl']) utimesSync(join(run, f), past, past)
     put(join(run, 'done/issues.json'), state.issues)
     // the judge copies the `of` items printed
     const asked = call('items', ...at)
+    const ready = asked.code === 0 ? JSON.parse(asked.out).prs : []
+    put(join(run, 'done/prs.json'), Array.isArray(state.prs) ? state.prs : ready.map((p) => ({ ...p, state: 'open', checks: 'passed', ...state.prs })))
     put(join(run, 'done/judged.json'), { of: asked.code === 0 ? JSON.parse(asked.out).of : null, spec: ITEMS.map(yes), leftovers: [], found: [], ...state.judged })
   }
   write()
@@ -128,11 +131,51 @@ test('a pull request holds what had landed when it was made ready, and nothing t
   assert.deepEqual([p.check().code, p.check().done.waiting], [0, ['SHOP-2', 'SHOP-3']])
 })
 
+test('a ready pull request that was closed, or whose checks fail, is not built; one still checked is waited for', () => {
+  const issues = [ISSUE('SHOP-2', { state: 'open' })]
+  const now = (prs) => { const p = project({ issues }); p.write({ prs }); return p }
+  const failed = now({ checks: 'failed', why: 'lint' })
+  assert.deepEqual(nexts(failed.check()), [['checks-shop', 'file']])
+  assert.match(failed.check().out, /pull\/9 fails its checks \(lint\)/)
+  failed.filed('checks-shop', 'SHOP-4')
+  failed.write({ issues: [...issues, ISSUE('SHOP-4', { state: 'open' })] })
+  assert.deepEqual(nexts(failed.check()), [['issue-shop-4', 'build'], ['checks-shop', 'build']])
+  const running = now({ checks: 'pending', why: 'e2e' }).check()
+  assert.deepEqual([running.code, nexts(running)], [1, [['checks-shop', 'wait']]])
+  assert.match(running.out, /No batch is needed/)
+  const closed = now({ state: 'closed', checks: 'none' })
+  const r = closed.check()
+  assert.deepEqual([r.code, nexts(r)], [3, [['closed-shop', 'owner']]])
+  assert.match(r.out, /was closed without a merge, with SHOP-2 in it/)
+  closed.write({ issues: [ISSUE('SHOP-2', { state: 'canceled' })] })
+  assert.equal(closed.check().code, 0, 'the owner left its work out')
+  assert.equal(now({ state: 'merged', checks: 'failed' }).check().code, 0)
+  // every one of them, read after the batch
+  const none = now([])
+  assert.match(none.check().err, /prs\.json leaves out https:\/\/github\.com\/acme\/shop\/pull\/9/)
+  none.write({ prs: {} })
+  utimesSync(join(none.run, 'done/prs.json'), new Date(0), new Date(0))
+  assert.match(none.check().err, /list the run's pull requests again/)
+  rmSync(join(none.run, 'done/prs.json'))
+  assert.match(none.check().err, /prs\.json/)
+})
+
+test('a list of issues that leaves out one the run knows is refused: a list cut short hides work', () => {
+  const result = { blocked: [{ id: 'SHOP-4', dependsOn: ['SHOP-3'] }], deferred: [{ id: 'SHOP-5', reason: 'x' }], claimedElsewhere: [{ id: 'SHOP-6', by: 'sam' }], needsAttention: [{ id: '1.2', status: 'FAILED' }, { id: 'shop:gate', status: 'GATE_FAILED' }] }
+  const r = project({ result }).check()
+  assert.equal(r.code, 2)
+  assert.match(r.err, /leaves out SHOP-4, SHOP-5, SHOP-6, which the run knows/)
+  // and one filed for a point, until the list is read again
+  const p = project({ judged: { found: [{ title: 'No receipt' }] } })
+  p.filed(keys(p.check())[0], '#31')
+  assert.match(p.check().err, /leaves out #31/)
+})
+
 test('each open point says what it needs, and a batch only when one is needed', () => {
   const human = ISSUE('#7', { state: 'open', labels: [HUMAN_LABEL], blocks: ['SHOP-3'] })
   const result = {
     halt: { reason: 'the budget is spent', kind: 'budget' }, claimedElsewhere: [{ id: 'SHOP-5', by: 'sam' }],
-    deferred: [{ id: 'SHOP-4', repo: 'shop', reason: 'a person accepts the terms' }, { id: 'SHOP-3', repo: 'shop', reason: 'the bank has no test account' }],
+    deferred: [{ id: 'SHOP-4', repo: 'shop', reason: 'a person accepts the terms', person: true }, { id: 'SHOP-3', repo: 'shop', reason: 'the bank has no test account' }],
     humanChecks: [{ task: 'SHOP-4', repo: 'shop', check: 'Accept the terms' }],
   }
   const r = project({ result, issues: [ISSUE('SHOP-2'), ...['SHOP-3', 'SHOP-4', 'SHOP-5'].map((id) => ISSUE(id, { state: 'open' })), human], judged: { spec: [...ITEMS.slice(0, 2).map(yes), { id: 'slice-1', verdict: 'open', why: 'no form' }] } }).check()
@@ -215,6 +258,19 @@ test('the evidence is read in the checkout the judge read', () => {
   assert.equal(evidenceFault(`${join(p.root, 'src/cards.ts')}:1`, [p.root]), null)
 })
 
+test('what says what to build proves nothing, in any checkout: a worktree holds a copy of it', () => {
+  const files = { '.worktrees/judge/src/new.ts': 'one\n', 'docs/plans/p.md': 'x\n', 'docs/prototypes/x/decisions.json': '{}\n', 'node_modules/x/README.md': 'x\n', '.worktrees/proto-a/src/x.ts': 'x\n', 'lanes/old/src/x.ts': 'x\n', 'lanes/old/.git': 'gitdir: /x/.git/worktrees/old\n', 'p.md': 'x\n' }
+  for (const copy of ['.worktrees/judge/docs/specs/gift-cards-design.md', 'lanes/api/docs/specs/gift-cards-design.md']) files[copy] = SPEC
+  const p = project({ files })
+  mkdirSync(join(p.root, 'lanes/api/.git'))
+  const says = (evidence) => { p.write({ judged: { spec: ITEMS.map((id) => ({ id, verdict: 'done', evidence: [evidence] })) } }); const r = p.check('--code', '.worktrees/judge'); return r.code === 0 ? 'done' : r.done.open[0].text.replace(/^.*said done, and \S+ /, '') }
+  const [plans, foreign] = ['says what to build, not that it is built', 'is not the code of a checkout given']
+  assert.equal(says('src/new.ts:1'), 'done')
+  assert.equal(says('.worktrees/judge/src/new.ts:1'), 'done')
+  for (const file of ['docs/specs/gift-cards-design.md:7', '.worktrees/judge/docs/specs/gift-cards-design.md:7', 'lanes/api/docs/specs/gift-cards-design.md:7', 'docs/plans/p.md:1', 'docs/prototypes/x/decisions.json:1', 'p.md:1']) assert.equal(says(file), plans, file)
+  for (const file of ['node_modules/x/README.md:1', '.worktrees/proto-a/src/x.ts:1', 'lanes/old/src/x.ts:1']) assert.equal(says(file), foreign, file)
+})
+
 test('a person’s test stays open in its own issue, and nowhere else', () => {
   const spec = [...ITEMS.slice(0, 3).map(yes), { id: 'edge-1', verdict: 'human', issue: '#7' }]
   const test7 = ISSUE('#7', { state: 'open', title: 'Buy a card on a phone', labels: [HUMAN_LABEL] })
@@ -225,6 +281,13 @@ test('a person’s test stays open in its own issue, and nowhere else', () => {
   // in an issue of the loop, or in none
   assert.deepEqual(keys(project({ issues: [ISSUE('SHOP-2'), { ...test7, labels: [] }], judged: { spec } }).check()), ['issue-7', 'spec-edge-1'])
   assert.match(only(project({ judged: { spec } }).check(), 'spec-edge-1'), /no grimoire:human-test issue holds it/)
+  // cancelled, it holds nothing: neither a line of the spec nor a step the build found
+  const step = { humanChecks: [{ task: 'SHOP-2', repo: 'shop', check: 'Pay with a real card' }] }
+  const gone = project({ result: step, issues: [ISSUE('SHOP-2'), test7], judged: { spec } })
+  gone.filed(keys(gone.check())[0], '#7')
+  assert.equal(gone.check().code, 0)
+  gone.write({ issues: [ISSUE('SHOP-2'), { ...test7, state: 'canceled' }] })
+  assert.deepEqual(nexts(gone.check()).map(([, next]) => next), ['human', 'human'])
   // and it holds nobody up
   const next = ISSUE('SHOP-8', { state: 'open' })
   assert.deepEqual(keys(project({ issues: [ISSUE('SHOP-2'), next, { ...test7, blocks: ['SHOP-8'] }], judged: { spec } }).check()), ['issue-shop-8', 'blocks-7'])
@@ -244,9 +307,21 @@ test('what the review noted stays open until its issue is built, or the judge cl
   assert.equal(mid.done.open[1].issue, 'SHOP-10')
   p.write({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-10')] })
   assert.equal(p.check().code, 0)
+  // raised again by a later review: its issue did not settle it, so the judge is asked
+  const raised = { task: 'SHOP-2', repo: 'shop', severity: 'minor', where: 'src/cards.ts:1', issue: 'the code is logged' }
+  const others = [{ key: followup, verdict: 'done', evidence: ['src/cards.ts:1'] }, { key: concern, verdict: 'dropped', why: 'the spec leaves refunds to support, as today' }]
+  p.write({ result: { waves: 2, advisoryNotes: [raised] }, judged: { leftovers: others } })
+  assert.ok(p.items().leftovers.some((l) => l.key === note))
+  assert.match(only(p.check(), note), /the judge did not answer it/)
+  p.write({ judged: { leftovers: [...others, { key: note, verdict: 'open' }] } })
+  assert.match(only(p.check(), note), /SHOP-10, filed for it, is built, and it is still open/)
+  // an issue that was closed before the point was found holds nothing
+  for (const id of ['SHOP-10', 'SHOP-2']) assert.match(p.filed(note, id).err, /already done/)
+  p.write({ judged: { leftovers: [...others, { key: note, verdict: 'done', evidence: ['src/cards.ts:2'] }] } })
+  assert.equal(p.check().code, 0)
   // a claim with nothing behind it closes nothing
   p.write({ judged: { leftovers: [{ key: followup, verdict: 'done' }, { key: concern, verdict: 'dropped', why: 'n/a' }] } })
-  assert.deepEqual(keys(p.check()), [followup, concern])
+  assert.deepEqual(keys(p.check()), [note, followup, concern])
   assert.equal(p.filed('note-nothing', 'SHOP-11').code, 2)
 })
 
@@ -330,12 +405,56 @@ test('what two batches could not close, the owner may take on; before that, it i
   p.filed(key, '#7')
   p.write({ judged: {} })
   assert.match(only(p.check(), key), /#7, filed for it, is a person's test, and this is work/)
+  // filed there by mistake, it stays work for as long as nobody asked the owner
   for (const waves of [2, 3]) { p.write({ result: { waves } }); p.check() }
+  assert.equal(p.check().code, 3)
+  // asked, the owner says "I will do it"
+  assert.equal(p.filed(key, '#7').code, 0)
   const r = p.check()
   assert.equal(r.code, 0, r.out)
-  assert.match(r.out, /the owner does it, in #7: A card bought abroad: the bank refuses it/)
+  assert.match(r.out, /the owner does it, in #7: A card bought abroad: the bank refuses it\n/)
   p.write({ result: { waves: 4 } })
   assert.equal(p.check().code, 0, 'and it stays taken')
+  p.write({ issues: [ISSUE('SHOP-2'), { ...human, state: 'canceled' }] })
+  assert.match(only(p.check(), key), /#7, filed for it, was cancelled/)
+})
+
+test('an issue the owner takes on is cancelled, and the report says who does it', () => {
+  const [human, stuck] = [ISSUE('#7', { state: 'open', title: 'On a phone', labels: [HUMAN_LABEL] }), ISSUE('SHOP-3', { state: 'open', title: 'Pay abroad' })]
+  const p = project({ issues: [ISSUE('SHOP-2'), stuck, human] })
+  for (const waves of [1, 2, 3]) { p.write({ result: { waves } }); p.check() }
+  assert.equal(p.filed('issue-shop-3', '#7').code, 0)
+  assert.deepEqual(nexts(p.check()), [['issue-shop-3', 'close']])
+  p.write({ issues: [ISSUE('SHOP-2'), { ...stuck, state: 'canceled' }, human] })
+  const r = p.check()
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /the owner does it, in #7: SHOP-3 Pay abroad/)
+})
+
+test('a line of the spec is known by what it says: one added above it takes neither its issue nor its age', () => {
+  const human = ISSUE('#7', { state: 'open', labels: [HUMAN_LABEL] })
+  const two = `${SPEC}\n## Failure modes\n- The bank is down.\n`
+  const ids = [...ITEMS.slice(0, 3), 'edge-1']
+  const judged = (open) => ({ spec: [...ids.map(yes), ...open.map((id) => ({ id, verdict: 'open', why: 'nothing handles it' }))] })
+  const p = project({ spec: two, issues: [ISSUE('SHOP-2'), human], judged: judged(['edge-2']) })
+  for (const waves of [1, 2, 3]) { p.write({ result: { waves } }); p.check() }
+  p.filed('spec-edge-2', '#7')
+  assert.equal(p.check().code, 0)
+  // the judge found one more: it goes in as the last line of "Edge cases", and is edge-2 now
+  put(join(p.root, 'docs/specs/gift-cards-design.md'), two.replace('declined.\n', 'declined.\n- A second tap pays twice.\n'))
+  p.write({ judged: judged(['edge-2', 'edge-3']) })
+  const r = p.check()
+  assert.equal(r.code, 1)
+  assert.match(only(r, 'spec-edge-2'), /A second tap pays twice/)
+  assert.equal(r.done.open[0].stuck, undefined)
+  assert.match(r.out, /the owner does it, in #7: edge-3 The bank is down/)
+})
+
+test('a launch that returns what the last one did is a launch: three of them, and the owner is asked', () => {
+  const p = project({ issues: [ISSUE('SHOP-2'), ISSUE('SHOP-3', { state: 'open' })] })
+  const codes = [p.check().code]
+  for (let launch = 2; launch <= 3; launch++) { p.write({}, { again: true }); codes.push(p.check().code, p.check().code) }
+  assert.deepEqual(codes, [1, 1, 1, 3, 3])
 })
 
 test('a launch that stopped before it tried anything wears nothing out, but the same halt does', () => {
@@ -415,11 +534,23 @@ test('a screen that differs is work; a missing picture or a wrong drawing is set
   assert.deepEqual(nexts(p.check()).find(([k]) => k === 'screen-C.dc.html'), ['screen-C.dc.html', 'build'])
 })
 
+test('a screen whose capture fails is work, and a batch that only gates again makes every picture old', () => {
+  const p = project()
+  const folder = design(p, { 'Main.dc.html': { role: 'changed' } })
+  matched(p, folder, [{ file: 'Main.dc.html', verdict: 'broken', why: 'its capture is failed: render-error' }])
+  assert.deepEqual(nexts(p.check()), [['screen-Main.dc.html', 'file']])
+  // landed an hour ago, the run ended a minute ago, the picture between the two
+  const hour = new Date(Date.now() - 3600000)
+  utimesSync(join(p.run, 'landed.jsonl'), hour, hour)
+  matched(p, folder, [{ file: 'Main.dc.html', verdict: 'match', built: { at: new Date(Date.now() - 90000).toISOString() } }])
+  assert.deepEqual(nexts(p.check()), [['screen-Main.dc.html', 'capture']])
+})
+
 test('a comparison of another design, or of the app before the last landing, proves nothing', () => {
   const p = project()
   const folder = design(p, { 'Main.dc.html': { role: 'changed' } })
   matched(p, folder, [{ file: 'Main.dc.html', verdict: 'match', built: { at: new Date(Date.now() - 3600000).toISOString() } }])
-  assert.match(only(p.check(), 'screen-Main.dc.html'), /taken before the last landing/)
+  assert.match(only(p.check(), 'screen-Main.dc.html'), /taken before the last batch ended/)
   matched(p, folder, [{ file: 'Main.dc.html', verdict: 'match', built: { at: null } }])
   assert.equal(p.check().code, 1)
   matched(p, folder, [{ file: 'Main.dc.html', verdict: 'match' }])
@@ -539,6 +670,23 @@ test('the spec’s lines, however it is written, and never what it leaves out', 
   assert.deepEqual(specItems('# T\n## Buying\n- A form.\n## Background\n- History.\n## Sending\n| | What |\n| --- | --- |\n| 1 | An email |\n').map((i) => i.text), ['A form.', '1 · An email'])
   // code, comments, and the same id twice
   assert.deepEqual(ids('# T\n## Goals\n```\n- not this\n```\n<!-- - nor\n- this -->\n- D1 here\n## Decisions\n- D1 there\n'), ['D1', 'D1-2'])
+})
+
+test('nothing a judge must read is cut or left out without a word', () => {
+  // a long line is read to its end, and an edit past it asks the judge again
+  const long = `A shopper ${'who comes back '.repeat(40)}buys a gift card.`
+  const p = project({ spec: SPEC.replace('A shopper buys a gift card.', long) })
+  assert.equal(p.items().items[0].text, long)
+  assert.equal(p.check().code, 0)
+  put(join(p.root, 'docs/specs/gift-cards-design.md'), SPEC.replace('A shopper buys a gift card.', `${long} It expires after a year.`))
+  assert.match(p.check().err, /the spec changed since the judge answered/)
+  // sections that are all `#` headings, with the spec's name above them or not
+  for (const name of ['', '# Gift cards\n']) assert.deepEqual(specItems(`${name}# Goals\n- One.\n# Decisions\n## D1: a code\n- Short.\n# Non-goals\n- Plastic.\n# Rollout\n- A flag.\n`).map((i) => i.id), ['goal-1', 'D1', 'item-1'], name)
+  // a comment in a block of code is no heading, and what stands above the first section is named
+  const r = readSpec('Read this first.\n\n# T\n- It must work offline.\n```sh\n# install\n```\n## Goals\n- One.\n')
+  assert.deepEqual([r.items.map((i) => i.id), r.skipped], [['goal-1'], ['T (before its first section)', 'what stands before its first title']])
+  // what a planned change will be is part of it
+  assert.equal(deltaItems({ data: [{ id: 'C1', op: 'add', target: 'shop:db/cards.balance', after: { type: 'int', nullable: false }, why: 'D1' }] })[0].text, 'add shop:db/cards.balance {"nullable":false,"type":"int"}: D1')
 })
 
 test('the delta’s planned changes and an earlier spec are judged too', () => {

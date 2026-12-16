@@ -6,33 +6,36 @@
 //
 //   node scripts/done.mjs items --run <run dir> [--root <dir>] [--also <spec>]… [--no-also]
 //       what a judge must settle, as JSON: the spec's lines and its delta's changes, and what the run's
-//       batches left open, with the sections of the spec it read as nothing to build. --also: an earlier
+//       batches left open, with the sections of the spec it read as nothing to build, and the run's
+//       ready pull requests. --also: an earlier
 //       spec this one builds on, judged too, from then on; --no-also forgets those given before
 //   node scripts/done.mjs filed --run <run dir> [--root <dir>] <key> <issue id>
 //       records the issue filed for an open point: the point closes when that issue is built
 //   node scripts/done.mjs check --run <run dir> [--root <dir>] [--code <checkout>]… [--design <folder>] [--json]
 //       the verdict, printed and written to <run dir>/done/done.json. Exit 0: done. 1: not yet, each open
 //       point listed under what it needs next. 3: only the owner can settle what is left: points that
-//       survived two batches, or that someone else has started. 2: it cannot say (a wrong call, a file
-//       missing, or one read before the last batch). --root: the folder the run's paths start from,
-//       this one by default
+//       survived two batches, an issue someone else has started, a pull request someone closed. 2: it
+//       cannot say (a wrong call, a file missing, read before the last batch, or that leaves something
+//       out). --root: the folder the run's paths start from, this one by default
 //
 // It reads, in the run folder:
 //   result.json, landed.jsonl     what the last batch returned, and what landed
 //   done/issues.json              the project's issues as the tracker lists them now:
 //                                 [{ id, title, state: open | done | canceled, labels: [], blocks: [ids] }]
+//   done/prs.json                 each ready pull request of the run as it stands now:
+//                                 [{ repo, pr, state: open | merged | closed, checks: passed | failed | pending | none, why? }]
 //   done/judged.json              the judge's answers (skills/factory/judge.md):
 //                                 { of: <the `of` that items printed>,
 //                                   spec: [{ id, verdict: done | human | dropped | nothing | open, evidence: ["path:line"], issue?, why? }],
 //                                   leftovers: [{ key, verdict: done | dropped | open, evidence?, why? }],
 //                                   found: [{ title, where, why }] }
 //   done/screens/match.json       the built screens beside the designed ones (design.mjs match)
-// and keeps done/ledger.json: each batch's open points, what every batch left, the issues filed, and what
-// each ready pull request held when its gate passed.
+// and keeps done/ledger.json: each batch's open points, what every batch left, the issues filed, what
+// each ready pull request held when its gate passed, and the points the last check listed.
 // Plain Node, no dependency.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { designHash } from './design.mjs'
 
@@ -53,7 +56,10 @@ const text = (v) => (typeof v === 'string' ? v.trim() : '')
 const list = (v) => (Array.isArray(v) ? v : [])
 const line = (v, max = 300) => { const s = text(v).replace(/\s+/g, ' '); return s.length > max ? `${s.slice(0, max - 1)}…` : s }
 const sha = (s) => createHash('sha256').update(s).digest('hex')
+const ALL = Infinity // nothing a judge reads, or an answer rests on, is cut
 const idOf = (v) => String(v ?? '').trim().replace(/^#/, '').toLowerCase()
+/** An id a tracker gave: `#12`, `acme/shop#12`, `SHOP-12`. A task the run invented (`1.2`), or one of its own steps (`shop:gate`), has none. */
+const isIssueId = (v) => /^([\w.-]+\/[\w.-]+#)?\d+$|^[a-z][a-z0-9_]*-\d+$/.test(idOf(v))
 const mtime = (file) => statSync(file).mtimeMs
 /** One text for one value, whatever its spacing and the order of its keys. */
 const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : isObj(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v) ?? 'null')
@@ -98,30 +104,40 @@ const NAMED = ['decision', 'slice']
  * prose beside a list, or a section of a kind nobody named, which may promise nothing.
  */
 export function readSpec(markdown) {
-  const lines = String(markdown).replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, '')).split('\n')
-  const sections = [] // { title, kind, lines }, kind null for a silent one, '' for one of no known kind
+  const lines = []
   let fence = null // the marker that opened the block of code: only the same one, as long, closes it
+  for (const raw of String(markdown).replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, '')).split('\n')) {
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(raw)
+    if (mark && !fence) fence = mark[1]
+    else if (!fence) lines.push(raw)
+    else if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null
+  }
+  const sections = [] // { title, kind, lines }, kind null for a silent one, '' for one of no known kind
+  const headings = lines.filter((l) => /^#\s+\S/.test(l)).length // several `#`: they are its sections, not its name
   let open = []
   for (const raw of lines) {
-    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(raw)
-    if (mark && !fence) { fence = mark[1]; continue }
-    if (fence) { if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null; continue }
     const h = /^(#{1,6})\s+(.*?)\s*#*$/.exec(raw)
-    if (!h) { if (sections.length) sections[sections.length - 1].lines.push(raw); continue }
+    if (!h) {
+      if (!sections.length && raw.trim()) sections.push({ level: 0, top: true, title: 'what stands before its first title', under: undefined, named: false, kind: '', lines: [] })
+      if (sections.length) sections[sections.length - 1].lines.push(raw)
+      continue
+    }
     const level = h[1].length
     open = open.filter((s) => s.level < level)
     const under = level === 1 ? undefined : open[open.length - 1]
     const within = under && under.kind ? under.kind : ''
     const named = OWN_ID.test(plainTitle(h[2])) // "D2: one source of truth" is a decision wherever it stands
-    const silent = level > 1 && !NAMED.includes(within) && ((!named && isSilent(h[2])) || (under && under.kind === null))
-    const section = { level, top: level === 1, title: h[2], under, named, kind: silent ? null : level === 1 ? '' : kindOfHeading(h[2]) || within, lines: [] }
+    const known = isSilent(h[2]) || kindOfHeading(h[2]) !== ''
+    const top = level === 1 && (headings === 1 || (!known && !named && !sections.some((s) => s.level === 1)))
+    const silent = !top && !NAMED.includes(within) && ((!named && isSilent(h[2])) || (under && under.kind === null))
+    const section = { level, top, title: h[2], under, named, kind: silent ? null : top ? '' : kindOfHeading(h[2]) || within, lines: [] }
     sections.push(section)
     open.push(section)
   }
   const items = []
   const counts = new Map()
   const add = (kind, value, loose = false) => {
-    const said = line(value.replace(/\|/g, ' · '), 400)
+    const said = line(value.replace(/\|/g, ' · '), ALL)
     if (!said || NOT_GOAL.test(said)) return
     const k = `${kind || 'item'}${loose && kind ? '-p' : ''}`
     const own = OWN_ID.exec(said)
@@ -139,9 +155,11 @@ export function readSpec(markdown) {
     for (const said of prose) add(s.kind, said, !s.kind || points.length > 0)
   }
   for (const s of sections) if (s.kind !== null && !s.top) read(s)
-  const skipped = sections.filter((s) => s.kind === null && s.lines.some((l) => l.trim())).map((s) => s.title)
+  const says = (s) => s.lines.some((l) => l.trim())
+  const skipped = sections.filter((s) => s.kind === null && says(s)).map((s) => s.title)
   // what stands before the first section is its date and its links, unless nothing else says anything
-  for (const s of sections.filter((x) => x.top)) if (!items.length) read(s)
+  const others = items.length > 0
+  for (const s of sections.filter((x) => x.top)) { if (!others) read(s); else if (says(s)) skipped.unshift(s.level === 0 ? s.title : `${s.title} (before its first section)`) }
   return { items, skipped }
 }
 export const specItems = (markdown) => readSpec(markdown).items
@@ -150,7 +168,7 @@ export function deltaItems(delta) {
   if (!isObj(delta) || isObj(delta.measured)) return [] // measured from a branch, as a prototype's is: what that code did, not what this one must do
   return ['data', 'architecture', 'flows'].flatMap((part) => list(delta[part])
     .filter((c) => isObj(c) && c.id && !['unplanned', 'measured'].includes(c.origin))
-    .map((c) => ({ id: `delta-${c.id}`, kind: 'delta', text: line(`${c.op || 'change'} ${c.target}${c.why ? `: ${c.why}` : ''}`, 400) })))
+    .map((c) => ({ id: `delta-${c.id}`, kind: 'delta', text: line(`${c.op || 'change'} ${c.target}${c.after === undefined ? '' : ` ${canonical(c.after)}`}${c.why ? `: ${c.why}` : ''}`, ALL) })))
 }
 /**
  * A section's points (its list items, each with what is nested in it, and its table rows) and its prose,
@@ -192,21 +210,21 @@ function pointsOf(lines, named = false) {
 
 // ── what the batches left ──
 
-const keyOf = (kind, ...parts) => `${kind}-${sha(parts.map((p) => line(p, 2000).toLowerCase()).join('\0')).slice(0, 10)}`
+const keyOf = (kind, ...parts) => `${kind}-${sha(parts.map((p) => line(p, ALL).toLowerCase()).join('\0')).slice(0, 10)}`
 /** What a batch's result says is left beside its issues: notes, follow-ups, concerns, a person's checks. */
 export function leftoversOf(result) {
   const out = []
   const note = (kind, n) => {
     if (!isObj(n) || n.harness || !text(n.issue)) return // a finding on the harness's own files belongs to its tracker
-    out.push({ key: keyOf(kind, n.repo, n.where, n.issue), kind, repo: text(n.repo) || null, task: text(n.task) || null, severity: text(n.severity) || null, where: text(n.where) || null, text: line(n.issue, 600) })
+    out.push({ key: keyOf(kind, n.repo, n.where, n.issue), kind, repo: text(n.repo) || null, task: text(n.task) || null, severity: text(n.severity) || null, where: text(n.where) || null, text: line(n.issue, ALL) })
   }
   for (const n of list(result.advisoryNotes)) note('note', n)
   for (const n of list(result.followUps)) note('followup', n)
   for (const d of list(result.done)) {
     const said = text(d && d.impl && d.impl.concerns)
-    if (said) out.push({ key: keyOf('concern', d.id, said), kind: 'concern', repo: text(d.repo) || null, task: text(d.id) || null, severity: null, where: null, text: line(said, 1200) })
+    if (said) out.push({ key: keyOf('concern', d.id, said), kind: 'concern', repo: text(d.repo) || null, task: text(d.id) || null, severity: null, where: null, text: line(said, ALL) })
   }
-  for (const h of list(result.humanChecks)) if (isObj(h) && text(h.check)) out.push({ key: keyOf('human', h.task, h.check), kind: 'human', repo: text(h.repo) || null, task: text(h.task) || null, severity: null, where: null, text: line(h.check, 600) })
+  for (const h of list(result.humanChecks)) if (isObj(h) && text(h.check)) out.push({ key: keyOf('human', h.task, h.check), kind: 'human', repo: text(h.repo) || null, task: text(h.task) || null, severity: null, where: null, text: line(h.check, ALL) })
   return out
 }
 
@@ -243,19 +261,27 @@ function readRun(runDir, root) {
   const kept = existsSync(file) ? readJson(file, 'the ledger') : {}
   if (!isObj(kept)) refuse(`the ledger is not an object: ${file}`)
   const part = (v) => (isObj(v) ? v : {})
-  const ledger = { schema: 1, batches: list(kept.batches).filter(isObj), leftovers: part(kept.leftovers), filed: part(kept.filed), ready: part(kept.ready), contract: isObj(kept.contract) ? kept.contract : null, also: list(kept.also) }
-  if (!ledger.batches.some((b) => b.of === of)) ledger.batches.push({ of, at: new Date().toISOString(), ...(isIdle(result) ? { idle: true } : {}), open: null })
-  const at = ledger.batches.findIndex((b) => b.of === of)
-  const batch = Math.max(1, ledger.batches.slice(0, at + 1).filter((b) => !b.idle).length)
-  for (const l of leftoversOf(result)) if (!ledger.leftovers[l.key]) ledger.leftovers[l.key] = { ...l, batch }
+  const ledger = { schema: 1, batches: list(kept.batches).filter(isObj), leftovers: part(kept.leftovers), filed: part(kept.filed), ready: part(kept.ready), contract: isObj(kept.contract) ? kept.contract : null, also: list(kept.also), points: list(kept.points).filter(isObj) }
+  // a launch that returned what the one before it did is another one all the same: its result was saved after that one's check
+  const last = ledger.batches[ledger.batches.length - 1]
+  const entry = { of, at: new Date().toISOString(), ...(isIdle(result) ? { idle: true } : {}), open: null }
+  if (!last || (last.open !== null && (last.of !== of || mtime(join(runDir, 'result.json')) > last.saved))) ledger.batches.push(entry)
+  else if (last.of !== of) ledger.batches[ledger.batches.length - 1] = entry // never checked: it was saved again
+  const at = ledger.batches.length - 1
+  const batch = Math.max(1, ledger.batches.filter((b) => !b.idle).length)
+  for (const l of leftoversOf(result)) ledger.leftovers[l.key] = { batch, ...l, ...part(ledger.leftovers[l.key]), raised: at }
   // a ready pull request holds what had landed in its repository when its gate passed, and nothing later
   const landed = landedOf(runDir)
   const ungated = new Set(list(result.ungatedRepos))
   for (const p of [...list(result.prs), ...list(result.shippedBefore)]) {
     const repo = isObj(p) ? text(p.repo) : ''
     if (!repo || ungated.has(repo)) continue
-    const held = Array.isArray(p.ids) ? p.ids : [...landed, ...list(result.done), ...list(result.resumedLanded)].filter((x) => isObj(x) && text(x.repo) === repo).map((x) => x.id)
-    ledger.ready[repo] = { pr: text(p.pr) || null, ids: [...new Set([...list(part(ledger.ready[repo]).ids), ...held.map(idOf)])] }
+    const held = (Array.isArray(p.ids) ? p.ids : [...landed, ...list(result.done), ...list(result.resumedLanded)].filter((x) => isObj(x) && text(x.repo) === repo).map((x) => x.id)).map(idOf)
+    const ready = list(ledger.ready[repo]).filter(isObj)
+    const same = ready.find((x) => x.pr === text(p.pr))
+    if (same) same.ids = [...new Set([...list(same.ids), ...held])]
+    else ready.push({ pr: text(p.pr), ids: [...new Set(held)] })
+    ledger.ready[repo] = ready
   }
   if (isObj(result.contract)) ledger.contract = result.contract.verdict === 'PASS' ? null : { text: line(result.contract.summary), batch }
   return { of, result, spec, ledger, at, batch, landed, save: () => writeJson(file, ledger) }
@@ -289,7 +315,7 @@ function linesOf({ spec, result, root, ledger }) {
     const name = basename(at).replace(/(-design)?\.md$/i, '')
     items.push(...of(at, deltaOf(at)).map((i) => ({ ...i, id: `${name}/${i.id}` })))
   }
-  return { items, skipped, files, of: sha(canonical(items.map((i) => [i.id, i.text]))) }
+  return { items, skipped, files, of: sha(canonical(items.map((i) => [i.id, i.text, !!i.loose]))) }
 }
 
 /** The design folder beside the spec, or the one given or the run was launched with; null when there is none. */
@@ -315,9 +341,29 @@ function fileIn(checkout, path) {
   } catch { return null }
 }
 const countLines = (file) => { const s = readFileSync(file, 'utf8'); return s.split('\n').length - (s === '' || s.endsWith('\n') ? 1 : 0) }
+/** The folder of `file`'s repository, and whether git linked it to another one (a worktree); null when it is in none. */
+function repoOf(file) {
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    const git = join(dir, '.git')
+    if (existsSync(git)) return { dir, linked: !statSync(git).isDirectory() && /[\\/]worktrees[\\/]/.test(readFileSync(git, 'utf8')) }
+    if (dirname(dir) === dir) return null
+  }
+}
+/** `file`'s path from the checkout it is in, the deepest of those given, and from its repository. */
+function placeOf(file, checkouts) {
+  const home = checkouts.flatMap((c) => { try { return [realpathSync(c)] } catch { return [] } }).filter((c) => file.startsWith(c + sep)).sort((a, b) => b.length - a.length)[0]
+  const repo = repoOf(file)
+  const path = (from) => relative(from, file).split(sep).join('/')
+  return {
+    paths: [...(home ? [path(home)] : []), ...(repo ? [path(repo.dir)] : [])],
+    // a package, git's own files, or another checkout inside this one, that nobody gave: a prototype's, an old lane
+    foreign: !home || /(^|\/)(node_modules|\.git|\.worktrees)\//.test(path(home)) || !!(repo && repo.linked && repo.dir.startsWith(home + sep)),
+  }
+}
 /**
  * Why `evidence` proves nothing, or null: at least one `path:line`, and each one is a line of a file of a
- * checkout, whichever holds it. `never`: files that prove nothing is built (the spec itself, the run's own).
+ * checkout, whichever holds it. `never(file, paths)`: what proves nothing is built, by its path in any
+ * checkout (the spec and its copies, the design, the plan, the run's own files).
  */
 export function evidenceFault(evidence, checkouts, never = () => false) {
   const given = (Array.isArray(evidence) ? evidence : [evidence]).map(text).filter(Boolean)
@@ -325,9 +371,12 @@ export function evidenceFault(evidence, checkouts, never = () => false) {
   for (const e of given) {
     const m = /^(.+?):(\d+)(?:-\d+)?(?::\d+)?$/.exec(e)
     if (!m) return `"${line(e, 80)}" is not a path:line`
-    const files = [...new Set(checkouts.map((c) => fileIn(c, m[1])).filter(Boolean))]
-    if (!files.length) return `${m[1]} does not exist in a checkout given`
-    if (files.every(never)) return `${m[1]} says what to build, not that it is built`
+    const found = [...new Set(checkouts.map((c) => fileIn(c, m[1])).filter(Boolean))].map((file) => ({ file, ...placeOf(file, checkouts) }))
+    if (!found.length) return `${m[1]} does not exist in a checkout given`
+    const code = found.filter((f) => !f.foreign)
+    if (!code.length) return `${m[1]} is not the code of a checkout given`
+    const files = code.filter((f) => !never(f.file, f.paths)).map((f) => f.file)
+    if (!files.length) return `${m[1]} says what to build, not that it is built`
     const most = Math.max(...files.map(countLines))
     if (Number(m[2]) < 1 || Number(m[2]) > most) return `${m[1]} has ${most} lines, not ${m[2]}`
   }
@@ -340,47 +389,65 @@ export function evidenceFault(evidence, checkouts, never = () => false) {
 const NEXT = {
   halt: 'the halt: settle what it names, then launch again',
   judge: 'the judge slipped: send it again, once, for these',
-  capture: 'no fresh picture: capture these screens again, then compare. File one only when the app has no story or route that shows it',
+  capture: 'no fresh picture: capture these screens again, then compare. File one when the app has no story or route that shows it, or when its capture gives none twice',
   design: 'the drawing is at fault: correct it, then compare',
   human: `a step for the one ${HUMAN_LABEL} issue: write it there, then record it (filed)`,
-  close: `only a person's steps are left in it: write them in the ${HUMAN_LABEL} issue, then close this one`,
+  close: `only a person's steps are left in these: once they are in the ${HUMAN_LABEL} issue, close each one`,
   unlink: 'a person\'s test holds work up: remove the link',
+  wait: 'checks still running: wait for them, list the pull requests again, then check',
   file: 'file an issue for each, then record it (filed)',
-  build: 'the next batch builds these',
+  build: 'the next batch builds these. One that no launch has named needs its slice number first',
   owner: 'ask the owner: no batch settles these',
 }
 const NEEDS_BATCH = ['halt', 'file', 'build']
 
+/** A point's name from batch to batch. A line of the spec is known by its text: its id is its place, which moves. */
+const trackOf = (item) => `spec-${sha(item.text).slice(0, 12)}`
+
 /** Everything open, from what was read. Pure but for the evidence, which opens files. */
-export function judge({ result, landed, issues, judged, items, ledger, at, batch, screens, checkouts, never }) {
+export function judge({ result, landed, issues, prs, judged, items, ledger, at, batch, screens, checkouts, never }) {
   const open = []
-  const add = (key, kind, next, what, issue) => { if (!open.some((o) => o.key === key)) open.push({ key, kind, next, text: what, ...(issue ? { issue: issue.id ?? issue } : {}) }) }
+  const add = (key, kind, next, what, issue, track = key) => { if (!open.some((o) => o.key === key) && !(kind !== 'issue' && tookOn(track, what))) open.push({ key, kind, next, text: what, ...(issue ? { issue: issue.id ?? issue } : {}), track }) }
   const byId = new Map(issues.map((i) => [idOf(i.id), i]))
   const isHuman = (i) => !!i && i.labels.includes(HUMAN_LABEL)
+  /** An issue that holds a person's steps. A cancelled one holds nothing. */
+  const holds = (i) => isHuman(i) && i.state !== 'canceled'
   const closed = (i) => !!i && i.state !== 'open'
+
+  // the issue filed for a point; and "I will do it": a point only the owner could settle, recorded in a person's issue
+  const entryOf = (track) => (isObj(ledger.filed[track]) ? ledger.filed[track] : null)
+  const filedFor = (track) => (entryOf(track) ? byId.get(idOf(entryOf(track).issue)) : undefined)
+  const taken = []
+  const tookOn = (track, what) => {
+    const issue = filedFor(track)
+    if (!entryOf(track) || !entryOf(track).took || !holds(issue)) return false
+    taken.push({ key: track, text: what, issue: issue.id })
+    return true
+  }
 
   // the issues: done in the tracker, or landed in a ready pull request that only waits for its merge
   const reasons = new Map() // id → [what it needs next, why]
-  const persons = new Set(list(result.humanChecks).filter(isObj).map((h) => idOf(h.task)))
   for (const x of list(result.needsAttention)) reasons.set(idOf(x.id), ['build', `its last attempt did not land (${line(x.status, 60) || 'failed'})`])
   for (const x of list(result.blocked)) reasons.set(idOf(x.id), ['build', `it never ran: it waits for ${list(x.dependsOn).join(', ') || 'another issue'}`])
-  for (const x of list(result.deferred)) reasons.set(idOf(x.id), persons.has(idOf(x.id)) ? ['close', 'only a person\'s steps are left in it'] : ['build', `the run put it off: ${line(x.reason, 200) || 'no reason given'}`])
+  for (const x of list(result.deferred)) reasons.set(idOf(x.id), x.person ? ['close', 'only a person\'s steps are left in it'] : ['build', `the run put it off: ${line(x.reason, 200) || 'no reason given'}`])
   for (const x of list(result.claimedElsewhere)) reasons.set(idOf(x.id), ['owner', `someone else has started it (${line(x.by, 60)})`])
   const ungated = new Set(list(result.ungatedRepos))
   const built = new Map(landed.map((l) => [idOf(l.id), l.repo]))
-  const held = (id) => Object.values(ledger.ready).some((r) => isObj(r) && list(r.ids).includes(id))
+  const ready = Object.entries(ledger.ready).flatMap(([repo, of]) => list(of).map((x) => ({ repo, ...x, now: prs.find((p) => (x.pr ? sameUrl(p.pr, x.pr) : p.repo === repo)) })))
+  const held = (id) => ready.some((r) => list(r.ids).includes(id))
   const waiting = []
   const human = []
   /** Built: done in the tracker, or in a ready pull request. Cancelled is closed, and builds nothing. */
   const settled = (i) => i.state === 'done' || (i.state === 'open' && !reasons.has(idOf(i.id)) && held(idOf(i.id)))
   for (const i of issues) {
     const id = idOf(i.id)
-    if (closed(i)) continue
+    if (closed(i)) { if (i.state === 'canceled') tookOn(`issue-${id}`, `${i.id} ${line(i.title, 120)}`); continue }
     if (isHuman(i)) {
       human.push({ id: i.id, title: i.title })
       const stops = i.blocks.filter((b) => { const x = byId.get(idOf(b)); return !closed(x) && !isHuman(x) && !(x && settled(x)) })
       if (stops.length) add(`blocks-${id}`, 'human', 'unlink', `${i.id} is a person's test and blocks ${stops.join(', ')}: remove the link`)
     } else if (settled(i)) waiting.push(i.id)
+    else if (tookOn(`issue-${id}`, `${i.id} ${line(i.title, 120)}`)) add(`issue-${id}`, 'issue', 'close', `${i.id} ${line(i.title, 120)}: the owner does it, in ${filedFor(`issue-${id}`).id}: cancel this one, naming that one`, i)
     else {
       const [next, why] = reasons.get(id) || ['build', built.has(id) ? `it landed, and no ready pull request of ${built.get(id)} carries it` : 'not built: no batch has taken it yet (a new one, or one with no slice number)']
       add(`issue-${id}`, 'issue', next, `${i.id} ${line(i.title, 120)}: ${why}`, i)
@@ -394,37 +461,36 @@ export function judge({ result, landed, issues, judged, items, ledger, at, batch
   // The launches before this one; a halt is counted over each of them, the rest over those that built.
   const past = ledger.batches.slice(0, at)
   const idle = !!(ledger.batches[at] || {}).idle
-  const openIn = (key) => (b) => list(b.open).includes(key)
-  const counted = (key) => (key === 'halt' ? past : past.filter((b) => !b.idle))
-  const survived = (key) => {
-    const need = key !== 'halt' && idle ? STUCK_AFTER : STUCK_AFTER - 1
-    const last = counted(key).slice(-need)
-    return last.length === need && last.every(openIn(key))
+  const survived = (track) => {
+    const need = track !== 'halt' && idle ? STUCK_AFTER : STUCK_AFTER - 1
+    const last = (track === 'halt' ? past : past.filter((b) => !b.idle)).slice(-need)
+    return last.length === need && last.every((b) => list(b.open).includes(track))
   }
-  /** It outlived enough batches once: from then on, the owner may have taken it on. */
-  const wasStuck = (key) => counted(key).some((_, i, all) => i + 1 < all.length && all.slice(i, i + STUCK_AFTER - 1).every(openIn(key)))
 
-  const filedFor = (key) => (ledger.filed[key] === undefined ? undefined : byId.get(idOf(ledger.filed[key])))
-  // "I will do it": a point batches could not close, recorded in a person's issue. Before that, it is work.
-  const taken = []
-  const tookOn = (key, what) => {
-    const issue = filedFor(key)
-    if (!isHuman(issue) || !wasStuck(key)) return false
-    taken.push({ key, text: what, issue: issue.id })
-    return true
-  }
   /** A gap's next step: its issue when one is still to build, else a new one; and what became of the last. */
-  const gap = (key) => {
-    const issue = filedFor(key)
+  const gap = (track) => {
+    const issue = filedFor(track)
+    if (holds(issue) && entryOf(track).took) return { next: 'file', issue: undefined, after: '' } // the owner's, as add() says
+    if (issue && issue.state === 'canceled') return { next: 'file', issue: undefined, after: ` (${issue.id}, filed for it, was cancelled)` }
     if (isHuman(issue)) return { next: 'file', issue: undefined, after: ` (${issue.id}, filed for it, is a person's test, and this is work)` }
     if (issue && issue.state === 'open' && !settled(issue)) return { next: 'build', issue, after: '' }
-    return { next: 'file', issue: undefined, after: !issue ? '' : issue.state === 'canceled' ? ` (${issue.id}, filed for it, was cancelled)` : ` (${issue.id}, filed for it, is built, and it is still open)` }
+    return { next: 'file', issue: undefined, after: issue ? ` (${issue.id}, filed for it, is built, and it is still open)` : '' }
+  }
+  // the ready pull requests: one that someone closed carries nothing, and one whose checks fail is not built
+  for (const r of ready) {
+    const name = `${r.repo}: its pull request${r.pr ? ` ${r.pr}` : ''}`
+    if (r.now.state === 'closed') {
+      const own = list(r.ids).filter((id) => !(byId.get(id) || {}).state?.startsWith('cancel') && !ready.some((x) => x !== r && x.now.state !== 'closed' && list(x.ids).includes(id)))
+      if (own.length) add(`closed-${r.repo}`, 'run', 'owner', `${name} was closed without a merge, with ${own.map((id) => (byId.get(id) || { id }).id).join(', ')} in it`)
+    }
+    if (r.now.state !== 'open') continue
+    if (r.now.checks === 'pending') add(`checks-${r.repo}`, 'run', 'wait', `${name} has checks still running${r.now.why ? ` (${r.now.why})` : ''}`)
+    if (r.now.checks === 'failed') { const g = gap(`checks-${r.repo}`); add(`checks-${r.repo}`, 'run', g.next, `${name} fails its checks${r.now.why ? ` (${r.now.why})` : ''}${g.after}`, g.issue) }
   }
   // the two sides of a contract: open until a later batch's check passes, or its issue is built and no check says otherwise
   if (ledger.contract && (isObj(result.contract) || !(filedFor('contract') && settled(filedFor('contract'))))) {
     const g = gap('contract')
-    const said = `the two sides of a contract disagree: ${ledger.contract.text}`
-    if (!tookOn('contract', said)) add('contract', 'run', g.next, `${said}${g.after}`, g.issue)
+    add('contract', 'run', g.next, `the two sides of a contract disagree: ${ledger.contract.text}${g.after}`, g.issue)
   }
 
   // the spec, line by line
@@ -432,14 +498,14 @@ export function judge({ result, landed, issues, judged, items, ledger, at, batch
   const nothing = []
   for (const item of items) {
     const key = `spec-${item.id}`
-    const say = (next, why, issue) => add(key, 'spec', next, `${item.id} ${line(item.text, 160)}: ${why}`, issue)
+    const track = trackOf(item)
+    const say = (next, why, issue) => add(key, 'spec', next, `${item.id} ${line(item.text, 160)}: ${why}`, issue, track)
     const a = answers.get(item.id)
     if (!a) { say('judge', 'the judge did not answer it'); continue }
     if (!VERDICTS.includes(a.verdict)) { say('judge', `"${line(a.verdict, 30)}" is not a verdict`); continue }
-    if (a.verdict === 'open' && tookOn(key, `${item.id} ${line(item.text, 160)}`)) continue
-    if (a.verdict === 'open') { const g = gap(key); say(g.next, `${line(a.why) || 'not built'}${g.after}`, g.issue); continue }
+    if (a.verdict === 'open') { const g = gap(track); say(g.next, `${line(a.why) || 'not built'}${g.after}`, g.issue); continue }
     if (a.verdict === 'human') {
-      if (!isHuman(byId.get(idOf(a.issue))) && !isHuman(filedFor(key))) say('human', `only a person can check it, and no ${HUMAN_LABEL} issue holds it`)
+      if (!holds(byId.get(idOf(a.issue))) && !holds(filedFor(track))) say('human', `only a person can check it, and no ${HUMAN_LABEL} issue holds it`)
       continue
     }
     const unexplained = text(a.why).length < WHY_MIN
@@ -459,10 +525,11 @@ export function judge({ result, landed, issues, judged, items, ledger, at, batch
   const later = []
   for (const l of Object.values(ledger.leftovers)) {
     const issue = filedFor(l.key)
-    if (issue && (l.kind === 'human' ? isHuman(issue) : settled(issue))) continue
+    // raised again after its issue was filed: that issue may not have settled it, so the judge says
+    const again = entryOf(l.key) !== null && l.raised > entryOf(l.key).at
+    if (issue && (l.kind === 'human' ? holds(issue) : settled(issue) && !again)) continue
     const said = `${l.where ? `${l.where}: ` : ''}${line(l.text, 240)}${l.task ? ` (${l.task})` : ''}`
     if (l.kind === 'human') { add(l.key, l.kind, 'human', `${said}: only a person can check it, and no ${HUMAN_LABEL} issue holds it`); continue }
-    if (tookOn(l.key, said)) continue
     const a = closing.get(l.key)
     const says = a && ['done', 'dropped'].includes(a.verdict) ? a.verdict : null
     const fault = says === 'done' ? evidenceFault(a.evidence, checkouts, never) : says === 'dropped' && text(a.why).length < WHY_MIN ? 'with no reason' : null
@@ -475,18 +542,17 @@ export function judge({ result, landed, issues, judged, items, ledger, at, batch
 
   // the designed screens
   for (const s of screens) {
-    if (tookOn(`screen-${s.file}`, `${s.file}: ${s.why}`)) continue
     const g = gap(`screen-${s.file}`)
     add(`screen-${s.file}`, 'screen', g.issue || s.next === 'file' ? g.next : s.next, `${s.file}: ${s.why}${g.after}`, g.issue)
   }
 
-  for (const o of open) if (survived(o.key)) o.stuck = true
+  for (const o of open) if (o.next !== 'wait' && survived(o.track)) o.stuck = true
   const verdict = !open.length ? 'done' : open.every((o) => o.stuck || o.next === 'owner') || open.some((o) => o.key === 'halt' && o.stuck) ? 'stuck' : 'open'
   return { verdict, open, human, waiting, taken, later, nothing, canceled: issues.filter((i) => i.state === 'canceled').map((i) => i.id) }
 }
 
-/** The designed screens that are not the built ones: [{ file, next, why }]; refuses a comparison older than the batch or the design. */
-function screensOf(design, runDir, landedAt) {
+/** The designed screens that are not the built ones: [{ file, next, why }], a picture taken before `since` proving nothing; refuses a comparison of another design. */
+function screensOf(design, runDir, since) {
   const none = { open: [], compared: 0, ignored: [] }
   if (!design) return none
   const boards = readJson(join(design, 'design.json'), 'the design').boards || {}
@@ -505,7 +571,7 @@ function screensOf(design, runDir, landedAt) {
     else if (b.verdict !== 'match') {
       const next = { size: 'design', 'not-drawn': 'design', 'not-captured': 'capture' }[b.verdict] || 'file'
       open.push({ file: f, next, why: `${b.verdict}: ${line(b.why, 200)}${list(b.regions).length ? ` (${b.regions.slice(0, 4).map((r) => `${r.w}×${r.h} at ${r.x},${r.y}`).join('; ')})` : ''}${b.picture ? `, see ${b.picture}` : ''}` })
-    } else if (!(Date.parse(b.built && b.built.at) >= Math.floor(landedAt))) open.push({ file: f, next: 'capture', why: 'its picture was taken before the last landing' })
+    } else if (!(Date.parse(b.built && b.built.at) >= Math.floor(since))) open.push({ file: f, next: 'capture', why: 'its picture was taken before the last batch ended' })
   }
   return { open, compared: wanted.length, ignored }
 }
@@ -554,6 +620,31 @@ function readIssues(runDir, since) {
     return { id: String(i.id), title: text(i.title), state: i.state, labels: i.labels.map(String), blocks: list(i.blocks).map(String) }
   })
 }
+const sameUrl = (a, b) => text(a).replace(/\/+$/, '').toLowerCase() === text(b).replace(/\/+$/, '').toLowerCase()
+/** Each ready pull request of the run as it stands now: the ones the ledger holds, every one of them. */
+function readPrs(runDir, since, ledger) {
+  const wanted = Object.entries(ledger.ready).flatMap(([repo, of]) => list(of).map((x) => ({ repo, pr: x.pr })))
+  if (!wanted.length) return []
+  const file = join(runDir, 'done', 'prs.json')
+  const raw = readJson(file, 'the state of the run\'s pull requests')
+  if (mtime(file) < since) refuse('done/prs.json was read before the last batch ended: list the run\'s pull requests again')
+  if (!Array.isArray(raw)) refuse('done/prs.json must be a list')
+  const prs = raw.map((p, n) => {
+    if (!isObj(p) || !['open', 'merged', 'closed'].includes(p.state) || !['passed', 'failed', 'pending', 'none'].includes(p.checks)) refuse(`done/prs.json, entry ${n}: it needs a repo, a pr, a state (open, merged or closed) and its checks (passed, failed, pending or none)`)
+    return { repo: text(p.repo), pr: text(p.pr), state: p.state, checks: p.checks, why: line(p.why, 160) }
+  })
+  const missing = wanted.filter((w) => !prs.some((p) => (w.pr ? sameUrl(p.pr, w.pr) : p.repo === w.repo)))
+  if (missing.length) refuse(`done/prs.json leaves out ${missing.map((m) => m.pr || m.repo).join(', ')}: list every ready pull request of the run`)
+  return prs
+}
+/** Refuses a list of issues that leaves out one the run knows: a list cut at its first page would hide it. */
+function knowsAll(issues, { result, landed, ledger }) {
+  const ids = (of) => list(of).map((x) => (isObj(x) ? x.id : x))
+  const known = [...['done', 'alreadyDone', 'resumedLanded', 'blocked', 'deferred', 'claimedElsewhere', 'needsAttention', 'humanIssues'].flatMap((k) => ids(result[k])), ...ids(landed), ...Object.values(ledger.filed).map((f) => f.issue)]
+  const listed = new Set(issues.map((i) => idOf(i.id)))
+  const missing = [...new Map(known.filter((id) => isIssueId(id) && !listed.has(idOf(id))).map((id) => [idOf(id), id])).values()]
+  if (missing.length) refuse(`done/issues.json leaves out ${missing.join(', ')}, which the run knows: list every issue of the project, to its last page (one that was deleted is canceled)`)
+}
 function readJudged(runDir, since, of) {
   const file = join(runDir, 'done', 'judged.json')
   const raw = readJson(file, 'the judge\'s answers')
@@ -588,17 +679,27 @@ function parse(argv) {
   return { ...o, runDir: resolve(o.run), root: resolve(o.root || '.') }
 }
 
-/** The points a judge must settle: those no issue holds, or whose issue was cancelled. */
+/** Each issue's state, as last listed; undefined for one that is not in the list, or with no list yet. */
+function statesNow(runDir) {
+  try {
+    const states = new Map(JSON.parse(readFileSync(join(runDir, 'done', 'issues.json'), 'utf8')).map((i) => [idOf(i.id), i.state]))
+    return (id) => states.get(idOf(id))
+  } catch { return () => undefined }
+}
+
+/** The points a judge must settle: those no issue holds, whose issue was cancelled, or raised again since it was filed. */
 function items(o) {
   const run = readRun(o.runDir, o.root)
   if (o.forget) run.ledger.also = []
   for (const path of o.also) if (!run.ledger.also.includes(path)) run.ledger.also.push(path)
   const lines = linesOf({ ...run, root: o.root })
   run.save()
-  let cancelled = new Set()
-  try { cancelled = new Set(JSON.parse(readFileSync(join(o.runDir, 'done', 'issues.json'), 'utf8')).filter((i) => i.state === 'canceled').map((i) => idOf(i.id))) } catch { /* not listed yet */ }
-  const left = Object.values(run.ledger.leftovers).filter((l) => l.kind !== 'human' && (run.ledger.filed[l.key] === undefined || cancelled.has(idOf(run.ledger.filed[l.key]))))
-  console.log(JSON.stringify({ of: lines.of, spec: run.spec, batch: run.batch, skipped: lines.skipped, items: lines.items, leftovers: left.map(({ key, kind, repo, task, severity, where, text: t }) => ({ key, kind, repo, task, severity, where, text: t })) }, null, 2))
+  const stateOf = statesNow(o.runDir)
+  const left = Object.values(run.ledger.leftovers).filter((l) => {
+    const filed = run.ledger.filed[l.key]
+    return l.kind !== 'human' && (!filed || stateOf(filed.issue) === 'canceled' || l.raised > filed.at)
+  })
+  console.log(JSON.stringify({ of: lines.of, spec: run.spec, batch: run.batch, skipped: lines.skipped, items: lines.items, prs: Object.entries(run.ledger.ready).flatMap(([repo, of]) => list(of).map((x) => ({ repo, pr: x.pr }))), leftovers: left.map(({ key, kind, repo, task, severity, where, text: t }) => ({ key, kind, repo, task, severity, where, text: t })) }, null, 2))
   return 0
 }
 
@@ -606,8 +707,14 @@ function filed(o) {
   const [key, issue] = o._
   if (o._.length !== 2) refuse(`filed takes a key and an issue id\n${USAGE}`)
   const run = readRun(o.runDir, o.root)
-  if (!/^(spec|screen)-/.test(key) && !run.ledger.leftovers[key] && !(key === 'contract' && run.ledger.contract)) refuse(`no open point has the key ${key}: take it from the check's list`)
-  run.ledger.filed[key] = issue
+  const { ledger, at } = run
+  const point = ledger.points.find((x) => x.key === key)
+  if (!point && !ledger.leftovers[key]) refuse(`no open point has the key ${key}: take it from the last check's list`)
+  if (point && ['halt', 'unlink', 'close', 'wait'].includes(point.next)) refuse(`no issue settles ${key}: do what the check says of it`)
+  const state = statesNow(o.runDir)(issue)
+  if (['done', 'canceled'].includes(state)) refuse(`${issue} is already ${state === 'done' ? 'done' : 'cancelled'}, so it cannot hold a point that is open now: file another one`)
+  if (Object.values(ledger.ready).some((of) => list(of).some((x) => list(x.ids).includes(idOf(issue))))) refuse(`${issue} is already built, so it cannot hold a point that is open now: file another one`)
+  ledger.filed[point ? point.track : key] = { issue, at, ...(point && point.stuck ? { took: true } : {}) }
   run.save()
   console.log(`done: ${key} is ${issue}`)
   return 0
@@ -620,28 +727,36 @@ function check(o) {
   const { result, ledger, at, batch, of, landed } = run
   const since = mtime(join(o.runDir, 'result.json'))
   const landedFile = join(o.runDir, 'landed.jsonl')
+  const ended = Math.max(since, existsSync(landedFile) ? mtime(landedFile) : 0)
   const lines = linesOf({ ...run, root: o.root })
   const issues = readIssues(o.runDir, since)
+  knowsAll(issues, run)
+  const prs = readPrs(o.runDir, since, ledger)
   const judged = readJudged(o.runDir, since, lines.of)
   const design = designOf({ given: o.design, result, spec: run.spec, root: o.root })
-  const screens = screensOf(design, o.runDir, existsSync(landedFile) ? mtime(landedFile) : since)
+  const screens = screensOf(design, o.runDir, ended)
   for (const f of list(judged.found)) {
     const title = text(f.title) || text(f.why)
     const key = keyOf('found', f.where, title)
-    if (!ledger.leftovers[key]) ledger.leftovers[key] = { key, kind: 'found', repo: null, task: null, severity: null, where: text(f.where) || null, text: line([...new Set([title, text(f.why)])].filter(Boolean).join(': '), 600), batch }
+    ledger.leftovers[key] = { key, kind: 'found', repo: null, task: null, severity: null, where: text(f.where) || null, text: line([...new Set([title, text(f.why)])].filter(Boolean).join(': '), ALL), batch, ...ledger.leftovers[key], raised: at }
   }
   const checkouts = [...o.code.map((c) => resolve(o.root, c)), o.root]
   const real = (f) => { try { return realpathSync(f) } catch { return f } }
-  const specs = new Set(lines.files.map(real))
+  // what says what to build, by its path from its checkout or its repository: a worktree holds a copy of it
+  const pathsOf = (file) => placeOf(real(file), checkouts).paths
+  const plan = text(result.inputs.planPath)
+  const said = new Set([...lines.files, ...(plan ? [resolve(o.root, plan)] : [])].flatMap(pathsOf))
+  const drawn = design ? pathsOf(join(design, 'design.json')).map((path) => path.replace(/design\.json$/, '')).filter(Boolean) : []
   const runs = real(o.runDir) + sep
-  const drawn = design ? real(design) + sep : null
-  const never = (file) => specs.has(file) || file.startsWith(runs) || (drawn !== null && file.startsWith(drawn))
-  const answer = judge({ result, landed, issues, judged, items: lines.items, ledger, at, batch, screens: screens.open, checkouts, never })
-  ledger.batches[at].open = answer.open.map((x) => x.key)
+  const never = (file, paths) => file.startsWith(runs) || paths.some((path) => said.has(path) || drawn.some((d) => path.startsWith(d)) || /(^|\/)docs\/(specs|plans|prototypes)\//.test(path))
+  const answer = judge({ result, landed, issues, prs, judged, items: lines.items, ledger, at, batch, screens: screens.open, checkouts, never })
+  ledger.batches[at].open = answer.open.map((x) => x.track)
+  ledger.batches[at].saved = since
+  ledger.points = answer.open.map(({ key, track, stuck, next }) => ({ key, track, next, ...(stuck || next === 'owner' ? { stuck: true } : {}) }))
   run.save()
   const here = (f) => relative(o.root, f)
   const read = { files: lines.files.map((f) => ({ path: here(f), sha: sha(readFileSync(f)) })), design: design ? { path: here(design), hash: designHash(design) } : null }
-  const done = { schema: 1, verdict: answer.verdict, of, at: new Date().toISOString(), batch, spec: here(run.spec), read, counts: { issues: issues.length, spec: lines.items.length, screens: screens.compared }, open: answer.open, human: answer.human, waiting: answer.waiting, taken: answer.taken, canceled: answer.canceled, later: answer.later, nothing: answer.nothing, skipped: lines.skipped, ignored: screens.ignored }
+  const done = { schema: 1, verdict: answer.verdict, of, at: new Date().toISOString(), batch, spec: here(run.spec), read, counts: { issues: issues.length, spec: lines.items.length, screens: screens.compared }, open: answer.open.map(({ track, ...x }) => x), human: answer.human, waiting: answer.waiting, taken: answer.taken, canceled: answer.canceled, later: answer.later, nothing: answer.nothing, skipped: lines.skipped, ignored: screens.ignored }
   writeJson(out, done)
   if (o.json) console.log(JSON.stringify(done, null, 2))
   else console.log(report(done))

@@ -33,7 +33,7 @@ Take every entry of `items`, none left out. For each one, open the code that doe
 | `nothing` | Only for an entry marked `loose`: prose beside a list, or a section of no known kind. It asks for nothing that could be built: a remark, a date, a lead-in. | `why`, in a full sentence |
 | `open` | Anything else: missing, partial, behind a flag nobody turns on, reachable by no one, a stub. | `why`: what is missing, and where it should be |
 
-- **Evidence** is a list of `path:line`, each path from its checkout's root. Cite the line that does the thing, and the test that would fail without it when there is one. Never cite the spec or a comment for `done`. A script opens each one. It refuses a line that does not exist, a file outside the checkouts, and the spec itself.
+- **Evidence** is a list of `path:line`, each path from its checkout's root. Cite the line that does the thing, and the test that would fail without it when there is one. Never cite the spec or a comment for `done`. A script opens each one. It refuses a line that does not exist, and a file outside the checkouts, such as a package or an old worktree. It refuses what only says what to build, in any copy: the spec, the plan, the design, the prototype.
 - **A line with several parts** is `done` when every part is. Otherwise it is `open`, and `why` names the missing part.
 - **A line about what must not happen** is `done` with the check that prevents it, or the test that pins it.
 - **A line about something shown** is judged in the code and in `match.json`. A screen whose verdict is not `match` is listed on its own: do not repeat it here.
@@ -63,7 +63,7 @@ Report each one that gives a wrong result, or leaves the user stuck, in `found`:
 
 - Only inside what the spec builds. A new idea is not a missing case.
 - Only what you saw in the code. "It might" is not a finding.
-- Read `leftovers` in `ledger.json` first. Never report again, in other words, what is there.
+- Read `leftovers` in `ledger.json` first. Never report again, in other words, what is there. One exception: its issue was built, and the case is still there. Report it again with the same title and the same `where`.
 
 ## Write your answers
 
@@ -81,7 +81,7 @@ Report each one that gives a wrong result, or leaves the user stuck, in `found`:
 }
 ```
 
-On a second dispatch, keep the answers already there. Replace only the ids you were sent. When the whole list changed, answer it all again, with its new `of`.
+On a second dispatch, keep the answers already there. Replace only the ids you were sent. When the whole list changed, or a new batch ran, answer it all again, with its new `of`. `found` then starts empty.
 
 Before you return, read the file back. Every id of `items` and every key of `leftovers` has one answer.
 

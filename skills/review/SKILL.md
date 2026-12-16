@@ -78,6 +78,7 @@ It compares each artboard with the app's picture, pixel by pixel. It leaves out 
 | `differs` | Parts of it are not. | A major for each part, below. |
 | `size` | The artboard is drawn for another screen size. | A minor on the design: draw it at the captured device's size. |
 | `not-captured` | The state was not captured, or the design names none. | A major until it is captured, or the design is corrected. |
+| `broken` | The app has the state, and its capture failed with the error it names. | A major: the state crashes, or never settles. |
 | `not-drawn` | The artboard cannot be drawn offline. | Read it from its markup, never skip it. |
 
 For each screen that differs, the spec hawk looks at the three pictures and names what is wrong in the app's terms:

@@ -378,7 +378,7 @@ Report:
 - `advisoryNotes`: what a person still has to look at. That is a minor or nit the three fix rounds could not clear, a repeated footprint precheck, or a harness finding. Every other finding was fixed, so an empty list is the normal outcome;
 - `humanChecks`: the steps only a person can do, which hydration took out of the issues it built. Put each one in the project's one `grimoire:human-test` issue, which blocks nothing. Create it when there is none;
 - `humanIssues`: the open issues a person tests. Name them: they are the user's to do;
-- `deferred`: the issues the run put off, with why. What depends on one waits, unless only a person's steps were left in it;
+- `deferred`: the issues the run put off, with why. What depends on one waits, unless only a person's steps were left in it (`person: true`);
 - `followUps`: minor or nit findings on code the change does not touch, and harness findings the learning step did not fix (tagged `harness`). File them right after the run, with no approval step, as the pipeline runs unattended. In a factory run, the factory files them instead (its "Is it done?"), and builds them in its next batch:
   1. Look for each one first. A resumed run, or a second read-back of the same result, carries the same follow-ups again. Search the tracker's open issues and the PR's comments for one with the same `where` and issue text.
   2. A match is already filed: skip it, and name the existing issue instead.

@@ -23,8 +23,8 @@ import { DesignError } from './pack.ts'
 import { RENDER_FILE } from './render.ts'
 import type { RenderCause, RenderResult } from './render.ts'
 
-/** What was built of a state: its picture in the capture, else why there is none. */
-export type Built = { app: string | null; platform: string | null; state: string | null; image: string | null; size: { width: number; height: number } | null; missing: string | null }
+/** What was built of a state: its picture in the capture, else why there is none. `failed`: the app has that state, and its capture ended on an error, or is in quarantine. */
+export type Built = { app: string | null; platform: string | null; state: string | null; image: string | null; size: { width: number; height: number } | null; missing: string | null; failed?: true }
 export type Designed = { png: string | null; size: { width: number; height: number } | null; cause: RenderCause | null }
 export type Pair = { file: string; title: string | null; role: Role; state: string | null; route: string | null; designed: Designed; today: string | null; built: Built | null }
 export type PairResult = { schema: 1; folder: string; canvas: string | null; boards: Pair[]; states: { app: string; platform: string | null; ids: string[] }[] }
@@ -130,7 +130,7 @@ export function pairDesign(folderArg: string, { hub = null, render = null }: { h
     const story = list.find((entry) => entry.id === id && (platform === null || entry.platform === platform))
     if (story === undefined) return none(`the capture holds no state ${id}${platform === null ? '' : ` on ${platform}`}: it was never captured, or it no longer exists`, at)
     const where = { ...at, platform: story.platform }
-    if (story.status !== 'captured' || story.image === null) return none(`its capture ${story.status === 'captured' ? 'recorded no picture' : `is ${story.status}${story.failure === null ? '' : `: ${story.failure}`}`}`, where)
+    if (story.status !== 'captured' || story.image === null) return none(`its capture ${story.status === 'captured' ? 'recorded no picture' : `is ${story.status}${story.failure === null ? '' : `: ${story.failure}`}`}`, { ...where, ...(story.status === 'captured' ? {} : { failed: true as const }) })
     const dir = (dirs as Map<string, string>).get(app) as string
     const image = join(dir, 'images', `${story.image.hash}.png`)
     if (!existsSync(image)) return none(`its picture ${story.image.hash}.png is not in ${join(dir, 'images')}`, where)

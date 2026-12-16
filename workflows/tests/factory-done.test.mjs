@@ -95,6 +95,7 @@ const implOf = (p) => p.slice(p.indexOf('## Screens'))
   eq(result.blocked, [], 'nothing waits for a person')
   eq(result.humanIssues, [{ id: 'PROJ-9', title: 'Test it on a phone', repo: 'api' }], 'the result lists it apart')
   const view = await run('H-1b · the preview', [T('PROJ-1')], happy, { args: ARGS({ execute: false }), index })
+  eq(view.result.inputs, { specPath: INPUTS.specPath, planPath: INPUTS.planPath, project: INPUTS.project, designPath: null }, 'and it says what it was asked to build')
   eq([view.result.stillToBuild.map((i) => i.id), view.result.humanIssues.map((i) => i.id)], [['PROJ-1', 'PROJ-2'], ['PROJ-9']], 'neither does the estimate count it')
 }
 
@@ -109,7 +110,7 @@ const implOf = (p) => p.slice(p.indexOf('## Screens'))
   const { result, logs, labels } = await run('H-2b · an issue that is nothing else', [T('PROJ-1', { deferred: true, deferredReason: 'a person accepts the terms', humanChecks: ['Accept the store’s terms'] }), T('PROJ-2', { dependsOn: ['PROJ-1'] })], happy, { args: ARGS() })
   ok(!labels.includes('impl:PROJ-1'), 'it is not built')
   eq([result.done.map((d) => d.id), result.blocked], [['PROJ-2'], []], 'what depends on it is')
-  eq([result.deferred.map((d) => d.id), result.humanChecks.map((h) => h.check)], [['PROJ-1'], ['Accept the store’s terms']], 'both are said')
+  eq([result.deferred, result.humanChecks.map((h) => h.check)], [[{ id: 'PROJ-1', repo: 'api', reason: 'a person accepts the terms', person: true }], ['Accept the store’s terms']], 'both are said, and that nothing else is left in it')
   ok(logs.some((l) => /PROJ-1: .*only a person.*PROJ-2|PROJ-1: .*only a person/.test(l)), 'with why')
 }
 {
@@ -125,7 +126,18 @@ const implOf = (p) => p.slice(p.indexOf('## Screens'))
     return happy(label, p, o, calls)
   }
   const { result } = await run('H-2d · a replan that finds only a person’s step', [T('PROJ-1'), T('PROJ-2', { dependsOn: ['PROJ-1'] })], respond, { args: ARGS() })
-  eq([result.done.map((d) => d.id), result.halt, result.humanChecks.map((h) => h.check)], [['PROJ-2'], null, ['Sign the form']], 'what waited for it runs, and the run ends')
+  eq([result.done.map((d) => d.id), result.halt, result.humanChecks.map((h) => h.check), result.deferred[0].person], [['PROJ-2'], null, ['Sign the form'], true], 'what waited for it runs, and the run ends')
+}
+{
+  // a person's step was noted in it first, and then its own work was put off: it is no person's issue
+  let n = 0
+  const respond = (label, p, o, calls) => {
+    if (label === 'impl:PROJ-1' && n++ === 0) return { status: 'BLOCKED', summary: 'x', concerns: 'the bank has no API yet' }
+    if (label.startsWith('replan')) return { decision: 'REVISE', reason: 'needs the API', cause: 'code', learnings: [], tasks: [T('PROJ-1', { deferred: true, deferredReason: 'the bank has no API yet' })] }
+    return happy(label, p, o, calls)
+  }
+  const { result } = await run('H-2e · a person’s step, and work that cannot be done', [T('PROJ-1', { humanChecks: ['Pay once'] }), T('PROJ-2', { dependsOn: ['PROJ-1'] })], respond, { args: ARGS() })
+  eq([result.deferred, result.humanChecks.map((h) => h.check), result.blocked.map((b) => b.id)], [[{ id: 'PROJ-1', repo: 'api', reason: 'the bank has no API yet' }], ['Pay once'], ['PROJ-2']], 'it is put off for its own work, and what depends on it waits')
 }
 
 // ══════════════ N-1 · a batch with nothing left to run still has a result to check ══════════════
