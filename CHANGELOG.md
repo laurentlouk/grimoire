@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.127.3 — A discrepancy hydration can build in spite of no longer halts the run
+
+A hydrator found that an issue named a delta change the delta file did not hold. It said so, and said the task could proceed. Its only field for saying it was `inputProblems`, and any entry there stops the run: 2 tasks were done and 12 never ran. The halt had no kind either, so the logs listed it as `unclassified`, with no resume step (#299).
+
+- **Hydration has two channels.** `inputProblems` still stops the run, and is for what cannot be built before a person decides: an issue that contradicts the plan or spec, or one that cannot be fetched. The new `inputNotes` is for a discrepancy that leaves what to build clear (`workflows/orchestrate-loop.js`, `workflows/briefs/hydrate.md`).
+  - The brief gives one question to choose by: can the task be built before a person decides something? A change the delta does not hold is a note, and is never invented in `deltaChanges`.
+  - Each note is logged, journaled once (`hydrate-note`) and returned in `hydrationNotes`. The orchestrate skill reports them, so the artifact gets corrected.
+- **A halt on input problems has a kind, `input`,** in the result, the journal, `run.json` and the live snapshot (`scripts/live.mjs`). The PR's status comment says what to settle first, and the orchestrate skill how to resume.
+
+Tests: `workflows/tests/hydration-input.test.mjs` (a note, a problem, both, a note from a prefetch and from the early hydration, malformed notes) and a case in `scripts/live.test.mjs`, red on 0.127.2's code.
+
 ## 0.127.2 — Sigma's gate takes `--accept` for a file someone read and found to draw nothing
 
 The gate captures an app whole when a PR changes a file no state reaches that may still change what renders. On a React Native app, a PR added a mobile-data popup to its voice assistant. It also changed the assistant's route, which no state captures (the screen is kept on its stories), a hook and a context only that route imports, and the speech module's Swift, Kotlin and Rust. So the gate captured 1,030 states on each platform, an hour each, where the PR reached a few dozen. A one-line fix to that route, in another PR, did the same.

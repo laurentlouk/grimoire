@@ -771,7 +771,7 @@ flowchart TB
     envq -- "ok · or its re-check passed (transient)" --> replan["REPLANNER — A* from CURRENT state\nrevised tasks re-enter the DAG fully specified\nnever requeues into a fenced repo\ncause: code spends a replan · harness free up to maxReplans"]
     envq -- "fails its re-check too · no replan spent" --> halt
     replan -- "REVISE" --> disp
-    replan -- "HALT (reason) · cause: environment" --> halt["HALT — kind: environment · wedged · harness · budget · or none\npush what landed · open the draft PR if missing (shipOnHalt)\nSTATUS COMMENT: reason · landed / open · what to fix · how to resume\na PR out of draft: the status comment only"]
+    replan -- "HALT (reason) · cause: environment" --> halt["HALT — kind: environment · wedged · harness · budget · input · or none\npush what landed · open the draft PR if missing (shipOnHalt)\nSTATUS COMMENT: reason · landed / open · what to fix · how to resume\na PR out of draft: the status comment only"]
     disp -- "QUIESCENT: only WEDGED writers left" --> halt
     halt --> ledger
     disp -- "QUIESCENT: project DRAINED" --> final["ONE FINAL WAVE — environment check, then terminal slots,\nrepos in PARALLEL: sweep → (SYNC) → gate → the draft PR marked READY → seal\ndiagram below"]
@@ -780,7 +780,7 @@ flowchart TB
     check --> ledger["LEDGER — cheap, own worktree\nruns/&lt;date&gt;-&lt;project&gt;.json · every execute run"]
     ledger -- "ready PRs exist · something to learn" --> cry["LEARNING STEP — handed back (harness.next)\n/grimoire:orchestrate launches it after the run, in its own worktree\nthe crystallize skill over the run's logs + every PR + ledger\nskills · memory · docs → ONE PR"]
     ledger -- "no ready PR" --> summary
-    cry --> summary["SUMMARY — PRs · draftPrs · shipped · blocked · absorbed · resumedLanded ·\nadvisoryNotes · followUps · ungatedRepos · environment · guardChecks · reviewStats ·\ncontextResolves · replans + learnings · halt + kind"]
+    cry --> summary["SUMMARY — PRs · draftPrs · shipped · blocked · absorbed · resumedLanded ·\nadvisoryNotes · followUps · ungatedRepos · environment · guardChecks · reviewStats ·\ncontextResolves · replans + learnings · halt + kind · hydrationNotes"]
 ```
 
 Replans, terminal slots and halts happen **only at quiescence**: nothing in flight, or nothing
@@ -2061,6 +2061,11 @@ reference (`$NPM_TOKEN`, `<file`) is not a value, and is kept.
   delta step wrote. From 0.33.0 it also has `where`, `run-branch` or `in-place`, and `commit`, the
   commit that recorded them on the run branch.
 
+**From 0.127.3:**
+
+- `hydrate-note` (`{label, note}`): a discrepancy hydration reported in `inputNotes`, once each.
+  The run goes on.
+
 Each event carries a `seq` (a resumed session continues the checkpoint's; one without a
 checkpoint starts at 1), the cumulative output tokens `tok`, and its fields (reasons included).
 
@@ -2337,7 +2342,13 @@ The result holds these fields.
     three quick deaths in a row, the replanner dying, or a replanner that halted on a harness
     cause;
   - `'budget'` is the cost cap, the output-token cap or the floor (the reason names which);
-  - the rest (replan budget exhausted, a replanner's code-cause HALT, input problems) have none.
+  - `'input'` is hydration's `inputProblems`: an issue that contradicts the plan or spec, or that
+    cannot be fetched. Correct the artifact the reason names, then resume by state: what is left is
+    hydrated again;
+  - the rest (replan budget exhausted, a replanner's code-cause HALT) have none.
+- `hydrationNotes`: hydration's `inputNotes`, the discrepancies between the issues, the plan, the
+  spec and the delta it could build in spite of. They never halt the run. A resumed run's result
+  holds its own session's only: the earlier ones are in the journal (`hydrate-note`).
 - `contextResolves`: every `NEEDS_CONTEXT` question, who answered it, which escalated. A high
   count means the spec was underspecified: take it back to `roast`.
 - `guardChecks`, `reviewStats`, `precheckStats`, `overturnedFindings`.

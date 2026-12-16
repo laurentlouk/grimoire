@@ -270,6 +270,11 @@ try {
   ok(s2.json.run.cost.output === 900000 && s2.json.run.cost.effective === null && s2.json.run.cost.isCovered === false, 'output from run.end; no transcripts on this machine: effective null, not covered')
   ok(s2.json.briefing === null && s2.json.watch.mode === 'shadow' && s2.json.watch.flags.length === 0, 'no briefing; the watch in its default mode, nothing flagged')
   ok(!CANARY_RE.test(s2.stdout), 'canary: the halt reason never prints')
+  const PI = join(TMP, 'input-halt')
+  writeRun(PI, 'R', { run: { startedAt: ago(3 * HOUR), updatedAt: ago(1 * HOUR), status: 'halted' }, at: Date.now() - HOUR,
+    events: [start(), { type: 'hydrate-note', label: 'hydrate:w1', note: CANARY }, { type: 'halt', reason: `hydration found input problems: ${CANARY}`, kind: 'input' }] })
+  const si = run(PI)
+  ok(si.json.run.haltReason === 'input' && si.json.run.recent[0].text === 'halt · input' && !CANARY_RE.test(si.stdout), `a halt on hydration's input problems reads input, its note and reason never print (${si.json.run.haltReason})`)
 
   // ── a closed run ──────────────────────────────────────────────────────────
   const P3 = join(TMP, 'closed')

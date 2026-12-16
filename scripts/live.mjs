@@ -80,7 +80,7 @@ const READ_WITHIN_H = Math.max(STALE_HOURS, ENDED_WITHIN_H) + 1 // run dirs olde
 const LANDED_SET = new Set(LANDED)
 const SLOT = /:(final|gate)$/ // a repo's terminal and gate slots: no plan task
 const FLAG_ACTIONS = new Set(['redirect', 'block', 'would-redirect', 'would-block'])
-const HALT_KINDS = new Set(['environment', 'wedged', 'harness'])
+const HALT_KINDS = new Set(['environment', 'wedged', 'harness', 'input'])
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
