@@ -166,6 +166,25 @@ The one exception: a finding said that test was wrong, or asked for the behaviou
 
 The loop does this with a fact sheet of the fix diff (`workflows/briefs/guard.md`).
 
+The same holds for the first build: a test that was there before the change and proves less after it is a blocker, unless the issue or the spec asks for the new behaviour.
+
+## Do the changed tests fail without the change?
+
+A test that passes with and without the change proves nothing about it. On the first review, check it once:
+
+```bash
+node <plugin root>/scripts/red-proof.mjs --repo <checkout> --from <base sha> --head <head sha> \
+  --worktree .worktrees/review-red --test '<the command that runs only the changed tests>'
+```
+
+It works in a worktree of its own, which it removes. Add `--setup '<command>'` when a fresh worktree needs its dependencies first. Its first line is the state:
+
+- `red`: they fail without the change. Read the printed failure: a wrong value is proof. A missing name or file says only that the code is new.
+- `green`: they also pass without it. Read the changed tests, and raise the one that would pass whatever the code does. When the `skips:` line is there, check first that they ran at all.
+- Anything else: no proof either way. Say so in the review.
+
+It is evidence, never a failed review by itself. The loop does the same and counts it (`redProof` in its result).
+
 ## On PASS
 
 The PR is ready once every review thread on it, from bots and humans alike, has an explicit resolution:

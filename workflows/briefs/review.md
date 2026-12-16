@@ -127,6 +127,32 @@ The one exception: one of the findings the fix answered (listed under the comman
 
 A rename or a split that keeps the check is not a weakening. A fix must make the code meet its tests, never the reverse.
 
+## Did the change weaken an existing test?
+
+Only when your header has that section. Then you are the one reviewer of this round who judges it, whatever your lens. Run it once and judge each candidate by the rule above, for the whole change instead of a fix.
+
+A test that existed before the change and proves less after it is a **blocker** (`class: weakened-test`) at its `path:line`. A removed line keeps its line before the change; say so in the issue.
+
+The one exception: the task or the spec asks for the behaviour the new expectation encodes, or for the code under test to go.
+
+## Do the changed tests fail without the change?
+
+Only when your header has that section. Run its command once. It runs the changed tests at the head, then again with the old source put back. Then return `redProof`, with the `result` and one sentence of `reason`:
+
+| The command's first line | `result` |
+| --- | --- |
+| `red`, and the printed failure is about behaviour: a wrong value, a missing error, a missing element | `red` |
+| `red`, and the old source only fails to load or compile: a name, a file or a module that did not exist | `new-code` |
+| `red`, for a reason that has nothing to do with the change: a port taken, a file the worktree lacks | `not-run` |
+| `green` | `green` |
+| `green`, and its `skips:` line is right: the changed tests did not run | `not-run` |
+| `timeout` | `timeout` |
+| `head-red`, `no-tests`, `no-source`, `not-run`, or the command printed none of these | `not-run` |
+
+- **Never raise a finding from it alone.** It is counted in the run's result, and gates nothing.
+- **A `green` tells you where to look.** Read the changed tests. One that would pass whatever the code does is a finding on its own evidence, cited in the test, as it is without this command.
+- **Do not repair a command that fails,** and do not run it twice.
+
 ## Terminal sweep: read by lens
 
 In the terminal stage, the subject is the whole integrated branch. Do not read it in full:
@@ -142,6 +168,6 @@ A finding on a harness file, of any severity (the loop's `grimoire.config.json`,
 
 ## What to return
 
-Return PASS/FAIL with findings (`path:line`, severity, class, check, and `outsideChange` when it applies). `path` is repo-relative, as `git diff` prints it, never an absolute local path.
+Return PASS/FAIL with findings (`path:line`, severity, class, check, and `outsideChange` when it applies), and `redProof` when your header asks for it. `path` is repo-relative, as `git diff` prints it, never an absolute local path.
 
 You are read-only: you diagnose, you do not fix.

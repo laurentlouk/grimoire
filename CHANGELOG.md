@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.128.0 — The review checks that a change's tests fail without the change
+
+An implementer is told to write its test first and watch it fail. Nothing checked that it did, and a test that passes with and without the change proves nothing about it. The review now runs the changed tests with the old source put back, and counts what it finds. It gates nothing yet: the counts will say whether it should.
+
+- **`scripts/red-proof.mjs`** runs one command twice in a worktree of its own: at the head, where it must pass, then with every other file of the change put back, where it should fail. It prints a state, what it rests on and the last lines of the output. It stops at 240 s with whatever the command started, and always removes its worktree.
+  - It tells a proof from what only looks like one: a command that fails at the head too, a change with no test or no source, and tests that skipped themselves.
+- **In the loop,** the implementer returns `focusedTest`, the one command that runs the tests it changed. One reviewer of the first quality round runs the proof and returns `redProof` (`workflows/briefs/review.md`). The run's result, its ledger and its journal hold the counts, and each task whose tests proved nothing with why. No agent is added. `{redProof: false}` turns it off.
+  - A failure on a name or file that did not exist yet is counted apart (`newCode`): it says the code is new, not that the test is good.
+  - A repository whose proof timed out is not asked again in that run.
+- **A first build that weakened a test is caught.** The list of removed assertions, deleted test files and added skips was made for a fix's diff only. The same reviewer now gets it for the whole change.
+- **In a session,** the `review` skill runs the same script.
+
+Tests: `scripts/red-proof.test.mjs` (real repositories: red, green, skipped, deleted and renamed files, a hang, a stop half-way, a worktree path that holds someone's work) and `workflows/tests/red-proof.test.mjs`, red on 0.127.3's code.
+
 ## 0.127.3 — A discrepancy hydration can build in spite of no longer halts the run
 
 A hydrator found that an issue named a delta change the delta file did not hold. It said so, and said the task could proceed. Its only field for saying it was `inputProblems`, and any entry there stops the run: 2 tasks were done and 12 never ran. The halt had no kind either, so the logs listed it as `unclassified`, with no resume step (#299).

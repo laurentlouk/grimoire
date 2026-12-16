@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "spec": "docs/specs/2026-12-16-red-proof-design.md",
+  "data": [],
+  "architecture": [],
+  "reach": [
+    {
+      "id": "R1",
+      "target": "file:workflows/orchestrate-loop.js",
+      "disposition": "change",
+      "why": "D4-D7, D9, D10: focusedTest, buildTestsBlock, noteRedProof, the result, the ledger and the summary line.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R2",
+      "target": "file:scripts/red-proof.mjs",
+      "disposition": "change",
+      "why": "D1-D3, D8, D9: the new script.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R3",
+      "target": "file:workflows/briefs/implement.md",
+      "disposition": "change",
+      "why": "D4: what focusedTest is.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R4",
+      "target": "file:workflows/briefs/review.md",
+      "disposition": "change",
+      "why": "D6, D7, D10: how to read both sections.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R5",
+      "target": "file:workflows/README.md",
+      "disposition": "change",
+      "why": "The option, the result, the limits.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R6",
+      "target": "file:skills/review/SKILL.md",
+      "disposition": "change",
+      "why": "The same check in a session.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R7",
+      "target": "file:skills/tdd/SKILL.md",
+      "disposition": "change",
+      "why": "Watch it fail for the reason you expect.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R8",
+      "target": "file:skills/orchestrate/SKILL.md",
+      "disposition": "change",
+      "why": "Reports redProof from the result.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R9",
+      "target": "file:workflows/briefs/guard.md",
+      "disposition": "unaffected",
+      "why": "The guard reads a fix's diff under its own heading, which did not change.",
+      "origin": "planned"
+    },
+    {
+      "id": "R10",
+      "target": "file:scripts/render-logs.mjs",
+      "disposition": "unaffected",
+      "why": "Prints an event type it does not know as its fields.",
+      "origin": "planned"
+    },
+    {
+      "id": "R11",
+      "target": "file:scripts/live.mjs",
+      "disposition": "unaffected",
+      "why": "Maps only the event types it names; red-proof is not a step of a task.",
+      "origin": "planned"
+    },
+    {
+      "id": "R12",
+      "target": "file:src/reel/facts-out.ts",
+      "disposition": "unaffected",
+      "why": "Reads only the event types it lists.",
+      "origin": "planned"
+    }
+  ]
+}

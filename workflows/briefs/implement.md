@@ -55,6 +55,10 @@ Consult them BEFORE returning NEEDS_CONTEXT. Most "what should this do?" questio
   - `startSha`: `git rev-parse HEAD` on your branch BEFORE your first change. For a merge or integration task, the branch head before you merged;
   - `commits`: the SHAs you created, oldest first (SHAs, not messages);
   - `headSha`: `git rev-parse HEAD`.
+- **Report the command that runs your tests** in `focusedTest`. A reviewer runs it on your head, then with the old source put back, to see your tests fail without the change.
+  - ONE command line, run from the repo root, for only the test files this task added or changed: `npx vitest run tests/cart.test.ts`. In a fix round, still the whole task's.
+  - It must run in a fresh worktree: no absolute path into your checkout, no server you started by hand.
+  - Leave it empty when the task changed no test, or when nothing short of a gate command runs them.
 - **Never one shell wait past 4 minutes.** A Bash call is capped at 10 minutes, and your prompt cache expires after 5. The turn after a longer wait re-writes your whole context (in one week of runs, 60% of the loop's cache writes came from turns after such waits).
   - A command that fits in a few minutes runs in the foreground.
   - A longer one (a browser matrix, a long suite) runs in the background, logging to a file. Wait in chunks: `until grep -q '^EXIT=' <log> || [ $SECONDS -ge 240 ]; do sleep 15; done`, then read only the log's new lines.

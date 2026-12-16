@@ -309,6 +309,7 @@ repos keep running meanwhile. A result that arrives inside the window is used as
 | `precheck` | `true` | the haiku structural check between implementer and panel (`false` disables) |
 | `maxPrecheckFixes` | `1` | fix dispatches a precheck FAIL may buy before the task fails as `PRECHECK_FAILED` |
 | `verifyFindings` | `true` | verify each gating finding against the code before a fix is bought (`false` disables) |
+| `redProof` | `true` | one reviewer runs the changed tests again with the old source put back, and the result is counted, never gated (`false` disables) |
 | `finalCheck` | `null` | `{repos:[…], prompt, agentType?}` — one read-only cross-repo check when every named repo landed work (e.g. API-contract drift between a client and its server) |
 
 **`reviewParallel`** values:
@@ -948,6 +949,25 @@ project end, over the whole run branch. Implementation never pays a gate.
 the full panel. After a fix, one cheap agent reads the fix's own diff and either passes the
 stage or sends it back to the panel. It is binary on purpose: finding *new* defects stays the
 panel's job.
+
+**Do the changed tests fail without the change?** An implementer is told to watch its test fail
+first, and only its word says it did. So it returns `focusedTest`, the one command that runs the
+tests it changed. One reviewer of the first quality round (break-it, else the spec hawk, else the
+first lens) runs `scripts/red-proof.mjs` with it. In a worktree of its own, the script:
+
+1. runs the command at the head, which must pass;
+2. puts every other file of the change back to how it was;
+3. runs the command again, which should now fail.
+
+The reviewer returns `redProof`, and the engine counts it and journals a `red-proof` event. Nothing
+gates on it. What it cannot show:
+
+- A command going red says at least one changed test needs the change, not that each one does.
+- Tests kept inside a source file cannot be set apart from it: not run.
+- A repository whose proof timed out (240 s for the setup and both runs) is not asked again in that run.
+
+The same reviewer gets the fact sheet below for the whole change, so a first build that loosened a
+test that was already there is caught too.
 
 **A fix must not weaken a test.** Loosening the test that exposed a finding is the cheapest
 way to make the finding go away. And the whole-task diff a re-review reads cannot show it: a
@@ -2352,6 +2372,8 @@ The result holds these fields.
 - `contextResolves`: every `NEEDS_CONTEXT` question, who answered it, which escalated. A high
   count means the spec was underspecified: take it back to `roast`.
 - `guardChecks`, `reviewStats`, `precheckStats`, `overturnedFindings`.
+- `redProof` (`{red, newCode, green, timeout, notRun, tasks}`): whether each task's changed tests
+  fail without its change. `tasks` lists each `{task, repo, result, reason}` that proved nothing.
 - `routing`: picks by agent and model, fallbacks, escalations.
 - `claimedElsewhere`, `claimsReleased`, `meta`.
 - `telemetry`:
