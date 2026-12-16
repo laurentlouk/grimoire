@@ -39,7 +39,7 @@ console.log('\n── what counts as a test file')
 {
   for (const f of ['tests/a.js', 'src/a.test.ts', 'src/calc_test.go', 'test_old.py', 'cypress/e2e/login.cy.ts', 'src/test/java/FlowTest.java', 'app/tests.py', 'conftest.py', 'tests/fixtures/shot.png', 'src/__tests__/a.tsx', 'vitest.config.ts', 'jest.setup.js', 'playwright.config.ts', 'pkg/testdata/a.golden', 'src/__fixtures__/a.json', 'src/__mocks__/db.ts', 'src/__snapshots__/a.ts.snap', 'internal/testutil/db.go'])
     ok(isTestFile(f), `${f}: a test file, or what runs the tests`)
-  for (const f of ['src/app.js', 'src/latest.ts', 'docs/specs/plan.md', 'tests/README.md', 'src/contest.py', 'vite.config.ts', 'package.json', 'src/features/fixtures/seed.ts'])
+  for (const f of ['src/app.js', 'src/latest.ts', 'docs/specs/plan.md', 'tests/README.md', 'src/contest.py', 'vite.config.ts', 'package.json', 'src/features/fixtures/seed.ts', 'docs/specs/plan.delta.json', 'docs/specs/plan.design/Main.dc.html'])
     ok(!isTestFile(f), `${f}: not one`)
 }
 

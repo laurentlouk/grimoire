@@ -36,7 +36,7 @@ const LISTED = 12
 // what a test reads: the runner's configuration, fixtures, mocks, snapshots. Put back with the source, one
 // of those would fail the test for a reason that has nothing to do with the change.
 const TEST_PATH = /(^|\/)(tests?|Tests?|__tests__|specs?|testing|e2e)\/|(^|\/)tests?[.][^/]*$|(^|\/)test_[^/]*$|(^|\/)conftest[.]py$|_test[.][^/]*$|[.](test|spec|cy)[.][^/]*$|_spec[.][^/]*$|(Tests?|Spec|[a-z0-9]IT)[.][^/]*$/
-const TEST_DOC = /[.](md|mdx|rst|txt|adoc)$/
+const TEST_DOC = /[.](md|mdx|rst|txt|adoc)$|(^|\/)docs\// // docs/specs/ holds designs, not tests
 const TEST_SUPPORT = /(^|\/)(testdata|testutils?|__fixtures__|__mocks__|__snapshots__)\/|[.](snap|golden)$|(^|\/)(vitest|jest|playwright|cypress|karma|ava)[.](config|setup|workspace)[.][^/]*$|(^|\/)[.]mocharc[.][^/]*$|(^|\/)pytest[.]ini$/
 export const isTestFile = (file) => (TEST_PATH.test(file) && !TEST_DOC.test(file)) || TEST_SUPPORT.test(file)
 
