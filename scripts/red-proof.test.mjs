@@ -37,9 +37,9 @@ const RUN = 'node tests/sum.test.mjs'
 
 console.log('\n── what counts as a test file')
 {
-  for (const f of ['tests/a.js', 'src/a.test.ts', 'src/calc_test.go', 'test_old.py', 'cypress/e2e/login.cy.ts', 'src/test/java/FlowTest.java', 'app/tests.py', 'conftest.py', 'tests/fixtures/shot.png', 'src/__tests__/a.tsx', 'vitest.config.ts', 'jest.setup.js', 'playwright.config.ts'])
+  for (const f of ['tests/a.js', 'src/a.test.ts', 'src/calc_test.go', 'test_old.py', 'cypress/e2e/login.cy.ts', 'src/test/java/FlowTest.java', 'app/tests.py', 'conftest.py', 'tests/fixtures/shot.png', 'src/__tests__/a.tsx', 'vitest.config.ts', 'jest.setup.js', 'playwright.config.ts', 'pkg/testdata/a.golden', 'src/__fixtures__/a.json', 'src/__mocks__/db.ts', 'src/__snapshots__/a.ts.snap', 'internal/testutil/db.go'])
     ok(isTestFile(f), `${f}: a test file, or what runs the tests`)
-  for (const f of ['src/app.js', 'src/latest.ts', 'docs/specs/plan.md', 'tests/README.md', 'src/contest.py', 'vite.config.ts', 'package.json'])
+  for (const f of ['src/app.js', 'src/latest.ts', 'docs/specs/plan.md', 'tests/README.md', 'src/contest.py', 'vite.config.ts', 'package.json', 'src/features/fixtures/seed.ts'])
     ok(!isTestFile(f), `${f}: not one`)
 }
 
@@ -51,7 +51,7 @@ console.log('\n── red: the new test fails without the change')
   const p = proof(r, a, b, RUN)
   eq([p.status, state(p)], [0, 'red'], 'the state is red, and the command exits 0')
   ok(/Reduce of empty array/.test(p.stdout), "the old source's failure is printed, so a reader can judge why it failed")
-  ok(/tests\/sum\.test\.mjs/.test(p.stdout) && /src\/sum\.mjs/.test(p.stdout), 'it names the tests kept and the source put back')
+  ok(/tests\/sum\.test\.mjs/.test(p.stdout) && /src\/sum\.mjs/.test(p.stdout), 'it names the changed tests and the source put back')
   ok(clean(r), 'its worktree is gone and the checkout is untouched')
   eq(state(proof(r, `${b}^`, b, RUN)), 'red', 'a range written <sha>^ works')
 }
@@ -107,7 +107,9 @@ console.log('\n── not red on the old source alone: the command must pass at 
   const r = repo()
   const a = r.commit({ 'src/sum.mjs': SUM, 'tests/sum.test.mjs': test('') })
   const b = r.commit({ 'src/sum.mjs': FIXED, 'tests/sum.test.mjs': test('assert.equal(sum([]), 1)') })
-  eq(state(proof(r, a, b, RUN)), 'head-red', 'a test that fails at the head: no proof either way')
+  const p = proof(r, a, b, RUN)
+  eq(state(p), 'head-red', 'a test that fails at the head: no proof either way')
+  ok(!/put back/.test(p.stdout), 'and it does not say the old source was put back')
   eq(state(proof(r, a, b, 'no-such-command-at-all')), 'head-red', 'nor does a command that cannot run')
 }
 
@@ -136,16 +138,53 @@ console.log('\n── the worktree: set up, reused, and removed when the proof i
   const p = proof(r, a, b, `test -f dep && ${RUN}`, setup(`touch ${wt}/dep`))
   eq(state(p), 'red', 'the setup ran before the command')
   eq(state(proof(r, a, b, RUN, setup('exit 3'))), 'not-run', 'a setup that fails: not run, never a red')
-  r.git('worktree', 'add', '-q', '--detach', '.worktrees/review-x-red', a)
-  writeFileSync(join(wt, 'src/sum.mjs'), 'left behind')
-  eq(state(proof(r, a, b, RUN)), 'red', 'a worktree an earlier, killed proof left is taken over')
-  ok(clean(r), 'and removed')
-
-  const child = spawn(process.execPath, args(r, a, b, 'touch started; sleep 60'), { env: ENV, cwd: r.dir })
-  for (let i = 0; i < 100 && !existsSync(join(wt, 'started')); i++) await new Promise((res) => setTimeout(res, 100))
-  child.kill('SIGTERM')
-  await new Promise((res) => child.on('close', res))
+  const stop = async (signal) => {
+    const child = spawn(process.execPath, args(r, a, b, 'touch started; sleep 5'), { env: ENV, cwd: r.dir })
+    for (let i = 0; i < 100 && !existsSync(join(wt, 'started')); i++) await new Promise((res) => setTimeout(res, 100))
+    child.kill(signal)
+    await new Promise((res) => child.on('close', res))
+  }
+  await stop('SIGTERM')
   ok(clean(r), 'a proof stopped half-way (the Bash tool gave up) removes its worktree')
+  await stop('SIGKILL')
+  ok(existsSync(wt), 'one killed outright cannot')
+  eq(state(proof(r, a, b, RUN)), 'red', 'and the next proof takes its worktree over')
+  ok(clean(r), 'and removes it')
+  r.git('worktree', 'add', '-q', '--detach', wt, a)
+  rmSync(wt, { recursive: true })
+  eq(state(proof(r, a, b, RUN)), 'red', 'a folder deleted by hand, still registered with git: no obstacle')
+}
+
+console.log("\n── the caller's own checkout and environment")
+{
+  const r = repo()
+  const a = r.commit({ 'src/sum.mjs': SUM, 'tests/sum.test.mjs': '\n' })
+  const b = r.commit({ 'src/sum.mjs': FIXED, 'tests/sum.test.mjs': test('assert.equal(sum([]), 0)') })
+  writeFileSync(join(r.dir, 'staged.txt'), 'work in progress')
+  r.git('add', 'staged.txt')
+  const git = join(r.dir, '.git')
+  for (const env of [{ GIT_INDEX_FILE: join(git, 'index') }, { GIT_DIR: git, GIT_WORK_TREE: r.dir }]) {
+    const p = spawnSync(process.execPath, args(r, a, b, `${RUN} && test -z "$GIT_DIR$GIT_INDEX_FILE"`), { encoding: 'utf8', env: { ...ENV, ...env }, cwd: r.dir })
+    eq([state(p), r.git('status', '--porcelain')], ['red', 'A  staged.txt'], `run from a git hook (${Object.keys(env).join(', ')} set): the caller's index is untouched`)
+  }
+  const hooks = join(T, 'hooks')
+  mkdirSync(hooks)
+  writeFileSync(join(hooks, 'post-checkout'), `#!/bin/sh\ntouch '${join(T, 'hook-ran')}'\nexit 1\n`, { mode: 0o755 })
+  r.git('config', 'core.hooksPath', hooks)
+  eq([state(proof(r, a, b, RUN)), existsSync(join(T, 'hook-ran'))], ['red', false], "the repository's own git hooks do not run")
+}
+
+console.log('\n── a submodule the change added')
+{
+  const r = repo()
+  const a = r.commit({ 'src/sum.mjs': SUM, 'tests/sum.test.mjs': '\n' })
+  r.git('update-index', '--add', '--cacheinfo', `160000,${a},vendor/lib`)
+  mkdirSync(join(r.dir, 'vendor/lib'), { recursive: true })
+  r.commit({ 'src/sum.mjs': FIXED, 'tests/sum.test.mjs': test('assert.equal(sum([]), 0)') })
+  r.git('update-index', '--add', '--cacheinfo', `160000,${a},vendor/lib`)
+  r.git('commit', '-q', '--allow-empty', '-m', 'sub')
+  const p = proof(r, a, r.git('rev-parse', 'HEAD'), RUN)
+  eq([p.status, state(p)], [0, 'red'], 'its empty folder is taken out, and the proof goes on')
 }
 
 console.log('\n── refused')
@@ -159,6 +198,13 @@ console.log('\n── refused')
   eq([state(at('src')), existsSync(join(r.dir, 'src/sum.mjs'))], ['not-run', true], "a worktree path that is one of the repository's own folders: nothing is removed")
   r.git('worktree', 'add', '-q', '-b', 'lane', 'lane', a)
   eq([state(at('lane')), existsSync(join(r.dir, 'lane/src/sum.mjs'))], ['not-run', true], "an implementer's lane, on its branch: left alone")
+  r.git('worktree', 'add', '-q', '--detach', 'reading', a)
+  writeFileSync(join(r.dir, 'reading/notes.txt'), 'mine')
+  eq([state(at('reading')), existsSync(join(r.dir, 'reading/notes.txt'))], ['not-run', true], "someone's detached worktree: left alone")
+  spawnSync('git', ['clone', '-q', r.dir, join(r.dir, 'other')], { env: ENV })
+  spawnSync('git', ['-C', join(r.dir, 'other'), 'checkout', '-q', '--detach'], { env: ENV })
+  eq([state(at('other')), existsSync(join(r.dir, 'other/src/sum.mjs'))], ['not-run', true], 'another repository, detached too (a clone, a submodule): left alone')
+  for (const limit of ['0', 'x', '99999999999']) eq(proof(r, a, b, RUN, ['--limit', limit]).status, 2, `--limit ${limit}: refused`)
   const bad = spawnSync(process.execPath, [CLI, '--repo', r.dir], { encoding: 'utf8' })
   eq(bad.status, 2, 'a missing argument: exit 2, with the usage')
   eq(at('../../outside').status, 2, 'a worktree outside the repository: refused, nothing is removed there')

@@ -1481,7 +1481,7 @@ function buildTestsBlock(task, range, who) {
 ## Did the change weaken an existing test? Run this once, in one Bash call
 For the whole change (\`${from}..${head}\`), this lists the test files that existed before it and that it deleted, the assertions it removed from them (cited by their line before the change), and the skips or focus markers it added to them:
 ${testIntegrityCommand(task, from, head, 'change')}`
-  if (redProofSkip(task, range)) return sheet
+  if (task.proofSkipped) return sheet
   const path = shArg(repoAt(task.repo))
   const rel = `${WORKTREE_DIR}/review-${wtName(task)}-${who}-red`
   const wt = path === '.' ? rel : `${path}/${rel}`
@@ -7737,4 +7737,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 c349e8899a73fa93ee28673f03741b5d6f15768cf0b5f8fd46f4d6f52daad558 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 0dcf0581bbcd8da7118db6f4c09a6090a69157c726baa417acb0dbc5607e3905 · do not edit: scripts/build-engine.mjs

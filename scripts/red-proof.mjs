@@ -3,9 +3,9 @@
 // without the change proves nothing about it, and "I watched it fail" is only the author's word.
 //
 //   node scripts/red-proof.mjs --repo <checkout> --from <rev> --head <rev> --worktree <path under the repo>
-//                              --test '<command, from the repo root>' [--setup '<command>'] [--limit <seconds, 240>]
+//                              --test '<command, from the repo root>' [--setup '<command>'] [--limit <seconds, 240, at most 3600>]
 //
-// In a detached worktree of its own, removed at the end whatever happens:
+// In a detached worktree of its own, removed at the end (one left by a killed proof is taken over by the next):
 //   1. the command runs at the head. It must pass, or what follows would prove nothing;
 //   2. every file the change touched goes back to how it was at --from, except the test files;
 //   3. the command runs again.
@@ -21,27 +21,30 @@
 //   not-run    git or the setup failed
 // Exit code 0 for every state (this is evidence, never a gate), 2 on a bad command line.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const LIMIT_S = 240 // under the Bash tool's ten minutes, and the reviewer's own time
+const LIMIT_MAX_S = 3600
+const MARK = 'grimoire-red-proof' // in the worktree's own git folder: this script made it, so it may remove it
 const TAIL_LINES = 40
 const TAIL_BYTES = 64 << 10
 const LISTED = 12
 
-// The engine's TEST_PATH_RE (orchestrate-loop.js, the weakened-test sheet), so both name the same files,
-// and the runners' own configuration: a test that needs the new setup would otherwise fail for the wrong reason.
+// A test file, as the engine's TEST_PATH_RE names one (orchestrate-loop.js, the weakened-test sheet), or
+// what a test reads: the runner's configuration, fixtures, mocks, snapshots. Put back with the source, one
+// of those would fail the test for a reason that has nothing to do with the change.
 const TEST_PATH = /(^|\/)(tests?|Tests?|__tests__|specs?|testing|e2e)\/|(^|\/)tests?[.][^/]*$|(^|\/)test_[^/]*$|(^|\/)conftest[.]py$|_test[.][^/]*$|[.](test|spec|cy)[.][^/]*$|_spec[.][^/]*$|(Tests?|Spec|[a-z0-9]IT)[.][^/]*$/
 const TEST_DOC = /[.](md|mdx|rst|txt|adoc)$/
-const TEST_RUNNER = /(^|\/)(vitest|jest|playwright|cypress|karma|ava)[.](config|setup|workspace)[.][^/]*$|(^|\/)[.]mocharc[.][^/]*$|(^|\/)pytest[.]ini$/
-export const isTestFile = (file) => (TEST_PATH.test(file) && !TEST_DOC.test(file)) || TEST_RUNNER.test(file)
+const TEST_SUPPORT = /(^|\/)(testdata|testutils?|__fixtures__|__mocks__|__snapshots__)\/|[.](snap|golden)$|(^|\/)(vitest|jest|playwright|cypress|karma|ava)[.](config|setup|workspace)[.][^/]*$|(^|\/)[.]mocharc[.][^/]*$|(^|\/)pytest[.]ini$/
+export const isTestFile = (file) => (TEST_PATH.test(file) && !TEST_DOC.test(file)) || TEST_SUPPORT.test(file)
 
 const SKIPS = /\bskipped:?\s+[1-9]\d*|\b[1-9]\d*\s+(tests?\s+)?(skipped|pending|ignored)\b|# SKIP\b|\bno tests? (ran|found|to run)\b|\bran 0 tests\b|collected 0 items/i
 const REVISION = /^[0-9A-Za-z][0-9A-Za-z._/~^@{}-]*$/
 
 const usage = (why) => {
-  console.error(`red-proof: ${why}\nusage: red-proof.mjs --repo <checkout> --from <rev> --head <rev> --worktree <path under the repo> --test '<command>' [--setup '<command>'] [--limit <seconds>]`)
+  console.error(`red-proof: ${why}\nusage: red-proof.mjs --repo <checkout> --from <rev> --head <rev> --worktree <path under the repo> --test '<command>' [--setup '<command>'] [--limit <seconds, ${LIMIT_S} by default, at most ${LIMIT_MAX_S}>]`)
   process.exit(2)
 }
 function parse(argv) {
@@ -55,7 +58,7 @@ function parse(argv) {
   }
   for (const name of ['repo', 'from', 'head', 'worktree', 'test']) if (!String(opts[name] || '').trim()) usage(`--${name} is required`)
   const seconds = Number(opts.limit)
-  if (!(seconds > 0)) usage('--limit is a number of seconds')
+  if (!(seconds > 0 && seconds <= LIMIT_MAX_S)) usage(`--limit is a number of seconds, up to ${LIMIT_MAX_S}`)
   const repo = resolve(opts.repo)
   const worktree = resolve(repo, opts.worktree)
   const under = relative(repo, worktree)
@@ -64,8 +67,13 @@ function parse(argv) {
 }
 
 async function prove({ repo, from, head, worktree, test, setup, seconds }) {
-  const git = (cwd, args, input) => spawnSync('git', ['-C', cwd, '--literal-pathspecs', '-c', 'core.quotePath=false', ...args], { encoding: 'utf8', input, maxBuffer: 64 << 20 })
-  const said = (r) => String(r.stderr || r.error || '').trim().split('\n')[0]
+  // Run from a git hook or a rebase, GIT_INDEX_FILE and its like name the CALLER's repository: every git
+  // here, and in the commands, would read and write that one. Git itself lists them.
+  const env = { ...process.env, CI: process.env.CI || '1' }
+  for (const name of spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).stdout?.split('\n') || []) delete env[name]
+  // no hook of the repository: it could write anywhere, and is outside the time limit
+  const git = (cwd, args, input) => spawnSync('git', ['-C', cwd, '--literal-pathspecs', '-c', 'core.quotePath=false', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', input, env, maxBuffer: 64 << 20 })
+  const said = (r) => String(r.stderr || r.error || r.stdout || '').trim().split('\n')[0] || `git exited ${r.status}`
   const deadline = Date.now() + seconds * 1000
 
   if (![from, head].every((rev) => REVISION.test(rev))) return { state: 'not-run', why: 'the range is not a pair of revisions' }
@@ -84,7 +92,7 @@ async function prove({ repo, from, head, worktree, test, setup, seconds }) {
     new Promise((done) => {
       const started = Date.now()
       // a process group of its own, so what the command starts ends with it
-      const child = spawn('bash', ['-c', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: process.env.CI || '1' } })
+      const child = spawn('bash', ['-c', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env })
       running = child
       let output = ''
       let late = false
@@ -98,24 +106,29 @@ async function prove({ repo, from, head, worktree, test, setup, seconds }) {
       child.on('close', finish)
     })
   const removeWorktree = () => {
-    git(repo, ['worktree', 'remove', '--force', worktree])
+    if (git(repo, ['worktree', 'remove', '--force', worktree]).status === 0) return
     rmSync(worktree, { recursive: true, force: true })
     git(repo, ['worktree', 'prune'])
   }
   if (existsSync(worktree)) {
-    // Only what a killed proof left under this name is taken over: a detached worktree. Never a folder
-    // of the repository, nor a worktree on a branch, which holds someone's work.
-    const top = git(worktree, ['rev-parse', '--show-toplevel'])
-    const detached = git(worktree, ['symbolic-ref', '--quiet', 'HEAD']).status === 1
-    if (top.status !== 0 || realpathSync(top.stdout.trim()) !== realpathSync(worktree) || !detached) return { state: 'not-run', why: 'the worktree path holds something else: nothing was touched' }
+    // Only what a killed proof left under this name is taken over, and its mark says so. Anything else (a
+    // folder of the repository, a lane, a clone, a worktree someone reads in) may hold work.
+    const [top, gitDir] = git(worktree, ['rev-parse', '--show-toplevel', '--absolute-git-dir']).stdout.split('\n')
+    if (!gitDir || realpathSync(top) !== realpathSync(worktree) || !existsSync(join(gitDir, MARK))) return { state: 'not-run', why: 'the worktree path holds something else: nothing was touched' }
     removeWorktree()
   }
-  const stopped = () => { if (running) endGroup(running); removeWorktree(); process.exit(143) }
+  let made = false
+  const stopped = () => { if (running) endGroup(running); if (made) removeWorktree(); process.exit(143) }
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, stopped)
   const basis = { tests, source: source.map((c) => c.file) }
   try {
-    const added = git(repo, ['worktree', 'add', '--detach', '--quiet', worktree, head])
+    // --force: a folder deleted by hand may still be registered under this path
+    const added = git(repo, ['worktree', 'add', '--force', '--detach', '--quiet', worktree, head])
     if (added.status !== 0) return { ...basis, state: 'not-run', why: `no worktree: ${said(added)}` }
+    made = true
+    const gitDir = git(worktree, ['rev-parse', '--absolute-git-dir'])
+    if (gitDir.status !== 0) return { ...basis, state: 'not-run', why: `no worktree: ${said(gitDir)}` }
+    writeFileSync(join(gitDir.stdout.trim(), MARK), '')
     if (setup.trim()) {
       const ready = await run(setup, process.cwd())
       if (ready.late) return { ...basis, state: 'timeout', why: `the setup passed the ${seconds} s limit`, output: ready.output }
@@ -125,7 +138,7 @@ async function prove({ repo, from, head, worktree, test, setup, seconds }) {
     if (atHead.late) return { ...basis, state: 'timeout', why: `the run at the head passed the ${seconds} s limit`, output: atHead.output }
     if (atHead.code !== 0) return { ...basis, state: 'head-red', why: `the command exits ${atHead.code} at the head`, output: atHead.output }
 
-    for (const { status, file } of source) if (status === 'A') rmSync(join(worktree, file), { force: true })
+    for (const { status, file } of source) if (status === 'A') rmSync(join(worktree, file), { recursive: true, force: true }) // recursive: a submodule is a folder
     const back = source.filter((c) => c.status !== 'A').map((c) => c.file)
     if (back.length) {
       const restored = git(worktree, ['checkout', from, '--pathspec-from-file=-', '--pathspec-file-nul'], back.join('\0'))
@@ -134,10 +147,12 @@ async function prove({ repo, from, head, worktree, test, setup, seconds }) {
     const atOld = await run(test, worktree)
     if (atOld.late) return { ...basis, state: 'timeout', why: `the run with the old source passed the ${seconds} s limit`, output: atOld.output }
     const times = `exit 0 at the head in ${atHead.seconds} s, exit ${atOld.code} with the old source in ${atOld.seconds} s`
-    return { ...basis, state: atOld.code === 0 ? 'green' : 'red', why: times, output: atOld.output, skips: SKIPS.test(atHead.output) || SKIPS.test(atOld.output) }
+    return { ...basis, state: atOld.code === 0 ? 'green' : 'red', why: times, output: atOld.output, skips: atOld.code === 0 && SKIPS.test(atOld.output) } // a red proves something ran
+  } catch (error) {
+    return { ...basis, state: 'not-run', why: String(error.message || error).split('\n')[0] }
   } finally {
     for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.off(signal, stopped)
-    removeWorktree()
+    if (made) removeWorktree()
   }
 }
 function endGroup(child) {
@@ -148,8 +163,8 @@ const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[\x00-\x0
 const listed = (files) => files.slice(0, LISTED).map(plain).join(', ') + (files.length > LISTED ? ` and ${files.length - LISTED} more` : '')
 function report(p) {
   console.log(`RED-PROOF ${p.state}: ${plain(p.why)}`)
-  if (p.tests) console.log(`tests kept: ${listed(p.tests)}`)
-  if (p.source) console.log(`source put back: ${listed(p.source)}`)
+  if (p.tests) console.log(`changed tests: ${listed(p.tests)}`)
+  if (p.source && (p.state === 'red' || p.state === 'green')) console.log(`source put back: ${listed(p.source)}`)
   if (p.skips) console.log('skips: the output speaks of skipped tests, or of none run: check that the changed tests ran')
   if (p.output) console.log(`--- the last lines of that run\n${p.output.split('\n').map((l) => plain(l).slice(0, 300)).filter((l) => l.trim()).slice(-TAIL_LINES).join('\n')}`)
 }

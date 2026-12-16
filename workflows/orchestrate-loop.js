@@ -1873,7 +1873,7 @@ function buildTestsBlock(task, range, who) {
 ## Did the change weaken an existing test? Run this once, in one Bash call
 For the whole change (\`${from}..${head}\`), this lists the test files that existed before it and that it deleted, the assertions it removed from them (cited by their line before the change), and the skips or focus markers it added to them:
 ${testIntegrityCommand(task, from, head, 'change')}`
-  if (redProofSkip(task, range)) return sheet
+  if (task.proofSkipped) return sheet // decided once for the round (reviewRound), so a retried reviewer gets the same question
   const path = shArg(repoAt(task.repo))
   const rel = `${WORKTREE_DIR}/review-${wtName(task)}-${who}-red`
   const wt = path === '.' ? rel : `${path}/${rel}`

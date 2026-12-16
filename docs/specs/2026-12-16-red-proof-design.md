@@ -37,7 +37,7 @@ A second gap sits beside it. The list of weakened tests (assertions removed, tes
 | D5 | One reviewer of the first quality round runs it | A new agent per task: cost on every task. The precheck: it is a cheap look with a short limit |
 | D6 | Evidence only: counted, journaled, never a finding by itself | A gate from the first day: a pure refactor and a characterization test are green by nature |
 | D7 | The reviewer tells a wrong value (`red`) from a missing name (`new-code`) | Telling them apart by regex over every runner's output. A new module always fails to load on the old source, which says nothing about the test |
-| D8 | Test runner configuration stays at the head with the tests | Putting it back: a test that needs the new setup fails for the wrong reason |
+| D8 | Test runner configuration, fixtures, mocks and snapshots stay at the head with the tests | Putting it back: a test that needs the new setup fails for the wrong reason |
 | D9 | 240 s for the setup and both runs, and a repository that timed out is not asked again in the run | No limit: a slow suite would hold a reviewer, task after task |
 | D10 | The weakened-test sheet of the first review has its own heading and its own exception (the task or the spec asks for it) | The fix's wording: there is no finding to justify the change |
 
@@ -49,8 +49,9 @@ One: the script, the engine, the briefs, the skills. It shows in the run's resul
 
 - Files added, deleted or renamed, and names with spaces or accents.
 - A command that hangs, and the processes it left: the process group is killed.
-- A proof stopped half-way removes its worktree. One killed outright leaves it, and the next proof of that name, or the run's own cleanup of `review-…` worktrees, takes it.
-- A worktree path that is a folder of the repository, or a worktree on a branch: refused, nothing is touched.
+- A proof stopped half-way removes its worktree. One killed outright leaves it, and the next proof of that name, or the run's own cleanup of `review-…` worktrees, takes it. Killed in the instant before its mark is written, only that cleanup does: the next proof refuses it.
+- The script marks each worktree it makes. A path that holds anything without that mark (a folder, a lane, a clone, someone's detached worktree) is refused, and nothing is touched.
+- Run from a git hook, where `GIT_INDEX_FILE` and its like name the caller's repository: they are dropped. The repository's own hooks do not run.
 - Tests that skip themselves pass twice. The script says the output speaks of skips.
 - A fix before the quality round ends moves the head: the discarded round's answer is not counted.
 - A reviewer that was not asked and answers anyway: not counted.
@@ -58,7 +59,19 @@ One: the script, the engine, the briefs, the skills. It shows in the run's resul
 
 ## Measured
 
-@@MEASURED@@
+The script, run over 30 merged changes of this repository that touched both a test and something else, each with only its changed test files (the slowest test files and Sigma's, which need a dependency, left out):
+
+| State | Changes | What they were |
+| --- | --- | --- |
+| `red` | 28 | At least 2 failed only because a file or an export did not exist yet (`new-code`, which a reviewer tells apart) |
+| `green` | 1 | A rewrite of one script in another language, behaviour unchanged |
+| `head-red` | 1 | A commit whose own test failed, fixed by a later one |
+
+- Each took 1 to 58 s, but one of 166 s. None reached the 240 s limit.
+- So the one `green` was no bad test. That is why a `green` gates nothing yet.
+- A first try, file by file, read Sigma's tests as passing on the old source. The four looked at had skipped every test for want of a dependency. Hence the `skips:` line, printed on a `green` only.
+
+This repository writes its tests first by habit. Other projects may differ, and the counts will say.
 
 ## Self-answered questions
 
