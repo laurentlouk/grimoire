@@ -344,9 +344,13 @@ test('a refresh takes again the changed code’s own states, marks what uses the
   const base = path.join(out, 'baseline', 'mobile')
   const refresh = (capture, overrides = {}) => sigma.runBaselineRefresh({ hub, ...options({ capture, ...overrides }) })
   const calls = []
+  // A list a PR's gate left is of the old baseline.
+  writeFileSync(path.join(dir, 'gate-check.json'), '{}')
   const report = await refresh(stoppingCapture(dir, app, calls, { suffix: 'main2' }))
   assert.equal(report.status, 'done', report.message)
   assert.deepEqual([askedFor(calls), report.apps[0].captured], [[only(PILL_ID), `took ${PILL_ID}`], [PILL_ID]])
+  // main's board: no list is left, nor the catalog the change was split with.
+  assert.deepEqual(['gate-check.json', 'gate-catalog.json'].filter((file) => existsSync(path.join(dir, file))), [])
   assert.deepEqual(notesOn(report), [`mobile: 1 state uses what main changed and was not captured again: ${TABS_ID}. The baseline marks it as not checked since ${main.slice(0, 7)}. To take some: sigma baseline --refresh --check <state>[,<state>…]`])
   assert.deepEqual(readJson(path.join(base, 'not-checked.json')), { [`ios/${TABS_ID}`]: main })
 

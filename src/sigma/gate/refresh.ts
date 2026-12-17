@@ -65,7 +65,7 @@ import { readBaseline, readNotChecked, recordBaseline, stateKey, type NotChecked
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { repoState } from './repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
-import { atRisk, planSteps, type PlannedSteps } from './steps.ts'
+import { atRisk, clearChoice, planSteps, type PlannedSteps } from './steps.ts'
 
 /** An app whose baseline was refreshed from `from` to `to`: captured again where the change reaches (those states, and the gone ones dropped), or whole, with --full. */
 export type RefreshedApp = { name: string; refreshed: string; from: string; to: string } & ({ mode: 'recapture'; captured: string[]; gone: string[] } | { mode: 'whole' })
@@ -193,9 +193,10 @@ async function refreshApp(app: HubApp, baseline: Baseline, plan: RefreshPlan, to
   const version = await codeVersionOf(app, hub.hub)
   const resume = resumes(app, version.versionKey)
   const at = now().toISOString()
-  // main's board, not a PR's: no record of before and after, no other PRs.
+  // main's board, not a PR's: no record of before and after, no other PRs, no list for the AI to pick from.
   rmSync(recaptureRecordFile(app.captureDir), { force: true })
   rmSync(path.join(app.captureDir, 'others.json'), { force: true })
+  clearChoice(app.captureDir)
   let entry: RefreshedApp
   if (options.full !== true) {
     if (against.mode !== 'recapture') throw new Error(`${app.name}: the refresh has no selection to capture, and no --full`)
