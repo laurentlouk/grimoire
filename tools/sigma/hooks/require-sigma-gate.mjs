@@ -9,7 +9,8 @@
 //  `sigma gate` writes `.sigma-green` at the top of each app repo it gated, kept out of git through
 //  the repo's own `info/exclude`. Its first line is the committed tree hash (`git rev-parse
 //  HEAD^{tree}`), as the hub's other stamp gates write theirs, so a stamp goes stale on any commit.
-//  The lines after it say which apps it certifies, where their board was published, and when.
+//  The lines after it say which apps it certifies, where their board was published, and when; and, for
+//  an app whose change put states at risk (steps.ts), what was checked of them and why.
 //
 //  The PreToolUse hook (hooks/require-sigma-gate.ts) asks for the stamp only when a branch touches
 //  an app's UI: the globs of its `gate.paths` in the hub's sigma block, else the folders its build
@@ -17,8 +18,9 @@
 
 const STAMP_FILE = '.sigma-green'
 
-/** The stamp's text: the tree hash, then `apps:`, `preview:` and `at:` lines. */
-const formatStamp = (stamp) => `${stamp.tree}\napps: ${[...stamp.apps].sort().join(', ')}\npreview: ${stamp.preview ?? ''}\nat: ${stamp.at ?? ''}\n`
+/** The stamp's text: the tree hash, then `apps:`, `preview:` and `at:` lines, and a `check:` line for each of `checks`. */
+const formatStamp = (stamp) =>
+  `${stamp.tree}\napps: ${[...stamp.apps].sort().join(', ')}\npreview: ${stamp.preview ?? ''}\nat: ${stamp.at ?? ''}\n${(stamp.checks ?? []).map((check) => `check: ${check}\n`).join('')}`
 
 /** A stamp's text read back; null when its first line is no git hash. A bare hash certifies no app. */
 function parseStamp(text) {
@@ -344,4 +346,4 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main()
-// grimoire build · sha256 cf538fb6b6844b8aadc2a2c1eec014910ac8f3fa1c36fe1ebf26278eb478fad9 · body 68ff04ba551cdf8532ed69b31f550cff42173b6f7c073e276ee24d94df0c2a5b · from src/sigma/gate/stamp.ts src/sigma/hooks/require-sigma-gate.ts · do not edit: npm run build
+// grimoire build · sha256 0ea0b624b8f431830f9fe78eda5adef712fcdb7d24628eb4ea7f5d5608ba7a39 · body 8ff6f1aa3ddb838c61670c8bfabf69bbcf52b4e400becde53765b55d1a9d3c7c · from src/sigma/gate/stamp.ts src/sigma/hooks/require-sigma-gate.ts · do not edit: npm run build

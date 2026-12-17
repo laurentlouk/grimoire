@@ -5,7 +5,8 @@
 //  `sigma gate` writes `.sigma-green` at the top of each app repo it gated, kept out of git through
 //  the repo's own `info/exclude`. Its first line is the committed tree hash (`git rev-parse
 //  HEAD^{tree}`), as the hub's other stamp gates write theirs, so a stamp goes stale on any commit.
-//  The lines after it say which apps it certifies, where their board was published, and when.
+//  The lines after it say which apps it certifies, where their board was published, and when; and, for
+//  an app whose change put states at risk (steps.ts), what was checked of them and why.
 //
 //  The PreToolUse hook (hooks/require-sigma-gate.ts) asks for the stamp only when a branch touches
 //  an app's UI: the globs of its `gate.paths` in the hub's sigma block, else the folders its build
@@ -15,8 +16,9 @@ export const STAMP_FILE = '.sigma-green'
 
 export type GateStamp = { tree: string; apps: string[]; preview: string | null; at: string | null }
 
-/** The stamp's text: the tree hash, then `apps:`, `preview:` and `at:` lines. */
-export const formatStamp = (stamp: GateStamp): string => `${stamp.tree}\napps: ${[...stamp.apps].sort().join(', ')}\npreview: ${stamp.preview ?? ''}\nat: ${stamp.at ?? ''}\n`
+/** The stamp's text: the tree hash, then `apps:`, `preview:` and `at:` lines, and a `check:` line for each of `checks`. */
+export const formatStamp = (stamp: GateStamp & { checks?: readonly string[] }): string =>
+  `${stamp.tree}\napps: ${[...stamp.apps].sort().join(', ')}\npreview: ${stamp.preview ?? ''}\nat: ${stamp.at ?? ''}\n${(stamp.checks ?? []).map((check) => `check: ${check}\n`).join('')}`
 
 /** A stamp's text read back; null when its first line is no git hash. A bare hash certifies no app. */
 export function parseStamp(text: string): GateStamp | null {

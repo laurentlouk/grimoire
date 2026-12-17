@@ -162,6 +162,7 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
 - **The gate** follows the existing stamp gates: dirty-tree refusal, a machine lock with wait, capture, publish, a stamp equal to the committed tree hash, and a PreToolUse hook on `gh pr create`.
 - **Main is the baseline,** and a PR board opens on "Changed in this PR", before and after.
 - **The gate captures only what the PR changes** against the baseline's commit (`git diff --find-renames`). *(owner, 2026-12-09)*
+  - **What changed first, then what the AI picks.** *(owner, 2026-12-17)* The changed code's own states are captured. When one changed, or the code has none, the states that use it are listed at risk, and the AI picks which to check. Its spec is `2026-12-17-sigma-own-first-design.md`. Where this section says a reached state is captured, read it with that spec.
   - Added, deleted and renamed files go through the same reach as modified ones. A renamed file counts under both its names.
   - Each changed file that existed at the baseline's commit brings its text from then into the import graph. A deleted one stays in the graph, and an edited one still imports what it imported. So every state that rendered a file before the change, or renders it after, is reached.
   - The states the code at HEAD declares are read without a device: its stories, and its route or page plan. A reached state the code no longer declares is gone: dropped from the board, shown removed with its before. A declared state that neither main's board nor its catalog knew is new: captured, and shown with no before. A reached state the catalog knew but main's board never captured is no new state: it is not captured, and the gate notes it, with how to add it (a full capture of main, on the owner's word).
@@ -170,8 +171,8 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - Any other unreached file means reach cannot decide: `package.json`, a Babel config, an image no import names. The gate then stops before any capture, with no stamp, and names each file.
   - **Sigma never captures every story by itself.** *(owner, 2026-12-17: "It should never do this by itself.")* A full capture runs only when a person asks for it, in those words: `--full`, on `sigma capture`, `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture`.
     - Without `--full`, each of them stops before it captures anything. It says how many stories, about how long (from the app's last captures), and the command to type.
-    - The gate and the refresh stop when reach cannot decide, when git cannot compare, when there is no baseline, and when the change reaches every story (a token file, Storybook's preview). Every app is read before the first one is captured.
-    - A board of at most `sigma.preview.max` stories is captured when a change reaches all of it. The owner set that number as what may be captured at any time.
+    - The gate and the refresh stop when reach cannot decide, when git cannot compare, when there is no baseline, and when the change is to the own code of every story. Every app is read before the first one is captured.
+    - A board of at most `sigma.preview.max` stories is captured when a change touches all of it. The owner set that number as what may be captured at any time.
     - An `--only` that matches or names every story needs `--full` too. So does every screen at once on a device view.
     - No agent passes `--full` on its own. A stale baseline is said in one line, never refreshed as a follow-up.
     - Measured on a React Native app of 1,086 stories: a gate captured them all for a PR that reached 518, because 27 changed files were tied to no story. A refresh started by an agent then ran for hours.

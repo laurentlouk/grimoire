@@ -191,6 +191,8 @@ export type SelectedState = {
   platforms: Platform[]
   /** The changed files it reaches, sorted. */
   via: string[]
+  /** With `showing`: those of `via` whose change its code shows (reach-names.ts), sorted. Absent otherwise. */
+  shows?: string[]
   /** There only on a new state: one the changed code declares that neither the capture nor the catalog knew. */
   added?: true
 }
@@ -248,12 +250,14 @@ export function recaptureSelection(input: {
   manifest: { stories: { id: string; platform: Platform }[] }
   changed: readonly string[]
   before?: ReadonlyMap<string, string>
+  /** The app's import graph, read with the same `before`, when the caller holds it. */
+  graph?: ImportGraph
   current?: { declared: readonly DeclaredState[]; platforms: readonly Platform[] }
   showing?: (graph: ImportGraph) => ReadonlyMap<string, ReadonlySet<string>>
 }): RecaptureSelection {
   const { root, layout, catalog, manifest, current } = input
   const changed = [...new Set(input.changed)].sort(byCodePoint)
-  const graph = buildImportGraph(root, { importAlias: layout.importAlias === '' ? null : layout.importAlias, skipAtRoot: layout.skipAtRoot, ...(input.before === undefined ? {} : { before: input.before }) })
+  const graph = input.graph ?? buildImportGraph(root, { importAlias: layout.importAlias === '' ? null : layout.importAlias, skipAtRoot: layout.skipAtRoot, ...(input.before === undefined ? {} : { before: input.before }) })
   const routesDir = path.posix.normalize(layout.routes.dir)
   const previews = [...graph.files].filter((file) => path.posix.dirname(file) === path.posix.normalize(layout.stories.dir) && /^preview\.[cm]?[jt]sx?$/.test(path.posix.basename(file)))
   const entries = new Map<string, Set<string>>()
@@ -285,7 +289,7 @@ export function recaptureSelection(input: {
   const unmapped: string[] = []
   const unseen: string[] = []
   const showing = input.showing?.(graph)
-  const isShown = (own: ReadonlySet<string>, via: readonly string[]): boolean => showing === undefined || via.some((file) => everywhere.includes(file) || [...own].some((entry) => showing.get(file)?.has(entry) === true))
+  const shownOf = (own: ReadonlySet<string>, via: readonly string[]): string[] => via.filter((file) => everywhere.includes(file) || [...own].some((entry) => showing?.get(file)?.has(entry) === true))
   const reaching = new Set<string>()
   for (const [id, platforms] of [...platformsOf].sort(([a], [b]) => byCodePoint(a, b))) {
     const own = entries.get(id)
@@ -296,10 +300,11 @@ export function recaptureSelection(input: {
     const via = viaOf(own)
     if (via.length === 0) continue
     via.forEach((file) => reaching.add(file))
-    const state: SelectedState = { id, platforms: PLATFORMS.filter((platform) => platforms.includes(platform)), via }
+    const shows = showing === undefined ? null : shownOf(own, via)
+    const state: SelectedState = { id, platforms: PLATFORMS.filter((platform) => platforms.includes(platform)), via, ...(shows === null ? {} : { shows }) }
     if (current !== undefined && !declared.has(id)) gone.push(state)
     else if (!manifest.stories.some((story) => story.id === id)) states.push({ ...state, added: true })
-    else if (isShown(own, via)) states.push(state)
+    else if (shows === null || shows.length > 0) states.push(state)
     else unseen.push(id)
   }
   // A state the catalog knew and the capture holds none of: reached, it is neither captured again nor new.
@@ -308,7 +313,8 @@ export function recaptureSelection(input: {
     if (platformsOf.has(id)) continue
     const via = viaOf(entries.get(id) ?? new Set())
     via.forEach((file) => reaching.add(file))
-    if (via.length > 0 && (current === undefined || declared.has(id))) uncaptured.push({ id, via })
+    const own = entries.get(id) ?? new Set<string>()
+    if (via.length > 0 && (current === undefined || declared.has(id)) && (showing === undefined || shownOf(own, via).length > 0)) uncaptured.push({ id, via })
   }
   return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured, ...(showing === undefined ? {} : { unseen }) }
 }

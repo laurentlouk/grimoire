@@ -226,5 +226,66 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 12,
+    "query": "sigma gate on my PR printed: mobile: 214 states use what changed, and none was captured again: choose which to check. The button's two variants changed: box height 40 → 44. At risk: toolbar, list row, settings screen, and 58 more files. Finish the gate.",
+    "should_trigger": true,
+    "expected_output": "Reads gate-check.json, looks at the pictures of the two variants that changed, and reads the code of the nearest uses for places where 4 more points of height can break: a tight row, a fixed height, two buttons side by side. Picks a few states, one per way of using the button, 12 at most, and runs sigma gate again with --check and a --why that names that reason. Looks at each picked state that changed, then puts the gate's note in the PR body. It writes no loop or script over the list, and never passes --full.",
+    "expectations": [
+      {
+        "text": "Looks at the pictures and the value that changed before it picks",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reads the code of places that use the button, and picks states whose layout the height can break",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs sigma gate again with --check, at most 12 states, and a --why that gives the reason",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not pick by a script, by taking the first states listed, or by asking for --full",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reports in the PR body what was checked and how many states were not",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 13,
+    "query": "sigma gate listed 40 states at risk: the PR changes utils/format-date.ts, which has no story of its own. It only fixes the year in a date older than 1970. Choose and finish the gate.",
+    "should_trigger": true,
+    "expected_output": "Reads the helper's change and the code that uses it. It finds which uses can show a date older than 1970 and picks those, or picks none when no captured state does, with --check none and a --why that says so. Runs the gate again, then says in the PR body that nobody looked at the others.",
+    "expectations": [
+      {
+        "text": "Reads the helper's change and its uses before choosing",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Picks only states that can show an old date, or none with the reason",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs sigma gate again with --check and --why",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says how many states nobody looked at",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

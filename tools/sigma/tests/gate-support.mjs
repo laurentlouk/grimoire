@@ -27,6 +27,18 @@ export function appRepo() {
   return root
 }
 
+/** Changes what a file of the app draws: `from` becomes `to` in its code. A comment would show nowhere. */
+export const changeCode = (root, file, from, to) => {
+  const at = path.join(root, file)
+  const text = readFileSync(at, 'utf8')
+  if (!text.includes(from)) throw new Error(`${file} holds no ${from}`)
+  writeFileSync(at, text.replace(from, to))
+}
+
+/** The Pill drawn rounder, the tabs wider apart, the home screen with another Pill: each changes its own code. */
+export const rounderPill = (root) => changeCode(root, 'components/atoms/pill/pill.tsx', 'borderRadius: 9999', 'borderRadius: 8')
+export const widerTabs = (root) => changeCode(root, 'components/molecules/toggle-tabs/toggle-tabs.tsx', 'flex-row gap-2', 'flex-row gap-3')
+
 const json = (file, value) => {
   mkdirSync(path.dirname(file), { recursive: true })
   writeFileSync(file, `${JSON.stringify(value)}\n`)

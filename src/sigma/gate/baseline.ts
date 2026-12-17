@@ -10,6 +10,9 @@
 //    results/ trees/ the capture's journal and trees, so a PR's capture can start from them
 //    tree-hashes.json  each captured state's tree hash (canvas/hash.ts), by `<platform>/<id>`, read
 //                    with main's bytes: what "changed" is measured against (spec D1)
+//    not-checked.json  each state whose capture is older than the baseline, with the commit it is of: main
+//                    changed code it uses since, and the refresh left it as it was (spec
+//                    2026-12-17-sigma-own-first D5); absent when there is none
 //  No picture and no clip: main keeps none (spec D1). A PR's pictures live in its own feature's
 //  capture folder (capture/pictures.ts), and a change's "before" is main's canvas.
 //  It refuses an app whose repo is not on the ref, or whose board was not captured from the ref's
@@ -72,11 +75,35 @@ export async function captureTreeHashes(app: HubApp, captureDir: string, manifes
   return Object.fromEntries([...hashes].sort(([a], [b]) => byCodePoint(a, b)))
 }
 
+// ── the states a refresh left as they were ──
+
+const NOT_CHECKED_FILE = 'not-checked.json'
+
+/** The states of a baseline whose capture is older than it, each with the commit it is of, by `<platform>/<id>`: main changed code they use since, and nobody captured them again. */
+export type NotChecked = Record<string, string>
+
+export function readNotChecked(baselineDir: string): NotChecked {
+  const file = path.join(baselineDir, NOT_CHECKED_FILE)
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as NotChecked) : {}
+}
+
+/** Writes them beside the baseline; none, and the file goes. */
+export function writeNotChecked(baselineDir: string, states: NotChecked): void {
+  const file = path.join(baselineDir, NOT_CHECKED_FILE)
+  const keys = Object.keys(states).sort(byCodePoint)
+  if (keys.length === 0) rmSync(file, { force: true })
+  else writeFileSync(file, `${JSON.stringify(Object.fromEntries(keys.map((key) => [key, states[key]])), null, 2)}\n`)
+}
+
 /** What a recapture's record says of a baseline. */
 export const recaptureBaselineOf = (info: BaselineInfo): RecaptureBaseline => ({ ref: info.ref, commit: info.commit, at: info.at })
 
-/** Records one app's board as its baseline, refused (with why) unless its repo is on `ref` and the board was captured from its commit with a clean tree. */
-export async function recordBaseline(app: HubApp, out: string, ref: string, at: string, hubDir: string, fetch: CdnFetch): Promise<BaselineReport['apps'][number]> {
+/**
+ * Records one app's board as its baseline, refused (with why) unless its repo is on `ref` and the board
+ * was captured from its commit with a clean tree. `notChecked`: the states whose capture is older; by
+ * default those of the baseline it replaces, when that is of the same commit.
+ */
+export async function recordBaseline(app: HubApp, out: string, ref: string, at: string, hubDir: string, fetch: CdnFetch, notChecked?: NotChecked): Promise<BaselineReport['apps'][number]> {
   const manifestFile = path.join(app.captureDir, 'manifest.json')
   const catalogFile = path.join(app.captureDir, 'site', 'data', 'catalog.json')
   if (!existsSync(manifestFile) || !existsSync(catalogFile)) return { name: app.name, skipped: `its board is not built: run sigma build --hub ${hubDir} on ${ref} first` }
@@ -89,6 +116,7 @@ export async function recordBaseline(app: HubApp, out: string, ref: string, at: 
   // Read with main's bytes, before anything is replaced: a later PR's are measured against them.
   const hashes = await captureTreeHashes(app, app.captureDir, manifest, JSON.parse(readFileSync(catalogFile, 'utf8')) as Pick<Catalog, 'tokens'>, fetch)
   const dir = baselineDirOf(out, app.name)
+  const older = notChecked ?? (readBaseline(out, app.name)?.info.commit === repo.commit ? readNotChecked(dir) : {})
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   copyFileSync(manifestFile, path.join(dir, 'manifest.json'))
@@ -97,6 +125,7 @@ export async function recordBaseline(app: HubApp, out: string, ref: string, at: 
   writeFileSync(path.join(dir, TREE_HASHES_FILE), `${JSON.stringify(hashes, null, 2)}\n`)
   const info: BaselineInfo = { version: 1, app: app.name, ref, commit: repo.commit, treeHash: repo.tree, at }
   writeFileSync(path.join(dir, 'baseline.json'), `${JSON.stringify(info, null, 2)}\n`)
+  writeNotChecked(dir, older)
   return { name: app.name, recorded: dir }
 }
 
