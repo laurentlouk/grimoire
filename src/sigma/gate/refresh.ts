@@ -131,8 +131,8 @@ async function planRefresh(app: HubApp, baseline: Baseline, hub: Hub, options: R
   const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit, manifest: baseline.manifest }, { accept: options.accept ?? [] })
   const why = options.full === true ? null : whyFull(against, { commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { against, stop: null }
-  const command = ['baseline', '--hub', hub.hub, '--app', app.name, ...(options.ref === 'main' ? [] : ['--ref', options.ref]), '--refresh', '--full']
-  return { against, stop: await fullStop({ app, hub, why, who: options.ref, left: `no capture, and the baseline stays at ${commit.slice(0, 7)}`, again: 'the refresh', command }) }
+  const command = ['baseline', '--hub', hub.hub, '--app', app.name, ...(options.ref === 'main' ? [] : ['--ref', options.ref]), '--refresh']
+  return { against, stop: await fullStop({ app, hub, why, who: options.ref, left: `no capture, and the baseline stays at ${commit.slice(0, 7)}`, again: 'the refresh', command, accepted: options.accept ?? [] }) }
 }
 
 /** Refreshes one app's baseline, as `against` says what the ref changed; the entry, else why it failed. */

@@ -39,8 +39,8 @@ import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { clearFolderLock, leftoverName, processAlive, processStartOf, runName, runsNow, takeFolderLock, type RunCheck } from '../gate/run-lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
-import { askForFull, fullSize, type FullScope } from '../full.ts'
-import { hubApp, readHub, type HubApp } from '../hub.ts'
+import { askForFull, declaredIds, fullSize, namesEvery, type FullScope } from '../full.ts'
+import { hubApp, readHub, type Hub, type HubApp } from '../hub.ts'
 import type { NativePlatform, Platform } from '../types.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { onlyPattern } from '../reach.ts'
@@ -245,6 +245,24 @@ const initListed = (names: readonly string[]): string => (names.length < 2 ? nam
 const captureWhat = (only: readonly string[] | null, platform: NativePlatform | null): string =>
   `${only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`}${platform === null ? '' : `, on ${platform}`}`
 
+/**
+ * The states of the app's canvas a capture takes itself: not a web component's variant (its page's),
+ * nor a device view's state (its view's). With no canvas yet, every state the code declares.
+ */
+async function capturedStates(app: HubApp, hub: { hub: string; design: string }): Promise<string[]> {
+  const record = readCanvasRecord(hub.design, app.name)
+  if (record === null) return declaredIds(app, hub.hub)
+  return record.states.flatMap((state) => ((record.platform === 'web' && state.kind === 'component') || (state.kind === 'screen' && state.view !== undefined) ? [] : [state.id]))
+}
+
+/** Why init stops before it captures an app, when that would be a full capture and `--full` was not given; null when it goes on. */
+async function initFullWhy(app: HubApp, hub: Hub, options: InitOptions): Promise<string | null> {
+  const only = options.only ?? null
+  if (options.full === true || options.dryRun) return null
+  if (only === null) return 'sigma init starts with a full capture: nothing was captured.\nFor some states: --only <state>[,<state>…].'
+  return namesEvery(only, await capturedStates(app, hub), hub.preview.max) ? '--only names every state, which is a full capture: nothing was captured.' : null
+}
+
 /** The command that captures an app whole, as this run was asked for it, with `--full`. */
 const initFullCommand = (app: HubApp, hub: { hub: string }, options: InitOptions): string[] => {
   const alone = capturedOn(app, options)
@@ -377,9 +395,10 @@ export async function runInit(options: InitOptions): Promise<InitReport> {
   for (const app of apps) {
     const skipped = await initSkip(app, hasChromium)
     const whole = (options.only ?? null) === null
+    const why = skipped !== null ? null : await initFullWhy(app, hub, options)
     if (skipped !== null) entries.push({ name: app.name, skipped })
-    else if (whole && options.full !== true && !options.dryRun) {
-      entries.push({ name: app.name, skipped: `sigma init starts with a full capture: nothing was captured.\nFor some states: --only <state>[,<state>…].\n${await askForFull(app, hub, initFullCommand(app, hub, options), initScope(app, options))}` })
+    else if (why !== null) {
+      entries.push({ name: app.name, skipped: `${why}\n${await askForFull(app, hub, initFullCommand(app, hub, options), initScope(app, options))}` })
     } else {
       work.push({ at: entries.length, app })
       const size = whole && options.dryRun ? ` (${await fullSize(app, hub, initScope(app, options))}: a full capture, which needs --full, and only a person can ask for it)` : ''

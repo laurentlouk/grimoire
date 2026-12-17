@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NEEDS_DEPS, SIGMA, sigma, story } from './support.mjs'
+import { init, initApp, initCapture, initHub, node, TITLES, TREES } from './canvas-support.mjs'
 import { appRepo, fakeCapture, git, hubOver, readJson, versionKeyOf, webHubOver, writeCapture } from './gate-support.mjs'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -85,6 +86,13 @@ test('a hub with no sigma block cannot count the stories: `sigma capture` still 
   })
 })
 
+test('an --only that takes any name is a full capture where the stories cannot be read too; one that asks for some names runs', async () => {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-full-bare-'))
+  const stops = async (only) => (await sigma.captureStop({ hub, config: path.join(hub, 'capture.json'), args: [], only, full: false, scope: {} })) !== null
+  const patterns = ['.*', '.+', '\\w', '[a-z]', '-', '--', '^atoms-', 'button', '^(?:atoms-pill--time)$']
+  assert.deepEqual(await Promise.all(patterns.map(stops)), [true, true, true, true, true, true, false, false, false])
+})
+
 test('`sigma init` with neither --full nor --only skips each app before it captures, and takes no lock', { skip: NEEDS_DEPS }, async () => {
   const app = appRepo()
   const { hub, dir } = hubOver(app)
@@ -94,13 +102,18 @@ test('`sigma init` with neither --full nor --only skips each app before it captu
   assert.equal(existsSync(dir), false)
 })
 
+/** Sets the hub's preview cap: the most stories Sigma may take of them all without a person's word. */
+function capPreview(hub, max) {
+  const file = path.join(hub, 'grimoire.config.json')
+  const config = readJson(file)
+  writeFileSync(file, JSON.stringify({ ...config, sigma: { ...config.sigma, preview: { max } } }))
+}
+
 /** The fixture app captured on main, its board built; then a change of the Pill, which both its stories show. */
 async function boardWithPillChanged(max) {
   const app = appRepo()
   const { hub, dir } = hubOver(app)
-  const file = path.join(hub, 'grimoire.config.json')
-  const config = readJson(file)
-  writeFileSync(file, JSON.stringify({ ...config, sigma: { ...config.sigma, preview: { max } } }))
+  capPreview(hub, max)
   writeCapture(dir, app)
   await sigma.runHubBuild({ hub })
   appendFileSync(path.join(app, PILL), '\n// a new colour\n')
@@ -114,6 +127,9 @@ test("`sigma recapture` of a change that reaches every story stops, past the hub
   const stopped = await run(['recapture', '--hub', hub])
   assert.deepEqual([stopped.status, stopped.stderr], [1, `sigma recapture: ${why}\n`])
   assert.deepEqual(readJson(path.join(dir, 'manifest.json')), before)
+  // A dry run captures nothing anyway: it says what a recapture would stop for, and is no failure.
+  const dry = await run(['recapture', '--hub', hub, '--dry-run'])
+  assert.deepEqual([dry.status, dry.stderr], [0, `sigma recapture: ${why}\n`])
 
   const calls = []
   const recapture = (options) => sigma.runRecapture({ hub, app: null, since: 'HEAD', files: null, dryRun: false, capture: fakeCapture(dir, app, calls), now: () => AT, ...options })
@@ -135,6 +151,61 @@ test("a change that reaches every story of a board within the hub's preview cap 
   const calls = []
   const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: null, dryRun: false, capture: fakeCapture(dir, app, calls), now: () => AT })
   assert.deepEqual([report.apps[0].captured, report.apps[0].stopped, calls.length], [true, undefined, 1])
+})
+
+/** A hub whose canvas draws two screens, the home and the shop, with a device view, and a preview cap of `max`. */
+async function twoScreens(max) {
+  const app = initApp()
+  writeFileSync(path.join(app, 'app', 'shop.tsx'), 'export default function Shop() {\n  return <div />;\n}\n')
+  writeFileSync(path.join(app, '.storybook', 'stories', 'screens', 'shop.stories.tsx'), 'import Shop from "../../../app/shop";\n\nexport default { title: "Screens/Shop", component: Shop };\nexport const Default = { args: {} };\n')
+  git(app, 'add', '-A')
+  git(app, 'commit', '-qm', 'a shop')
+  const { hub, dir } = initHub(app)
+  const captureFile = path.join(hub, 'sigma', 'mobile', 'capture.json')
+  writeFileSync(captureFile, JSON.stringify({ ...readJson(captureFile), views: [{ name: 'duo-open', label: 'Duo · open', device: 'iPhone Duo', screen: { width: 951, height: 669 } }] }))
+  capPreview(hub, max)
+  const shop = node('RCTView', ['Shop'], { flex: 1 }, { box: { x: 0, y: 0, width: 390, height: 844 } })
+  const { report } = await init(hub, initCapture(dir, app, [], { trees: { [HOME]: TREES[HOME], [SHOP]: shop }, titles: { ...TITLES, [SHOP]: ['Screens/Shop', 'Default'] }, failed: [] }))
+  assert.equal(report.status, 'done', report.message)
+  return { app, hub }
+}
+const HOME = 'screens-home--default'
+const SHOP = 'screens-shop--default'
+
+test('`sigma views --capture` of every screen is a full capture of that view: it stops past the preview cap; what a stopped one left, or a list of some, is taken', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = await twoScreens(1)
+  const calls = []
+  const capture = (options = {}) =>
+    sigma.captureView({ hub, app: null, view: 'duo-open', only: null, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture: async (args) => (calls.push(args), 1), now: () => AT, log: () => {}, ...options })
+  const why = `mobile: every screen on Duo · open is a full capture of that view: nothing was captured.\nFor some screens: --only <state>[,<state>…].\n${ask('2 screens on ios, about a minute', 'views', '--hub', hub, '--app', 'mobile', '--capture', 'duo-open', '--full')}`
+  for (const only of [null, [HOME, SHOP]]) assert.deepEqual(await capture({ only }), { status: 'refused', message: why, captured: [], failed: [] })
+  assert.deepEqual([calls, existsSync(path.join(hub, 'sigma', 'captures', 'mobile--duo-open'))], [[], false])
+  const named = () => calls.splice(0).map((args) => args[args.indexOf('--only') + 1])
+  await capture({ only: [HOME] })
+  assert.deepEqual(named(), [`^(?:${HOME})$`, `^(?:${HOME})$`], 'one screen: captured, and resumed once as it stopped')
+  await capture({ full: true })
+  assert.deepEqual(named(), [`^(?:${HOME}|${SHOP})$`, `^(?:${HOME}|${SHOP})$`])
+  const command = await run(['views', '--hub', hub, '--capture', 'duo-open'])
+  assert.deepEqual([command.status, command.stdout, command.stderr], [1, '', `sigma views: ${why}\n`])
+  assert.equal((await run(['views', '--hub', hub, '--full'])).status, 2)
+  assert.equal((await run(['views', '--hub', hub, '--capture', 'duo-open', '--full', '--only', HOME])).status, 2)
+})
+
+test('`sigma init --only` that names every state of the canvas, or of the code with no canvas yet, is a full capture: it stops past the preview cap', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = await twoScreens(1)
+  const calls = []
+  const only = (...ids) => init(hub, async (args) => (calls.push(args), 1), { only: ids })
+  const every = await only(HOME, SHOP)
+  assert.equal(every.text, `mobile: skipped: --only names every state, which is a full capture: nothing was captured.\n${ask('9 stories on ios and android, about a minute', 'init', '--hub', hub, '--app', 'mobile', '--full')}\n`)
+  assert.deepEqual(calls, [])
+  await only(HOME)
+  assert.equal(calls.length, 2, 'one state: captured, and resumed once as it stopped')
+
+  const app = appRepo()
+  const bare = hubOver(app).hub
+  capPreview(bare, 1)
+  const ids = (await sigma.declaredStates(sigma.readHub(bare).apps[0], bare)).map((state) => state.id)
+  assert.match((await run(['init', '--hub', bare, '--only', ids.join(',')])).stdout, /^mobile: skipped: --only names every state, which is a full capture: nothing was captured\.\n/)
 })
 
 // ── what is every story, and what it takes ──
@@ -186,7 +257,7 @@ test('how long a full capture takes is read from the app’s last captures, plat
 
 test('no skill, agent, brief, workflow or hook shows a Sigma command with --full but the sigma skill, which says only a person asks for it', () => {
   const texts = (folder) => (existsSync(path.join(ROOT, folder)) ? readdirSync(path.join(ROOT, folder), { recursive: true }) : []).map((file) => path.join(folder, String(file))).filter((file) => /\.(md|json|js|mjs|sh)$/.test(file) && !/node_modules|\/evals\/|\/tests\/|\.test\.mjs$/.test(file))
-  const showing = ['skills', 'agents', 'workflows', 'hooks', 'templates', 'mods', 'tools/sigma/hooks'].flatMap(texts).filter((file) => /sigma(?:\.mjs)? (?:capture|init|gate|baseline|recapture)[^`\n]*--full/.test(readFileSync(path.join(ROOT, file), 'utf8')))
+  const showing = ['skills', 'agents', 'workflows', 'hooks', 'templates', 'mods', 'tools/sigma/hooks'].flatMap(texts).filter((file) => /sigma(?:\.mjs)? (?:capture|init|gate|baseline|recapture|views)[^`\n]*--full/.test(readFileSync(path.join(ROOT, file), 'utf8')))
   assert.deepEqual(showing, ['skills/sigma/SKILL.md'])
   assert.match(readFileSync(path.join(ROOT, 'skills/sigma/SKILL.md'), 'utf8'), /\*\*Never pass `--full` on your own\.\*\*/)
 })
@@ -212,7 +283,7 @@ const executable = (file, text) => {
  * the programs a capture runs, first in its PATH: an `npx` that stands for Metro and its control
  * server, an `xcrun` and an `adb` that log each call and fail. The real ones are never reached.
  */
-async function expoApp() {
+async function expoApp({ held = [] } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'sigma-full-expo-'))
   const app = path.join(root, 'app')
   const cli = path.join(app, 'node_modules', '@expo', 'cli')
@@ -228,7 +299,8 @@ async function expoApp() {
   const port = await freePort()
   const config = path.join(root, 'capture.json')
   const dir = path.join(root, 'captures')
-  writeFileSync(config, JSON.stringify({ ...readJson(path.join(hubOver(app).hub, 'sigma', 'mobile', 'capture.json')), controlUrl: `http://127.0.0.1:${port}`, outDir: dir }))
+  writeFileSync(config, JSON.stringify({ ...readJson(path.join(hubOver(app).hub, 'sigma', 'mobile', 'capture.json')), controlUrl: `http://127.0.0.1:${port}`, outDir: dir, quarantineFile: path.join(root, 'quarantine.json') }))
+  writeFileSync(path.join(root, 'quarantine.json'), JSON.stringify(held))
   const bin = path.join(root, 'bin')
   const log = path.join(root, 'devices.log')
   mkdirSync(bin)
@@ -262,6 +334,19 @@ test('a resumed capture whose platforms are both complete touches no device, a s
     ['android', 'a-still--x', 'captured'],
     ['android', 'b-moving--x', 'quarantined'],
   ])
+})
+
+test('a story the quarantine file holds is journalled so on a platform that is complete, with no device touched for it', async () => {
+  const held = { id: 'a-still--x', reason: 'renders a native map', date: '2026-12-01', owner: 'app-engineer' }
+  const { dir, taken, resume, devices } = await expoApp({ held: [held] })
+  // Never journalled on iOS; captured on Android before the file held it.
+  taken('ios', 'b-moving--x', 'quarantined')
+  taken('android', 'a-still--x', 'captured')
+  taken('android', 'b-moving--x', 'quarantined')
+  const { status, stdout } = await resume()
+  assert.deepEqual([status, devices()], [0, []], stdout)
+  const stories = readJson(path.join(dir, 'manifest.json')).stories.filter((entry) => entry.id === held.id)
+  assert.deepEqual(stories.map((entry) => [entry.platform, entry.status, entry.quarantine]), ['ios', 'android'].map((platform) => [platform, 'quarantined', { reason: held.reason, date: held.date, owner: held.owner }]))
 })
 
 test('a capture that stopped on the second platform goes on there: the first one, complete, is not walked through again', async () => {

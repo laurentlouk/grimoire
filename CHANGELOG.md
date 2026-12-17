@@ -4,16 +4,16 @@
 
 On a React Native app of 1,086 stories, a full capture takes about an hour per platform. The gate started one for a PR that reached 518 stories, because 27 changed files were tied to none. Then a baseline refresh an agent had started as a follow-up ran for hours. Each time it was resumed, it opened the same 61 animated stories again. The owner's rule: a full capture runs only when a person asks for it, in those words.
 
-- **`--full` is the one way to a full capture** (`src/sigma/full.ts`): `sigma capture`, `init`, `gate`, `baseline --refresh` and `recapture` take it. Without it, each stops before it captures anything, exits 1, and says how many stories, about how long, and the command to type.
-  - **Breaking:** `sigma capture` with neither `--only` nor `--full`, and `sigma init` with neither, capture nothing now. An `--only` that matches every story needs `--full` too.
-- **The gate never falls back to everything.** It gives no stamp and captures nothing when it cannot tie a changed file to a story, when the PR reaches every story, when git cannot compare, or when there is no baseline. It names the files and says what to do: read them, pass `--accept`, or ask for a full capture. Every app of the hub is read before the first one is captured.
+- **`--full` is the one way to a full capture** (`src/sigma/full.ts`): `sigma capture`, `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture` take it. Without it, each stops before it captures anything, exits 1, and says how many stories, about how long, and the command to type.
+  - **Breaking:** `sigma capture` with neither `--only` nor `--full`, and `sigma init` with neither, capture nothing now. An `--only` that matches or names every story needs `--full` too. So does the first `sigma views --capture` of a view, which takes every screen.
+- **The gate never falls back to everything.** It gives no stamp and captures nothing when it cannot tie a changed file to a story, when the PR reaches every story, when git cannot compare, or when there is no baseline. It names the files and gives the command for each way on: with `--accept` once they are read, or with `--full`. Every app of the hub is read before the first one is captured.
 - **The refresh does the same,** and leaves the baseline where it is. It still takes again only what main changed, and reuses the rest. With `--full` it captures the app whole, even when its baseline is already at main's HEAD.
 - **`sigma update` stops** when every story shows the change.
 - **A small board is not asked about:** a change that reaches every story of a board of at most `sigma.preview.max` stories (12 by default) is captured.
 - **No agent asks for it.** The sigma skill says never to pass `--full` on its own, and to say a stale baseline in one line. `land` no longer reads as if the agent runs the refresh. The factory captures only the changed stories when there is no baseline, where it captured an app whole on one platform.
 - **A resumed capture opens no story twice** (#305). A story that quarantined itself is kept like a captured one; `--again` still takes it again. The log says once how many were kept. A platform with nothing left to take is not touched. Stories kept in between no longer hide that the app stopped answering.
 
-Tests: `tools/sigma/tests/full.test.mjs` is new. It calls each command without `--full`, and resumes a capture over a fake Metro whose `xcrun` and `adb` must never be called. There are new cases in `gate`, `gate-baseline`, `update` and `capture-loop`. Three eval cases, not run against a model.
+Tests: `tools/sigma/tests/full.test.mjs` is new. It calls each command without `--full`, and resumes a capture over a fake Metro whose `xcrun` and `adb` must never be called. There are new cases in the tests of the gate, the baseline, the update and the capture loop. Three eval cases, not run against a model.
 
 ## 0.129.0 — The factory says up front whether its build will merge by itself
 

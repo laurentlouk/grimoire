@@ -116,23 +116,25 @@ export const keptOnResume = (result: StoryResult | null, versionKey: string): bo
 
 /**
  * What a run has to do on a platform: the stories it keeps from the journal (`keptOnResume`, only when
- * it resumes), and how many it leaves to take. A story held in quarantine (`quarantine`) is neither,
- * once journalled so. With none left, the platform is complete.
+ * it resumes), and how many it leaves to take. A story held in quarantine (`quarantine`) is neither:
+ * it is journalled, never opened. With none left, the platform is complete.
  */
 export const resumePlan = (input: Pick<CaptureDeps, 'stories' | 'versionKey' | 'resume' | 'again'> & { platform: Platform; quarantine: readonly Pick<QuarantineEntry, 'id'>[]; store: Pick<CaptureDeps['store'], 'read'> }): { kept: Set<string>; left: number } => {
   const held = new Set(input.quarantine.map((entry) => entry.id))
   const kept = new Set<string>()
   let left = 0
   for (const { id } of input.stories) {
-    const result = input.resume && !input.again ? input.store.read(input.platform, id) : null
-    if (held.has(id)) left += result?.versionKey === input.versionKey && result.status === 'quarantined' ? 0 : 1
-    else if (keptOnResume(result, input.versionKey)) kept.add(id)
+    if (held.has(id)) continue
+    if (input.resume && !input.again && keptOnResume(input.store.read(input.platform, id), input.versionKey)) kept.add(id)
     else left += 1
   }
   return { kept, left }
 }
 
-const baseResult = (entry: CaptureStory, deps: CaptureDeps): Omit<StoryResult, 'status' | 'durationMs'> => ({
+/** Which platform and code a result is of. */
+type ResultOf = { versionKey: string; device: Pick<CaptureDeps['device'], 'platform'> }
+
+const baseResult = (entry: CaptureStory, deps: ResultOf): Omit<StoryResult, 'status' | 'durationMs'> => ({
   id: entry.id,
   title: entry.title,
   name: entry.name,
@@ -145,6 +147,20 @@ const baseResult = (entry: CaptureStory, deps: CaptureDeps): Omit<StoryResult, '
   failure: null,
   quarantine: null,
 })
+
+/** The result of a story the quarantine holds: never opened. */
+const heldResult = (entry: CaptureStory, hold: QuarantineEntry, deps: ResultOf): StoryResult => ({ ...baseResult(entry, deps), status: 'quarantined', durationMs: 0, quarantine: { reason: hold.reason, date: hold.date, owner: hold.owner } })
+
+/**
+ * Journals the stories the quarantine holds on a platform a resumed run has nothing left to take on
+ * (resumePlan): the run leaves its device alone, and its manifest still says what is held and why.
+ */
+export const journalHeld = (input: Pick<CaptureDeps, 'stories' | 'quarantine' | 'versionKey'> & { platform: Platform; store: Pick<CaptureDeps['store'], 'write'> }): void => {
+  for (const hold of input.quarantine) {
+    const entry = input.stories.find((story) => story.id === hold.id)
+    if (entry !== undefined) input.store.write(heldResult(entry, hold, { versionKey: input.versionKey, device: { platform: input.platform } }))
+  }
+}
 
 const failed = (entry: CaptureStory, deps: CaptureDeps, durationMs: number, failureClass: FailureClass, reason: string): StoryResult => ({
   ...baseResult(entry, deps),
@@ -387,7 +403,7 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
 
     let result: StoryResult
     if (hold) {
-      result = { ...baseResult(entry, deps), status: 'quarantined', durationMs: 0, quarantine: { reason: hold.reason, date: hold.date, owner: hold.owner } }
+      result = heldResult(entry, hold, deps)
     } else {
       if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await relaunch(deps.recover)
       result = await captureStory(entry, deps, sameVersion)

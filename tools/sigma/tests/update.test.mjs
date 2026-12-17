@@ -239,6 +239,8 @@ test("a change every story of the canvas shows stops the update before any captu
     assert.equal(text, `mobile: stopped before capturing: every story shows what main changed since ${from.slice(0, 7)}, through ${PILL_FILE}: only a person can ask for a full capture: node ${SIGMA} init --hub ${hub} --app mobile --full\n`)
   }
   assert.deepEqual(differing(design, was), [])
+  const run = spawnSync(process.execPath, [SIGMA, 'update', '--hub', hub], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: path.join(hub, '.gate-lock') } })
+  assert.deepEqual([run.status, run.stdout.startsWith('mobile: stopped before capturing: every story shows')], [1, true], 'a stop is no success')
 })
 
 test('a capture that stops leaves the canvas as it was; the next update goes on from the states it took', { skip: NEEDS_DEPS }, async () => {

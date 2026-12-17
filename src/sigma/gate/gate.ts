@@ -308,7 +308,7 @@ async function planApp(app: HubApp, hub: Hub, options: GateOptions): Promise<{ p
   if (options.full === true) return { plan, stop: null }
   const why = baseline === null || against === null ? ({ kind: 'baseline' } as const) : whyFull(against, { commit: baseline.info.commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { plan, stop: null }
-  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: ['gate', '--hub', hub.hub, '--app', app.name, '--full'] }) }
+  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: ['gate', '--hub', hub.hub, '--app', app.name], accepted: options.accept ?? [] }) }
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails. */

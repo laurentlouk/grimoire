@@ -15,12 +15,15 @@
 //  goes on where it stopped, and one that ended asks for nothing again: a state that failed on the
 //  view is named, and not tried again until its screen changes or `--only` names it. A screen and its
 //  views show the same code: the app must be at the commit the canvas was written from, its tree
-//  clean. The capture holds the gate's lock (gate/lock.ts), as it uses the gate's simulators.
+//  clean. The capture holds the gate's lock (gate/lock.ts), as it uses the gate's simulators. Every
+//  screen at once is a full capture of the view, which only a person asks for, with `--full` (full.ts);
+//  what a capture that stopped left is not.
 
 import { existsSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { keptOnResume } from '../capture/loop.ts'
 import { createFsStore } from '../capture/store.ts'
+import { askForFull, namesEvery } from '../full.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf } from '../gate/resume.ts'
@@ -122,6 +125,8 @@ export type CaptureViewOptions = {
   view: string
   /** The screens to capture, captured before or not; null: those the view still needs. */
   only: readonly string[] | null
+  /** Every screen of the canvas captured on the view: a person asked for it, in those words (full.ts). */
+  full?: boolean
   lockWait: number
   lockDir: string
   pid: number
@@ -170,7 +175,11 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
     const hashes = new Map(viewedScreens(readCanvasRecord(hub.design, app.name) as CanvasRecord).map((screen) => [screen.id, screen.treeHash]))
     const unknown = (options.only ?? []).filter((id) => !hashes.has(id))
     if (unknown.length > 0) return none('refused', `${unknown.join(', ')}: no such screen on ${app.name}'s canvas`)
-    const states = options.only === null ? (viewWorkOf(hub, app).find((work) => work.view === view.name)?.toCapture ?? []) : [...options.only]
+    const states = options.only !== null ? [...options.only] : options.full === true ? [...hashes.keys()] : (viewWorkOf(hub, app).find((work) => work.view === view.name)?.toCapture ?? [])
+    if (options.full !== true && namesEvery(states, [...hashes.keys()], hub.preview.max)) {
+      const command = ['views', '--hub', hub.hub, '--app', app.name, '--capture', view.name, '--full']
+      return none('refused', `${app.name}: every screen on ${view.label} is a full capture of that view: nothing was captured.\nFor some screens: --only <state>[,<state>…].\n${await askForFull(app, hub, command, { platforms: ['ios'], screens: states.length })}`)
+    }
     if (states.length === 0) return none('done', `${app.name}: ${view.name} has every screen as it is now: nothing to capture`)
 
     // What a capture of this code that stopped took is kept; any other result of these states goes first.

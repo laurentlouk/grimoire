@@ -26,7 +26,8 @@ The plan is `docs/plans/2026-12-04-sigma-plan.md`. The plugin root is the direct
 A full capture takes every story of an app. On a large app it takes an hour per platform, holds the simulators and slows the machine. The owner's rule (2026-12-17): Sigma never does it by itself.
 
 - **Never pass `--full` on your own.** Not to get a stamp, not to bring a stale baseline up to date, not as a follow-up. Pass it only when a person asked for a full capture, in those words.
-- **Without `--full`, a command that would take every story stops.** It captures nothing. It says how many stories, about how long, and the command to type. `capture`, `init`, `gate`, `baseline --refresh` and `recapture` do this. `update` never takes every story.
+- **Without `--full`, a command that would take every story stops.** It captures nothing. It says how many stories, about how long, and the command to type. `capture`, `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture` do this. `update` never takes every story.
+- **A list of every story is a full capture too.** Never get round the stop with an `--only` that names or matches them all.
 - **When a command stops, do first what needs no full capture.** Read the files it names, and pass `--accept` for those that draw nothing. Then tell the person what is left: the count, the time and the command. Wait for their answer.
 - **A change that reaches every story counts as a full capture:** a token file, Storybook's preview. A board of at most `sigma.preview.max` stories (12 by default) does not.
 - **Say a stale baseline in one line, and leave it.** The person decides when to run `sigma baseline --refresh`.
@@ -242,12 +243,13 @@ A canvas draws each screen at the pinned simulator's size. A **view** is one mor
 
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] [--json]                  # per view, the screens to capture, to write, and failed; nothing is written
-node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --capture <view> [--only <state>[,<state>…]] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --capture <view> [--only <state>[,<state>…] | --full] [--lock-wait <seconds>]
 node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --write                   # the captured ones written into the canvas, each beside its screen
 ```
 
 1. **Draw the screens first.** A view's brief starts from its screen's drawing (`seed.html`), so the sizes stay one design.
 2. **Set the posture, then capture that view.** No command of Xcode folds a simulator. Use the desktop app's simulator tool (`set_posture`) when the session has it. Else ask the owner to fold it in the Simulator. A capture whose lit screen is not the view's is refused before it starts, with both sizes.
+   - Every screen at once is a full capture of that view. It stops, and says how many screens and about how long: show that to the owner. Add `--full` only once they ask for it. What a capture that stopped left is taken with no flag.
 3. **Do the same for each other view,** one at a time: they share the simulator and Metro.
 4. **Write them:** `sigma views --write`. It refuses when the app's own screens would change too: run `sigma update` first.
 5. **Draw their frames** with the draw workflow, as any other.

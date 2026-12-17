@@ -6,13 +6,15 @@
 //  stories a full capture takes an hour per platform, holds the simulators and slows the machine; a
 //  gate and a refresh each started one nobody had asked for. So:
 //   • `--full` is the one way to a full capture, on each command that can do one: `sigma capture`,
-//     `init`, `gate`, `baseline --refresh` and `recapture`. Without it the command stops before it
+//     `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture`. Without it the command stops before it
 //     captures anything, and says how many stories, about how long, and the command to type.
 //   • A change that reaches every story is a full capture too (`reachesEveryStory`): a token file, or
 //     Storybook's preview. One of no more stories than the hub's preview cap (`sigma.preview.max`, 12)
 //     is not: the owner set that number as what may be captured at any time.
-//   • A `--only` pattern that matches every story selects nothing: it needs `--full` as well. A list
-//     that names each story does not (reach.ts `onlyPattern`): it is what a selection captures.
+//   • An `--only` that takes every story selects nothing: it needs `--full` as well, a pattern
+//     (`captureStop`) or a list of every state (`namesEvery`: `init`, `views`). `sigma capture` alone
+//     takes a list of names as it is (reach.ts `onlyPattern`): it is what the command that selected
+//     them hands over, having stopped before if it was every story.
 //  Nothing here captures.
 
 import { readFileSync } from 'node:fs'
@@ -47,6 +49,9 @@ export function reachesEveryStory(selection: Pick<RecaptureSelection, 'states' |
     return every.length > max && every.every((story) => taken.has(`${platform}/${story.id}`))
   })
 }
+
+/** Whether a list of ids is every one of `all`; never when those are `max` or fewer. */
+export const namesEvery = (ids: readonly string[], all: readonly string[], max: number): boolean => all.length > max && all.every((id) => ids.includes(id))
 
 /** The changed files that reach every state of a selection. */
 const reachingAll = (states: readonly SelectedState[]): string[] => (states[0]?.via ?? []).filter((file) => states.every((state) => state.via.includes(file)))
@@ -91,18 +96,19 @@ function secondsPerState(app: HubApp, out: string, platform: Platform): number {
   return best.seconds > 0 ? best.seconds / best.states : SECONDS_PER_STATE
 }
 
-/** What a capture is asked for, when it is less than every state on every platform: the platforms, and the stories or the routes alone. */
-export type FullScope = { platforms?: readonly Platform[]; source?: 'stories' | 'routes' | 'all' }
+/** What a capture is asked for, when it is less than every state on every platform: the platforms, the stories or the routes alone, or a number of `screens` (a device view's). */
+export type FullScope = { platforms?: readonly Platform[]; source?: 'stories' | 'routes' | 'all'; screens?: number }
 
 /** Whether an app is a web one: its states are pages, on one platform. */
 const isWebApp = (app: HubApp): boolean => app.kind === 'web-next' || app.kind === 'web-vite'
 
 /**
- * The states a full capture of `scope` takes, read from the app's code; null when it cannot be read:
- * Sigma's dependencies are never installed only to count.
+ * The states a full capture of `scope` takes, read from the app's code; null when it cannot be read.
+ * `install`: Sigma's dependencies are installed to read it when they are not yet, as a capture that
+ * goes on needs them; never only to count.
  */
-async function statesIn(app: HubApp, hubDir: string, { source = 'all' }: FullScope): Promise<DeclaredState[] | null> {
-  if (!isWebApp(app) && findSigmaDeps() === null) return null
+async function statesIn(app: HubApp, hubDir: string, { source = 'all' }: FullScope, install = false): Promise<DeclaredState[] | null> {
+  if (!install && !isWebApp(app) && findSigmaDeps() === null) return null
   try {
     return (await declaredStates(app, hubDir)).filter((state) => source === 'all' || isWebApp(app) || state.kind === (source === 'stories' ? 'story' : 'route'))
   } catch {
@@ -110,15 +116,18 @@ async function statesIn(app: HubApp, hubDir: string, { source = 'all' }: FullSco
   }
 }
 
+/** The ids of every state an app's code declares; none when it cannot be read. */
+export const declaredIds = async (app: HubApp, hubDir: string): Promise<string[]> => ((await statesIn(app, hubDir, {})) ?? []).map((state) => state.id)
+
 /** What a full capture of an app takes, in words: `1086 stories on ios and android, about 2 h`; with no count when its code cannot be read. */
 export async function fullSize(app: HubApp, hub: { hub: string; out: string }, scope: FullScope = {}): Promise<string> {
   const platforms: readonly Platform[] = isWebApp(app) ? ['web'] : (scope.platforms ?? BOTH_NATIVE)
   const on = isWebApp(app) ? '' : ` on ${platforms.join(' and ')}`
+  const taking = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}${on}, ${aboutTime(platforms.reduce((sum, platform) => sum + secondsPerState(app, hub.out, platform) * count, 0))}`
+  if (scope.screens !== undefined) return taking(scope.screens, 'screen', 'screens')
   const states = await statesIn(app, hub.hub, scope)
   if (states === null) return `every ${isWebApp(app) ? 'page' : 'story'}${on}`
-  const what = states.every((state) => state.kind === 'story') ? ['story', 'stories'] : ['state', 'states']
-  const seconds = platforms.reduce((sum, platform) => sum + secondsPerState(app, hub.out, platform) * states.length, 0)
-  return `${states.length} ${what[states.length === 1 ? 0 : 1]}${on}, ${aboutTime(seconds)}`
+  return states.every((state) => state.kind === 'story') ? taking(states.length, 'story', 'stories') : taking(states.length, 'state', 'states')
 }
 
 /** What every stop ends with: who decides a full capture, what it takes, and the command to type. */
@@ -133,12 +142,13 @@ export const whyEvery = (selection: RecaptureSelection, board: Manifest, max: nu
 
 /**
  * What a command that captures a change says when it stops rather than capture the app whole: what it
- * cannot tell, what that leaves (`left`), what to do, and the full capture's command. `who` made the
- * change (the PR, main); `again` is the command run again with --accept (the gate, the refresh).
+ * cannot tell, what that leaves (`left`), what to do, and the commands to type: `command` again with
+ * `--accept` (the files `accepted` before kept), or with `--full`. `who` made the change (the PR,
+ * main); `again` names the command (the gate, the refresh).
  */
-export async function fullStop(input: { app: HubApp; hub: { hub: string; out: string }; why: FullWhy; who: string; left: string; again: string; command: readonly string[] }): Promise<string> {
+export async function fullStop(input: { app: HubApp; hub: { hub: string; out: string }; why: FullWhy; who: string; left: string; again: string; command: readonly string[]; accepted?: readonly string[] }): Promise<string> {
   const { app, hub, why, who, left, again, command } = input
-  const ask = await askForFull(app, hub, command)
+  const ask = await askForFull(app, hub, [...command, '--full'])
   if (why.kind === 'baseline') return `no baseline, so Sigma cannot tell what ${who} changes: ${left}.\n${ask}\nBetter, once, on main: sigma capture --full, sigma build, then sigma baseline. Each PR is then compared with it.`
   if (why.kind === 'git') return `git cannot compare ${who} with the baseline's commit ${why.commit.slice(0, 7)}: ${left}.\nRun git fetch in ${app.root}, then ${again} again.\n${ask}`
   if (why.kind === 'every') return `${who} reaches every story${why.via.length === 0 ? '' : `, through ${why.via.join(', ')}`}: ${left}.\n${ask}`
@@ -146,7 +156,8 @@ export async function fullStop(input: { app: HubApp; hub: { hub: string; out: st
   return [
     `${who} changes ${why.files.length} ${one ? 'file' : 'files'} that Sigma cannot tie to a story, and that may change what is drawn: ${left}.`,
     `  ${why.files.join(', ')}`,
-    one ? `Read it. If it draws nothing, run ${again} again with --accept ${why.files[0] ?? ''}.` : `Read each one. For those that draw nothing, run ${again} again with --accept <file>[,<file>…].`,
+    `${one ? 'Read it. If it draws nothing' : 'Read each one. For those that draw nothing'}, run ${again} again:`,
+    `  ${sigmaCommand([...command, '--accept', [...(input.accepted ?? []), ...(one ? why.files : ['<file>', '<file>'])].join(',')])}`,
     `If ${one ? 'it' : 'one'} may change every story: ${ask[0]?.toLowerCase() ?? ''}${ask.slice(1)}`,
   ].join('\n')
 }
@@ -167,8 +178,8 @@ export async function captureStop(input: { hub: string; config: string; args: re
     // No sigma block in the hub: the capture still needs --full, its size unknown.
   }
   if (only !== null) {
-    // With no state to read, a pattern that matches the empty name (`.*`) matches them all.
-    const ids = (found === null ? null : await statesIn(found.app, found.hub.hub, scope))?.map((state) => state.id) ?? ['']
+    // With no state to read, a pattern that takes a name no app has takes any.
+    const ids = (found === null ? null : await statesIn(found.app, found.hub.hub, scope, true))?.map((state) => state.id) ?? ['zz9-zz9--zz9']
     const pattern = new RegExp(only)
     if (!ids.every((id) => pattern.test(id))) return null
   }

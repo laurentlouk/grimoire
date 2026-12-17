@@ -168,11 +168,11 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - A state main's board holds that neither its catalog nor the code at HEAD ties to a file cannot be reached: it keeps main's capture, and the gate and the refresh note it.
   - A changed file that reaches no state is ignored when it cannot render: a test, a doc, repository meta.
   - Any other unreached file means reach cannot decide: `package.json`, a Babel config, an image no import names. The gate then stops before any capture, with no stamp, and names each file.
-  - **Sigma never captures every story by itself.** *(owner, 2026-12-17: "It should never do this by itself.")* A full capture runs only when a person asks for it, in those words: `--full`, on `sigma capture`, `init`, `gate`, `baseline --refresh` and `recapture`.
+  - **Sigma never captures every story by itself.** *(owner, 2026-12-17: "It should never do this by itself.")* A full capture runs only when a person asks for it, in those words: `--full`, on `sigma capture`, `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture`.
     - Without `--full`, each of them stops before it captures anything. It says how many stories, about how long (from the app's last captures), and the command to type.
     - The gate and the refresh stop when reach cannot decide, when git cannot compare, when there is no baseline, and when the change reaches every story (a token file, Storybook's preview). Every app is read before the first one is captured.
     - A board of at most `sigma.preview.max` stories is captured when a change reaches all of it. The owner set that number as what may be captured at any time.
-    - An `--only` that matches every story needs `--full` too.
+    - An `--only` that matches or names every story needs `--full` too. So does every screen at once on a device view.
     - No agent passes `--full` on its own. A stale baseline is said in one line, never refreshed as a follow-up.
     - Measured on a React Native app of 1,086 stories: a gate captured them all for a PR that reached 518, because 27 changed files were tied to no story. A refresh started by an agent then ran for hours.
     - Rejected: **capturing what the PR reaches, then giving no stamp.** The run would be taken again once the files are read.

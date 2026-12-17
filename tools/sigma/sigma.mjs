@@ -8095,17 +8095,16 @@ const keptOnResume = (result, versionKey) =>
 
 /**
  * What a run has to do on a platform: the stories it keeps from the journal (`keptOnResume`, only when
- * it resumes), and how many it leaves to take. A story held in quarantine (`quarantine`) is neither,
- * once journalled so. With none left, the platform is complete.
+ * it resumes), and how many it leaves to take. A story held in quarantine (`quarantine`) is neither:
+ * it is journalled, never opened. With none left, the platform is complete.
  */
 const resumePlan = (input) => {
   const held = new Set(input.quarantine.map((entry) => entry.id))
   const kept = new Set()
   let left = 0
   for (const { id } of input.stories) {
-    const result = input.resume && !input.again ? input.store.read(input.platform, id) : null
-    if (held.has(id)) left += result?.versionKey === input.versionKey && result.status === 'quarantined' ? 0 : 1
-    else if (keptOnResume(result, input.versionKey)) kept.add(id)
+    if (held.has(id)) continue
+    if (input.resume && !input.again && keptOnResume(input.store.read(input.platform, id), input.versionKey)) kept.add(id)
     else left += 1
   }
   return { kept, left }
@@ -8124,6 +8123,20 @@ const baseResult = (entry, deps) => ({
   failure: null,
   quarantine: null,
 })
+
+/** The result of a story the quarantine holds: never opened. */
+const heldResult = (entry, hold, deps) => ({ ...baseResult(entry, deps), status: 'quarantined', durationMs: 0, quarantine: { reason: hold.reason, date: hold.date, owner: hold.owner } })
+
+/**
+ * Journals the stories the quarantine holds on a platform a resumed run has nothing left to take on
+ * (resumePlan): the run leaves its device alone, and its manifest still says what is held and why.
+ */
+const journalHeld = (input) => {
+  for (const hold of input.quarantine) {
+    const entry = input.stories.find((story) => story.id === hold.id)
+    if (entry !== undefined) input.store.write(heldResult(entry, hold, { versionKey: input.versionKey, device: { platform: input.platform } }))
+  }
+}
 
 const failed = (entry, deps, durationMs, failureClass, reason) => ({
   ...baseResult(entry, deps),
@@ -8366,7 +8379,7 @@ const captureAll = async (deps) => {
 
     let result
     if (hold) {
-      result = { ...baseResult(entry, deps), status: 'quarantined', durationMs: 0, quarantine: { reason: hold.reason, date: hold.date, owner: hold.owner } }
+      result = heldResult(entry, hold, deps)
     } else {
       if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await relaunch(deps.recover)
       result = await captureStory(entry, deps, sameVersion)
@@ -9912,11 +9925,16 @@ const resolveTarget = async (platform, metroPort, config, runIn, onView = null) 
   }
 }
 
-/** Whether a resumed run has nothing left to take on a platform: each of its stories was taken, or is held. */
-const completeOnResume = (input) => input.resume && input.stories.length > 0 && resumePlan(input).left === 0
-
-/** What a resumed run says of a platform it has nothing left to take on. */
-const completeLine = (platform, total) => `${platform}: complete: its ${total} stories were all taken from this code before the capture stopped`
+/**
+ * Whether a resumed run has nothing left to take on a platform, each of its stories taken or held. It
+ * then says so, journals the held ones, and leaves the device alone.
+ */
+const completeOnResume = (input, log) => {
+  if (!input.resume || input.stories.length === 0 || resumePlan(input).left > 0) return false
+  journalHeld(input)
+  log(`${input.platform}: complete: its ${input.stories.length} stories were all taken from this code before the capture stopped`)
+  return true
+}
 
 /** What a resumed run says, once, of the stories it keeps. */
 const keptLine = (platform, kept, left) => `${platform}: ${kept} ${kept === 1 ? 'story' : 'stories'} kept from the capture of this code that stopped, ${left} left to take`
@@ -9970,11 +9988,9 @@ const runCapture = async (options) => {
     log(`${stories.length} stories, code version ${git.versionKey}`)
 
     for (const platform of args.platforms) {
-      // Complete already: its device is not touched, however many times the run is resumed.
-      if (completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again })) {
-        log(completeLine(platform, stories.length))
-        continue
-      }
+      // Complete already: its device is not touched, however many times the run is resumed. Metro did
+      // start: only its control server says which stories there are.
+      if (completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again }, log)) continue
       const target = await resolveTarget(platform, metroPort, config, runIn, onView)
       const [terminate] = target.commands
       // Registered before the device changes, so a signal during the preparation still undoes it.
@@ -10602,6 +10618,30 @@ const runRouteCapture = async (options
     // The owner's own quarantine of route states.
     ...(config.quarantineFile === null ? [] : loadQuarantine(config.quarantineFile)).filter((held) => held.id.startsWith(ROUTE_STATE_PREFIX) && !journalled.some((route) => route.id === held.id)),
   ]
+  const toStory = (entry) => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
+  const stories = [...states.map(toStory), ...journalled.map(toStory)]
+
+  // Stories and routes side by side: every result the folder holds.
+  const finish = () => {
+    const manifest = buildManifest({
+      git,
+      devices: { ios: config.devices.ios, android: config.devices.android },
+      results: [...store.list('ios'), ...store.list('android')],
+      timing: {
+        runSeconds: Math.round(((options.earlier?.runSeconds ?? 0) * 1000 + Date.now() - runStarted) / 100) / 10,
+        metroSeconds: Math.round(((options.earlier?.metroSeconds ?? 0) * 1000 + metroMs) / 100) / 10,
+        prepareSeconds: Math.round(((options.earlier?.prepareSeconds ?? 0) * 1000 + prepareMs) / 100) / 10,
+      },
+    })
+    writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    for (const [platform, summary] of Object.entries(manifest.platforms)) log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
+    return 0
+  }
+
+  // A platform with none left to take is not walked again. The routes are read from the code, so with
+  // no platform left, nothing starts: no Metro, no server.
+  const platforms = args.platforms.filter((platform) => !completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again }, log))
+  if (platforms.length === 0) return finish()
   const replayed = replayedSources(dataSources, options.data, warn)
 
   // Ctrl-C or a kill stops whatever has started by then.
@@ -10645,14 +10685,8 @@ const runRouteCapture = async (options
     metro = await startMetro({ appRoot, port: metroPort, overrideConfig, baseEnv: process.env, appEnv: { ...routes.metro.env, ...seams }, log })
     metroMs = Date.now() - metroStarted
 
-    const toStory = (entry) => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
-    const stories = [...states.map(toStory), ...journalled.map(toStory)]
     const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.filter((route) => route.journal).map((route) => route.id)]
-    for (const platform of args.platforms) {
-      if (completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again })) {
-        log(completeLine(platform, stories.length))
-        continue
-      }
+    for (const platform of platforms) {
       const target = await resolveTarget(platform, metroPort, config, runIn, onView)
       const [terminate] = target.commands
       // Registered before the device changes, so a signal during the preparation still undoes it.
@@ -10717,20 +10751,7 @@ const runRouteCapture = async (options
     await stopAll()
   }
 
-  // Stories and routes side by side: every result the folder holds.
-  const manifest = buildManifest({
-    git,
-    devices: { ios: config.devices.ios, android: config.devices.android },
-    results: [...store.list('ios'), ...store.list('android')],
-    timing: {
-      runSeconds: Math.round(((options.earlier?.runSeconds ?? 0) * 1000 + Date.now() - runStarted) / 100) / 10,
-      metroSeconds: Math.round(((options.earlier?.metroSeconds ?? 0) * 1000 + metroMs) / 100) / 10,
-      prepareSeconds: Math.round(((options.earlier?.prepareSeconds ?? 0) * 1000 + prepareMs) / 100) / 10,
-    },
-  })
-  writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-  for (const [platform, summary] of Object.entries(manifest.platforms)) log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
-  return 0
+  return finish()
 }
 
 // ── src/sigma/drivers/web/collector.ts
@@ -15435,13 +15456,15 @@ function restoreBaseline(baselineDir, captureDir) {
 //  stories a full capture takes an hour per platform, holds the simulators and slows the machine; a
 //  gate and a refresh each started one nobody had asked for. So:
 //   • `--full` is the one way to a full capture, on each command that can do one: `sigma capture`,
-//     `init`, `gate`, `baseline --refresh` and `recapture`. Without it the command stops before it
+//     `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture`. Without it the command stops before it
 //     captures anything, and says how many stories, about how long, and the command to type.
 //   • A change that reaches every story is a full capture too (`reachesEveryStory`): a token file, or
 //     Storybook's preview. One of no more stories than the hub's preview cap (`sigma.preview.max`, 12)
 //     is not: the owner set that number as what may be captured at any time.
-//   • A `--only` pattern that matches every story selects nothing: it needs `--full` as well. A list
-//     that names each story does not (reach.ts `onlyPattern`): it is what a selection captures.
+//   • An `--only` that takes every story selects nothing: it needs `--full` as well, a pattern
+//     (`captureStop`) or a list of every state (`namesEvery`: `init`, `views`). `sigma capture` alone
+//     takes a list of names as it is (reach.ts `onlyPattern`): it is what the command that selected
+//     them hands over, having stopped before if it was every story.
 //  Nothing here captures.
 
 
@@ -15466,6 +15489,9 @@ function reachesEveryStory(selection, board, max) {
     return every.length > max && every.every((story) => taken.has(`${platform}/${story.id}`))
   })
 }
+
+/** Whether a list of ids is every one of `all`; never when those are `max` or fewer. */
+const namesEvery = (ids, all, max) => all.length > max && all.every((id) => ids.includes(id))
 
 /** The changed files that reach every state of a selection. */
 const reachingAll = (states) => (states[0]?.via ?? []).filter((file) => states.every((state) => state.via.includes(file)))
@@ -15514,11 +15540,12 @@ function secondsPerState(app, out, platform) {
 const isWebApp = (app) => app.kind === 'web-next' || app.kind === 'web-vite'
 
 /**
- * The states a full capture of `scope` takes, read from the app's code; null when it cannot be read:
- * Sigma's dependencies are never installed only to count.
+ * The states a full capture of `scope` takes, read from the app's code; null when it cannot be read.
+ * `install`: Sigma's dependencies are installed to read it when they are not yet, as a capture that
+ * goes on needs them; never only to count.
  */
-async function statesIn(app, hubDir, { source = 'all' }) {
-  if (!isWebApp(app) && findSigmaDeps() === null) return null
+async function statesIn(app, hubDir, { source = 'all' }, install = false) {
+  if (!install && !isWebApp(app) && findSigmaDeps() === null) return null
   try {
     return (await declaredStates(app, hubDir)).filter((state) => source === 'all' || isWebApp(app) || state.kind === (source === 'stories' ? 'story' : 'route'))
   } catch {
@@ -15526,15 +15553,18 @@ async function statesIn(app, hubDir, { source = 'all' }) {
   }
 }
 
+/** The ids of every state an app's code declares; none when it cannot be read. */
+const declaredIds = async (app, hubDir) => ((await statesIn(app, hubDir, {})) ?? []).map((state) => state.id)
+
 /** What a full capture of an app takes, in words: `1086 stories on ios and android, about 2 h`; with no count when its code cannot be read. */
 async function fullSize(app, hub, scope = {}) {
   const platforms = isWebApp(app) ? ['web'] : (scope.platforms ?? BOTH_NATIVE)
   const on = isWebApp(app) ? '' : ` on ${platforms.join(' and ')}`
+  const taking = (count, one, many) => `${count} ${count === 1 ? one : many}${on}, ${aboutTime(platforms.reduce((sum, platform) => sum + secondsPerState(app, hub.out, platform) * count, 0))}`
+  if (scope.screens !== undefined) return taking(scope.screens, 'screen', 'screens')
   const states = await statesIn(app, hub.hub, scope)
   if (states === null) return `every ${isWebApp(app) ? 'page' : 'story'}${on}`
-  const what = states.every((state) => state.kind === 'story') ? ['story', 'stories'] : ['state', 'states']
-  const seconds = platforms.reduce((sum, platform) => sum + secondsPerState(app, hub.out, platform) * states.length, 0)
-  return `${states.length} ${what[states.length === 1 ? 0 : 1]}${on}, ${aboutTime(seconds)}`
+  return states.every((state) => state.kind === 'story') ? taking(states.length, 'story', 'stories') : taking(states.length, 'state', 'states')
 }
 
 /** What every stop ends with: who decides a full capture, what it takes, and the command to type. */
@@ -15546,12 +15576,13 @@ const whyEvery = (selection, board, max) => (reachesEveryStory(selection, board,
 
 /**
  * What a command that captures a change says when it stops rather than capture the app whole: what it
- * cannot tell, what that leaves (`left`), what to do, and the full capture's command. `who` made the
- * change (the PR, main); `again` is the command run again with --accept (the gate, the refresh).
+ * cannot tell, what that leaves (`left`), what to do, and the commands to type: `command` again with
+ * `--accept` (the files `accepted` before kept), or with `--full`. `who` made the change (the PR,
+ * main); `again` names the command (the gate, the refresh).
  */
 async function fullStop(input) {
   const { app, hub, why, who, left, again, command } = input
-  const ask = await askForFull(app, hub, command)
+  const ask = await askForFull(app, hub, [...command, '--full'])
   if (why.kind === 'baseline') return `no baseline, so Sigma cannot tell what ${who} changes: ${left}.\n${ask}\nBetter, once, on main: sigma capture --full, sigma build, then sigma baseline. Each PR is then compared with it.`
   if (why.kind === 'git') return `git cannot compare ${who} with the baseline's commit ${why.commit.slice(0, 7)}: ${left}.\nRun git fetch in ${app.root}, then ${again} again.\n${ask}`
   if (why.kind === 'every') return `${who} reaches every story${why.via.length === 0 ? '' : `, through ${why.via.join(', ')}`}: ${left}.\n${ask}`
@@ -15559,7 +15590,8 @@ async function fullStop(input) {
   return [
     `${who} changes ${why.files.length} ${one ? 'file' : 'files'} that Sigma cannot tie to a story, and that may change what is drawn: ${left}.`,
     `  ${why.files.join(', ')}`,
-    one ? `Read it. If it draws nothing, run ${again} again with --accept ${why.files[0] ?? ''}.` : `Read each one. For those that draw nothing, run ${again} again with --accept <file>[,<file>…].`,
+    `${one ? 'Read it. If it draws nothing' : 'Read each one. For those that draw nothing'}, run ${again} again:`,
+    `  ${sigmaCommand([...command, '--accept', [...(input.accepted ?? []), ...(one ? why.files : ['<file>', '<file>'])].join(',')])}`,
     `If ${one ? 'it' : 'one'} may change every story: ${ask[0]?.toLowerCase() ?? ''}${ask.slice(1)}`,
   ].join('\n')
 }
@@ -15580,8 +15612,8 @@ async function captureStop(input) {
     // No sigma block in the hub: the capture still needs --full, its size unknown.
   }
   if (only !== null) {
-    // With no state to read, a pattern that matches the empty name (`.*`) matches them all.
-    const ids = (found === null ? null : await statesIn(found.app, found.hub.hub, scope))?.map((state) => state.id) ?? ['']
+    // With no state to read, a pattern that takes a name no app has takes any.
+    const ids = (found === null ? null : await statesIn(found.app, found.hub.hub, scope, true))?.map((state) => state.id) ?? ['zz9-zz9--zz9']
     const pattern = new RegExp(only)
     if (!ids.every((id) => pattern.test(id))) return null
   }
@@ -19767,7 +19799,7 @@ async function recaptureApps(options, scratch) {
     const every = previewed !== undefined || options.full === true ? null : whyEvery(selection, manifest, hub.preview.max)
     if (every !== null) {
       const given = [...(options.files === null ? (since === 'HEAD' ? [] : ['--since', since]) : ['--files', changed.join(',')]), ...(options.platform === undefined || options.platform === null ? [] : ['--platform', options.platform]), ...(baselineHub === null ? [] : ['--baseline', baselineHub.hub])]
-      const stopped = await fullStop({ app, hub, why: every, who: 'the change', left: `no capture. For what shows it first, at most ${hub.preview.max} ${hub.preview.max === 1 ? 'story' : 'stories'}: sigma recapture --preview`, again: 'the recapture', command: ['recapture', '--hub', hub.hub, '--app', app.name, ...given, '--full'] })
+      const stopped = await fullStop({ app, hub, why: every, who: 'the change', left: `no capture. For what shows it first, at most ${hub.preview.max} ${hub.preview.max === 1 ? 'story' : 'stories'}: sigma recapture --preview`, again: 'the recapture', command: ['recapture', '--hub', hub.hub, '--app', app.name, ...given] })
       reports.push({ ...report, captured: false, stopped })
       continue
     }
@@ -20305,7 +20337,9 @@ function formatToDrawByFile(byFile) {
 //  goes on where it stopped, and one that ended asks for nothing again: a state that failed on the
 //  view is named, and not tried again until its screen changes or `--only` names it. A screen and its
 //  views show the same code: the app must be at the commit the canvas was written from, its tree
-//  clean. The capture holds the gate's lock (gate/lock.ts), as it uses the gate's simulators.
+//  clean. The capture holds the gate's lock (gate/lock.ts), as it uses the gate's simulators. Every
+//  screen at once is a full capture of the view, which only a person asks for, with `--full` (full.ts);
+//  what a capture that stopped left is not.
 
 
 /** The canvas's screens at the app's own size: those its views are drawn beside. */
@@ -20406,7 +20440,11 @@ async function captureView(options) {
     const hashes = new Map(viewedScreens(readCanvasRecord(hub.design, app.name)).map((screen) => [screen.id, screen.treeHash]))
     const unknown = (options.only ?? []).filter((id) => !hashes.has(id))
     if (unknown.length > 0) return none('refused', `${unknown.join(', ')}: no such screen on ${app.name}'s canvas`)
-    const states = options.only === null ? (viewWorkOf(hub, app).find((work) => work.view === view.name)?.toCapture ?? []) : [...options.only]
+    const states = options.only !== null ? [...options.only] : options.full === true ? [...hashes.keys()] : (viewWorkOf(hub, app).find((work) => work.view === view.name)?.toCapture ?? [])
+    if (options.full !== true && namesEvery(states, [...hashes.keys()], hub.preview.max)) {
+      const command = ['views', '--hub', hub.hub, '--app', app.name, '--capture', view.name, '--full']
+      return none('refused', `${app.name}: every screen on ${view.label} is a full capture of that view: nothing was captured.\nFor some screens: --only <state>[,<state>…].\n${await askForFull(app, hub, command, { platforms: ['ios'], screens: states.length })}`)
+    }
     if (states.length === 0) return none('done', `${app.name}: ${view.name} has every screen as it is now: nothing to capture`)
 
     // What a capture of this code that stopped took is kept; any other result of these states goes first.
@@ -20628,6 +20666,24 @@ const initListed = (names) => (names.length < 2 ? names.join('') : `${names.slic
 const captureWhat = (only, platform) =>
   `${only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`}${platform === null ? '' : `, on ${platform}`}`
 
+/**
+ * The states of the app's canvas a capture takes itself: not a web component's variant (its page's),
+ * nor a device view's state (its view's). With no canvas yet, every state the code declares.
+ */
+async function capturedStates(app, hub) {
+  const record = readCanvasRecord(hub.design, app.name)
+  if (record === null) return declaredIds(app, hub.hub)
+  return record.states.flatMap((state) => ((record.platform === 'web' && state.kind === 'component') || (state.kind === 'screen' && state.view !== undefined) ? [] : [state.id]))
+}
+
+/** Why init stops before it captures an app, when that would be a full capture and `--full` was not given; null when it goes on. */
+async function initFullWhy(app, hub, options) {
+  const only = options.only ?? null
+  if (options.full === true || options.dryRun) return null
+  if (only === null) return 'sigma init starts with a full capture: nothing was captured.\nFor some states: --only <state>[,<state>…].'
+  return namesEvery(only, await capturedStates(app, hub), hub.preview.max) ? '--only names every state, which is a full capture: nothing was captured.' : null
+}
+
 /** The command that captures an app whole, as this run was asked for it, with `--full`. */
 const initFullCommand = (app, hub, options) => {
   const alone = capturedOn(app, options)
@@ -20760,9 +20816,10 @@ async function runInit(options) {
   for (const app of apps) {
     const skipped = await initSkip(app, hasChromium)
     const whole = (options.only ?? null) === null
+    const why = skipped !== null ? null : await initFullWhy(app, hub, options)
     if (skipped !== null) entries.push({ name: app.name, skipped })
-    else if (whole && options.full !== true && !options.dryRun) {
-      entries.push({ name: app.name, skipped: `sigma init starts with a full capture: nothing was captured.\nFor some states: --only <state>[,<state>…].\n${await askForFull(app, hub, initFullCommand(app, hub, options), initScope(app, options))}` })
+    else if (why !== null) {
+      entries.push({ name: app.name, skipped: `${why}\n${await askForFull(app, hub, initFullCommand(app, hub, options), initScope(app, options))}` })
     } else {
       work.push({ at: entries.length, app })
       const size = whole && options.dryRun ? ` (${await fullSize(app, hub, initScope(app, options))}: a full capture, which needs --full, and only a person can ask for it)` : ''
@@ -21910,7 +21967,7 @@ async function planApp(app, hub, options) {
   if (options.full === true) return { plan, stop: null }
   const why = baseline === null || against === null ? ({ kind: 'baseline' }) : whyFull(against, { commit: baseline.info.commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { plan, stop: null }
-  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: ['gate', '--hub', hub.hub, '--app', app.name, '--full'] }) }
+  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: ['gate', '--hub', hub.hub, '--app', app.name], accepted: options.accept ?? [] }) }
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails. */
@@ -22144,8 +22201,8 @@ async function planRefresh(app, baseline, hub, options) {
   const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit, manifest: baseline.manifest }, { accept: options.accept ?? [] })
   const why = options.full === true ? null : whyFull(against, { commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { against, stop: null }
-  const command = ['baseline', '--hub', hub.hub, '--app', app.name, ...(options.ref === 'main' ? [] : ['--ref', options.ref]), '--refresh', '--full']
-  return { against, stop: await fullStop({ app, hub, why, who: options.ref, left: `no capture, and the baseline stays at ${commit.slice(0, 7)}`, again: 'the refresh', command }) }
+  const command = ['baseline', '--hub', hub.hub, '--app', app.name, ...(options.ref === 'main' ? [] : ['--ref', options.ref]), '--refresh']
+  return { against, stop: await fullStop({ app, hub, why, who: options.ref, left: `no capture, and the baseline stays at ${commit.slice(0, 7)}`, again: 'the refresh', command, accepted: options.accept ?? [] }) }
 }
 
 /** Refreshes one app's baseline, as `against` says what the ref changed; the entry, else why it failed. */
@@ -23438,7 +23495,7 @@ async function recaptureMain(args, statesOnly) {
       if (left.length > 0) process.stdout.write(`  reached, not shown (checked at the gate): ${left.map((state) => state.id).join(', ')}\n`)
     }
     if (report.board !== null) process.stdout.write(`${report.board}\n`)
-    return report.apps.some((app) => app.stopped !== undefined || (app.exit !== undefined && app.exit !== 0)) ? 1 : 0
+    return report.apps.some((app) => (app.stopped !== undefined && !dryRun) || (app.exit !== undefined && app.exit !== 0)) ? 1 : 0
   } catch (error) {
     process.stderr.write(`sigma ${statesOnly ? 'states' : 'recapture'}: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -23838,7 +23895,7 @@ async function updateMain(args) {
     for (const note of report.notes) process.stderr.write(`sigma update: note: ${note}\n`)
     process.stdout.write(formatUpdate(report, resolve(hub)))
     if (report.status === 'blocked') process.stderr.write(`sigma update: ${report.message}\n`)
-    return report.status !== 'done' || report.apps.some((app) => 'skipped' in app || 'stopped' in app || 'failed' in app) ? 1 : 0
+    return report.status !== 'done' || report.apps.some((app) => 'skipped' in app || 'stopped' in app || 'every' in app || 'failed' in app) ? 1 : 0
   } catch (error) {
     process.stderr.write(`sigma update: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -23895,24 +23952,25 @@ function twinsMain(args) {
   }
 }
 
-const VIEWS_USAGE = 'usage: sigma views --hub <dir> [--app <name>] [--json]\n       sigma views --hub <dir> [--app <name>] --capture <view> [--only <state>[,<state>…]] [--lock-wait <seconds>]\n       sigma views --hub <dir> [--app <name>] --write\n'
+const VIEWS_USAGE = 'usage: sigma views --hub <dir> [--app <name>] [--json]\n       sigma views --hub <dir> [--app <name>] --capture <view> [--only <state>[,<state>…] | --full] [--lock-wait <seconds>]\n       sigma views --hub <dir> [--app <name>] --write\n'
 
 /** `sigma views`: the app's screens at its device views: what is left, one view captured, or the captured ones written into the canvas. */
 async function viewsMain(args) {
-  const flags = commandFlags(args, ['--hub', '--app', '--capture', '--only', '--lock-wait'], ['--write', '--json'])
+  const flags = commandFlags(args, ['--hub', '--app', '--capture', '--only', '--lock-wait'], ['--write', '--json', '--full'])
   const hub = flags?.given.get('--hub')
   const app = flags?.given.get('--app') ?? null
   const view = flags?.given.get('--capture')
   const only = flags?.given.get('--only')?.split(',').map((id) => id.trim()) ?? null
+  const full = flags?.switches.has('--full') === true
   const lockWait = Number(flags?.given.get('--lock-wait') ?? '0')
   const acts = [view !== undefined, flags?.switches.has('--write') === true, flags?.switches.has('--json') === true].filter(Boolean).length
-  if (flags === null || hub === undefined || acts > 1 || (view === undefined && (only !== null || flags.given.has('--lock-wait'))) || only?.includes('') === true || !Number.isFinite(lockWait) || lockWait < 0) {
+  if (flags === null || hub === undefined || acts > 1 || (view === undefined && (only !== null || full || flags.given.has('--lock-wait'))) || (full && only !== null) || only?.includes('') === true || !Number.isFinite(lockWait) || lockWait < 0) {
     process.stderr.write(VIEWS_USAGE)
     return 2
   }
   try {
     if (view !== undefined) {
-      const report = await captureView({ hub, app, view, only, lockWait, lockDir: gateLockDir(process.env), pid: process.pid, capture: captureCommand, now: () => new Date(), log: (line) => process.stderr.write(`sigma views: ${line}\n`) })
+      const report = await captureView({ hub, app, view, only, full, lockWait, lockDir: gateLockDir(process.env), pid: process.pid, capture: captureCommand, now: () => new Date(), log: (line) => process.stderr.write(`sigma views: ${line}\n`) })
       if (report.captured.length + report.failed.length > 0) process.stdout.write(`${view}: ${report.captured.length} captured, ${report.failed.length} failed\n`)
       for (const { state, why } of report.failed) process.stdout.write(`  failed: ${state}: ${why}\n`)
       if (report.message !== '') (report.status === 'done' ? process.stdout : process.stderr).write(report.status === 'done' ? `${report.message}\n` : `sigma views: ${report.message}\n`)
@@ -24041,4 +24099,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 bc80c4a45907c6db9a4ba39b495a67caacb937ae4a1414abad3363fba1f5c3ee · body eb41e97f3f4cf8b3f021be170536d9487ba1d836e671a9c1bd7bc2d0006de538 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 c3101b4d847a0eab29dbe5aeb3529bd3e37c5d0400322e84c70787aff4657976 · body 63c05f663dab889c3506992fc8edd0ab3c7d308573d0f584a82ccaa4c8ca21ac · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build

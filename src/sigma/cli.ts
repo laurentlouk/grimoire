@@ -880,7 +880,7 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       if (left.length > 0) process.stdout.write(`  reached, not shown (checked at the gate): ${left.map((state) => state.id).join(', ')}\n`)
     }
     if (report.board !== null) process.stdout.write(`${report.board}\n`)
-    return report.apps.some((app) => app.stopped !== undefined || (app.exit !== undefined && app.exit !== 0)) ? 1 : 0
+    return report.apps.some((app) => (app.stopped !== undefined && !dryRun) || (app.exit !== undefined && app.exit !== 0)) ? 1 : 0
   } catch (error) {
     process.stderr.write(`sigma ${statesOnly ? 'states' : 'recapture'}: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -1280,7 +1280,7 @@ async function updateMain(args: string[]): Promise<number> {
     for (const note of report.notes) process.stderr.write(`sigma update: note: ${note}\n`)
     process.stdout.write(formatUpdate(report, resolve(hub)))
     if (report.status === 'blocked') process.stderr.write(`sigma update: ${report.message}\n`)
-    return report.status !== 'done' || report.apps.some((app) => 'skipped' in app || 'stopped' in app || 'failed' in app) ? 1 : 0
+    return report.status !== 'done' || report.apps.some((app) => 'skipped' in app || 'stopped' in app || 'every' in app || 'failed' in app) ? 1 : 0
   } catch (error) {
     process.stderr.write(`sigma update: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -1337,24 +1337,25 @@ function twinsMain(args: string[]): number {
   }
 }
 
-const VIEWS_USAGE = 'usage: sigma views --hub <dir> [--app <name>] [--json]\n       sigma views --hub <dir> [--app <name>] --capture <view> [--only <state>[,<state>…]] [--lock-wait <seconds>]\n       sigma views --hub <dir> [--app <name>] --write\n'
+const VIEWS_USAGE = 'usage: sigma views --hub <dir> [--app <name>] [--json]\n       sigma views --hub <dir> [--app <name>] --capture <view> [--only <state>[,<state>…] | --full] [--lock-wait <seconds>]\n       sigma views --hub <dir> [--app <name>] --write\n'
 
 /** `sigma views`: the app's screens at its device views: what is left, one view captured, or the captured ones written into the canvas. */
 async function viewsMain(args: string[]): Promise<number> {
-  const flags = commandFlags(args, ['--hub', '--app', '--capture', '--only', '--lock-wait'], ['--write', '--json'])
+  const flags = commandFlags(args, ['--hub', '--app', '--capture', '--only', '--lock-wait'], ['--write', '--json', '--full'])
   const hub = flags?.given.get('--hub')
   const app = flags?.given.get('--app') ?? null
   const view = flags?.given.get('--capture')
   const only = flags?.given.get('--only')?.split(',').map((id) => id.trim()) ?? null
+  const full = flags?.switches.has('--full') === true
   const lockWait = Number(flags?.given.get('--lock-wait') ?? '0')
   const acts = [view !== undefined, flags?.switches.has('--write') === true, flags?.switches.has('--json') === true].filter(Boolean).length
-  if (flags === null || hub === undefined || acts > 1 || (view === undefined && (only !== null || flags.given.has('--lock-wait'))) || only?.includes('') === true || !Number.isFinite(lockWait) || lockWait < 0) {
+  if (flags === null || hub === undefined || acts > 1 || (view === undefined && (only !== null || full || flags.given.has('--lock-wait'))) || (full && only !== null) || only?.includes('') === true || !Number.isFinite(lockWait) || lockWait < 0) {
     process.stderr.write(VIEWS_USAGE)
     return 2
   }
   try {
     if (view !== undefined) {
-      const report = await captureView({ hub, app, view, only, lockWait, lockDir: gateLockDir(process.env), pid: process.pid, capture: captureCommand, now: () => new Date(), log: (line) => process.stderr.write(`sigma views: ${line}\n`) })
+      const report = await captureView({ hub, app, view, only, full, lockWait, lockDir: gateLockDir(process.env), pid: process.pid, capture: captureCommand, now: () => new Date(), log: (line) => process.stderr.write(`sigma views: ${line}\n`) })
       if (report.captured.length + report.failed.length > 0) process.stdout.write(`${view}: ${report.captured.length} captured, ${report.failed.length} failed\n`)
       for (const { state, why } of report.failed) process.stdout.write(`  failed: ${state}: ${why}\n`)
       if (report.message !== '') (report.status === 'done' ? process.stdout : process.stderr).write(report.status === 'done' ? `${report.message}\n` : `sigma views: ${report.message}\n`)

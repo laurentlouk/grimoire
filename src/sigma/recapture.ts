@@ -554,7 +554,7 @@ async function recaptureApps(options: RecaptureOptions, scratch: string[]): Prom
     const every = previewed !== undefined || options.full === true ? null : whyEvery(selection, manifest, hub.preview.max)
     if (every !== null) {
       const given = [...(options.files === null ? (since === 'HEAD' ? [] : ['--since', since]) : ['--files', changed.join(',')]), ...(options.platform === undefined || options.platform === null ? [] : ['--platform', options.platform]), ...(baselineHub === null ? [] : ['--baseline', baselineHub.hub])]
-      const stopped = await fullStop({ app, hub, why: every, who: 'the change', left: `no capture. For what shows it first, at most ${hub.preview.max} ${hub.preview.max === 1 ? 'story' : 'stories'}: sigma recapture --preview`, again: 'the recapture', command: ['recapture', '--hub', hub.hub, '--app', app.name, ...given, '--full'] })
+      const stopped = await fullStop({ app, hub, why: every, who: 'the change', left: `no capture. For what shows it first, at most ${hub.preview.max} ${hub.preview.max === 1 ? 'story' : 'stories'}: sigma recapture --preview`, again: 'the recapture', command: ['recapture', '--hub', hub.hub, '--app', app.name, ...given] })
       reports.push({ ...report, captured: false, stopped })
       continue
     }

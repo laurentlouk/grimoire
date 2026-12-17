@@ -532,10 +532,11 @@ describe('captureAll', () => {
     }
     const kept = ['molecules-button--primary', 'organisms-feed--slow', 'templates-auth--primary']
     assert.deepEqual(plan(), [kept, 0])
-    assert.deepEqual(plan({ platform: 'android' }), [[], 4], 'the other platform was not walked')
-    assert.deepEqual(plan({ versionKey: 'tree-new' }), [[], 4], 'another code version')
-    assert.deepEqual(plan({ resume: false }), [[], 4])
-    assert.deepEqual(plan({ again: true }), [[], 4])
+    // A story held in quarantine is never opened: it is none of those left to take, journalled or not.
+    assert.deepEqual(plan({ platform: 'android' }), [[], 3], 'the other platform was not walked')
+    assert.deepEqual(plan({ versionKey: 'tree-new' }), [[], 3], 'another code version')
+    assert.deepEqual(plan({ resume: false }), [[], 3])
+    assert.deepEqual(plan({ again: true }), [[], 3])
     store.write({ ...store.read('ios', 'molecules-button--primary'), status: 'failed', failure: { class: 'timeout', reason: 'r' } })
     assert.deepEqual(plan(), [kept.slice(1), 1])
   })

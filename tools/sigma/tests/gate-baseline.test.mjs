@@ -335,7 +335,7 @@ test('--refresh after a merge it cannot tie to a story (package.json) captures n
         skipped: [
           `main changes 1 file that Sigma cannot tie to a story, and that may change what is drawn: no capture, and the baseline stays at ${from.slice(0, 7)}.`,
           '  package.json',
-          'Read it. If it draws nothing, run the refresh again with --accept package.json.',
+          `Read it. If it draws nothing, run the refresh again:\n  node ${SIGMA} baseline --hub ${hub} --app mobile --refresh --accept package.json`,
           `If it may change every story: o${askForFull(hub)}`,
         ].join('\n'),
       },

@@ -29,7 +29,7 @@ import { freePort, metroOverrideHonoured, type Metro, startMetro, writeMetroOver
 import { type RouteChannel, startRouteChannel } from './route-channel.ts'
 import { createRouteSession } from './route-session.ts'
 import { ROUTE_STATE_PREFIX, routePlanOf } from './route-states.ts'
-import { type CaptureArgs, commandRunner, completeLine, completeOnResume, keptLine, pause, quarantineExclusion, resolveTarget } from './run.ts'
+import { type CaptureArgs, commandRunner, completeOnResume, keptLine, pause, quarantineExclusion, resolveTarget } from './run.ts'
 import { treesInView, type ViewTarget } from './view.ts'
 
 /** Who quarantines a route that is not captured, as the manifest says. */
@@ -85,6 +85,30 @@ export const runRouteCapture = async (options: {
     // The owner's own quarantine of route states.
     ...(config.quarantineFile === null ? [] : loadQuarantine(config.quarantineFile)).filter((held) => held.id.startsWith(ROUTE_STATE_PREFIX) && !journalled.some((route) => route.id === held.id)),
   ]
+  const toStory = (entry: { id: string; title: string; name: string }): CaptureStory => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
+  const stories = [...states.map(toStory), ...journalled.map(toStory)]
+
+  // Stories and routes side by side: every result the folder holds.
+  const finish = (): number => {
+    const manifest = buildManifest({
+      git,
+      devices: { ios: config.devices.ios, android: config.devices.android },
+      results: [...store.list('ios'), ...store.list('android')],
+      timing: {
+        runSeconds: Math.round(((options.earlier?.runSeconds ?? 0) * 1000 + Date.now() - runStarted) / 100) / 10,
+        metroSeconds: Math.round(((options.earlier?.metroSeconds ?? 0) * 1000 + metroMs) / 100) / 10,
+        prepareSeconds: Math.round(((options.earlier?.prepareSeconds ?? 0) * 1000 + prepareMs) / 100) / 10,
+      },
+    })
+    writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    for (const [platform, summary] of Object.entries(manifest.platforms)) log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
+    return 0
+  }
+
+  // A platform with none left to take is not walked again. The routes are read from the code, so with
+  // no platform left, nothing starts: no Metro, no server.
+  const platforms = args.platforms.filter((platform) => !completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again }, log))
+  if (platforms.length === 0) return finish()
   const replayed = replayedSources(dataSources, options.data, warn)
 
   // Ctrl-C or a kill stops whatever has started by then.
@@ -128,14 +152,8 @@ export const runRouteCapture = async (options: {
     metro = await startMetro({ appRoot, port: metroPort, overrideConfig, baseEnv: process.env, appEnv: { ...routes.metro.env, ...seams }, log })
     metroMs = Date.now() - metroStarted
 
-    const toStory = (entry: { id: string; title: string; name: string }): CaptureStory => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
-    const stories = [...states.map(toStory), ...journalled.map(toStory)]
     const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.filter((route) => route.journal).map((route) => route.id)]
-    for (const platform of args.platforms) {
-      if (completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again })) {
-        log(completeLine(platform, stories.length))
-        continue
-      }
+    for (const platform of platforms) {
       const target = await resolveTarget(platform, metroPort, config, runIn, onView)
       const [terminate] = target.commands
       // Registered before the device changes, so a signal during the preparation still undoes it.
@@ -200,18 +218,5 @@ export const runRouteCapture = async (options: {
     await stopAll()
   }
 
-  // Stories and routes side by side: every result the folder holds.
-  const manifest = buildManifest({
-    git,
-    devices: { ios: config.devices.ios, android: config.devices.android },
-    results: [...store.list('ios'), ...store.list('android')],
-    timing: {
-      runSeconds: Math.round(((options.earlier?.runSeconds ?? 0) * 1000 + Date.now() - runStarted) / 100) / 10,
-      metroSeconds: Math.round(((options.earlier?.metroSeconds ?? 0) * 1000 + metroMs) / 100) / 10,
-      prepareSeconds: Math.round(((options.earlier?.prepareSeconds ?? 0) * 1000 + prepareMs) / 100) / 10,
-    },
-  })
-  writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-  for (const [platform, summary] of Object.entries(manifest.platforms)) log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
-  return 0
+  return finish()
 }

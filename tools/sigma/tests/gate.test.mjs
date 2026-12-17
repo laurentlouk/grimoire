@@ -397,7 +397,7 @@ test('files the gate cannot tie to a story capture nothing and give no stamp: ea
     [
       'mobile: the PR changes 2 files that Sigma cannot tie to a story, and that may change what is drawn: no capture, no stamp.',
       '  babel.config.js, metro.config.js',
-      'Read each one. For those that draw nothing, run the gate again with --accept <file>[,<file>…].',
+      `Read each one. For those that draw nothing, run the gate again:\n  node ${SIGMA} gate --hub ${hub} --app mobile --accept '<file>,<file>'`,
       `If one may change every story: o${askForFull(hub)}`,
     ].join('\n'),
     [],
@@ -409,7 +409,8 @@ test('files the gate cannot tie to a story capture nothing and give no stamp: ea
     [
       'mobile: the PR changes 1 file that Sigma cannot tie to a story, and that may change what is drawn: no capture, no stamp.',
       '  babel.config.js',
-      'Read it. If it draws nothing, run the gate again with --accept babel.config.js.',
+      // With the file accepted before, so the command works as it is.
+      `Read it. If it draws nothing, run the gate again:\n  node ${SIGMA} gate --hub ${hub} --app mobile --accept metro.config.js,babel.config.js`,
       `If it may change every story: o${askForFull(hub)}`,
     ].join('\n'),
   ])

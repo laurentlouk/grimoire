@@ -19,7 +19,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { createClipRecording, type ScreenRecorder } from '../../capture/clip.ts'
 import { readGitInfo } from '../../capture/git.ts'
-import { captureAll, isRenderTimeout, resumePlan } from '../../capture/loop.ts'
+import { captureAll, isRenderTimeout, journalHeld, resumePlan } from '../../capture/loop.ts'
 import { buildManifest, clipReport, repeatedImageRuns } from '../../capture/manifest.ts'
 import { loadQuarantine } from '../../capture/quarantine.ts'
 import { settleLimitMs } from '../../capture/settle.ts'
@@ -296,11 +296,16 @@ export const resolveTarget = async (platform: NativePlatform, metroPort: number,
   }
 }
 
-/** Whether a resumed run has nothing left to take on a platform: each of its stories was taken, or is held. */
-export const completeOnResume = (input: Parameters<typeof resumePlan>[0]): boolean => input.resume && input.stories.length > 0 && resumePlan(input).left === 0
-
-/** What a resumed run says of a platform it has nothing left to take on. */
-export const completeLine = (platform: Platform, total: number): string => `${platform}: complete: its ${total} stories were all taken from this code before the capture stopped`
+/**
+ * Whether a resumed run has nothing left to take on a platform, each of its stories taken or held. It
+ * then says so, journals the held ones, and leaves the device alone.
+ */
+export const completeOnResume = (input: Parameters<typeof resumePlan>[0] & Parameters<typeof journalHeld>[0], log: (line: string) => void): boolean => {
+  if (!input.resume || input.stories.length === 0 || resumePlan(input).left > 0) return false
+  journalHeld(input)
+  log(`${input.platform}: complete: its ${input.stories.length} stories were all taken from this code before the capture stopped`)
+  return true
+}
 
 /** What a resumed run says, once, of the stories it keeps. */
 export const keptLine = (platform: Platform, kept: number, left: number): string => `${platform}: ${kept} ${kept === 1 ? 'story' : 'stories'} kept from the capture of this code that stopped, ${left} left to take`
@@ -354,11 +359,9 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
     log(`${stories.length} stories, code version ${git.versionKey}`)
 
     for (const platform of args.platforms) {
-      // Complete already: its device is not touched, however many times the run is resumed.
-      if (completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again })) {
-        log(completeLine(platform, stories.length))
-        continue
-      }
+      // Complete already: its device is not touched, however many times the run is resumed. Metro did
+      // start: only its control server says which stories there are.
+      if (completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again }, log)) continue
       const target = await resolveTarget(platform, metroPort, config, runIn, onView)
       const [terminate] = target.commands
       // Registered before the device changes, so a signal during the preparation still undoes it.
