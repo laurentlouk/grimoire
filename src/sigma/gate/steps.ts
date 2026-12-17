@@ -16,7 +16,7 @@
 //     for another is not taken.
 //  A state picked that changed lists nothing more: the steps stop there.
 
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { catalogFromCode } from '../build.ts'
 import { readBuildConfig, type SigmaBuildConfig } from '../config.ts'
@@ -31,8 +31,8 @@ import type { AgainstBaseline, ChangeRead } from './against.ts'
 export type Steps = {
   /** The changed files' own states, and the new ones: captured first. */
   own: SelectedState[]
-  /** Each changed file that has some, with their ids. */
-  owners: { file: string; states: string[] }[]
+  /** Each changed file that has some, with their ids. `added`: the change adds the file, and a changed file imports it: what uses it goes through that one. */
+  owners: { file: string; states: string[]; added: boolean }[]
   /** The changed files that show somewhere and have no state of their own. */
   loose: string[]
   /** The states that use a changed file and are no changed file's own. */
@@ -92,45 +92,74 @@ export function stepsOf(input: { root: string; selection: RecaptureSelection; fi
     if (shown.length === 0) continue
     const ids = ownedBy(file)
     const states = shown.filter((id) => ids.has(id))
-    const cameOrWent = !existed.has(file) || textOf(file) === null
-    if (states.length > 0) owners.push({ file, states })
-    else if (!cameOrWent || !importedByChanged.has(file)) loose.push(file)
+    const throughChanged = importedByChanged.has(file) && (!existed.has(file) || textOf(file) === null)
+    if (states.length > 0) owners.push({ file, states, added: throughChanged })
+    else if (!throughChanged) loose.push(file)
   }
   const own = new Set(owners.flatMap((owner) => owner.states))
   const isOwn = (state: SelectedState): boolean => own.has(state.id) || state.added === true
   return { own: selection.states.filter(isOwn), owners, loose, using: selection.states.filter((state) => !isOwn(state)) }
 }
 
-/** The catalog of the app's code as it is now, without a device: a web app's, whose components are found on its captured pages, and one that cannot be built, is the baseline's. */
-async function stepsCatalog(app: HubApp, layout: SigmaBuildConfig, baselineDir: string): Promise<PreviewCatalog> {
+/** Where the catalog a change was split with is kept, for the gate run again: building it reads the whole app. */
+const CATALOG_FILE = 'gate-catalog.json'
+
+/** Of a catalog, what the split reads. */
+const splitPart = (catalog: PreviewCatalog): PreviewCatalog => ({
+  components: catalog.components.map(({ id, file, variants }) => ({ id, file, variants: variants.map(({ storyId, storyFile }) => ({ storyId, storyFile })) })),
+  screens: { screens: catalog.screens.screens.map(({ file, components, variants }) => ({ file, components, variants: variants.map(({ storyId, storyFile, mappedBy }) => ({ storyId, storyFile, mappedBy })) })) },
+  unmatchedStories: catalog.unmatchedStories.map(({ storyId, storyFile }) => ({ storyId, storyFile })),
+})
+
+/**
+ * The catalog of the app's code as it is now, without a device. A web app's is the baseline's: its
+ * components are found on its captured pages. So is one that cannot be built from the code, and `note`
+ * then says why. The code `versionKey`'s is kept in the capture folder, and read back.
+ */
+async function stepsCatalog(app: HubApp, layout: SigmaBuildConfig, baselineDir: string, versionKey: string): Promise<{ catalog: PreviewCatalog; note: string | null }> {
   const saved = (): PreviewCatalog => JSON.parse(readFileSync(path.join(baselineDir, 'catalog.json'), 'utf8')) as PreviewCatalog
-  if (app.kind === 'web-next' || app.kind === 'web-vite') return saved()
+  if (app.kind === 'web-next' || app.kind === 'web-vite') return { catalog: saved(), note: null }
+  const file = path.join(app.captureDir, CATALOG_FILE)
   try {
-    return await catalogFromCode({ ...app, captureDir: baselineDir }, layout)
+    const kept = JSON.parse(readFileSync(file, 'utf8')) as { versionKey: string; catalog: PreviewCatalog }
+    if (kept.versionKey === versionKey) return { catalog: kept.catalog, note: null }
   } catch {
-    return saved()
+    // None kept.
+  }
+  try {
+    const catalog = splitPart(await catalogFromCode({ ...app, captureDir: baselineDir }, layout))
+    mkdirSync(app.captureDir, { recursive: true })
+    writeFileSync(file, `${JSON.stringify({ versionKey, catalog })}\n`)
+    return { catalog, note: null }
+  } catch (error) {
+    return { catalog: saved(), note: `${app.name}: its components could not be read from the code (${error instanceof Error ? error.message : String(error)}): main's catalog says which states are a component's own` }
   }
 }
 
 /** A change's steps, with what they were read with. */
-export type PlannedSteps = Steps & { catalog: PreviewCatalog; read: ChangeRead }
+export type PlannedSteps = Steps & { catalog: PreviewCatalog; read: ChangeRead; note: string | null }
 
 /** The steps of an app's change against its baseline in `baselineDir`; null when reach could not decide what it shows in. */
-export async function planSteps(app: HubApp, baselineDir: string, against: AgainstBaseline): Promise<PlannedSteps | null> {
+export async function planSteps(app: HubApp, baselineDir: string, against: AgainstBaseline, versionKey: string): Promise<PlannedSteps | null> {
   if (against.mode !== 'recapture') return null
   const { selection, files, declared, read } = against
-  const catalog = files.length === 0 ? { components: [], screens: { screens: [] }, unmatchedStories: [] } : await stepsCatalog(app, readBuildConfig(app.buildConfig), baselineDir)
-  return { ...stepsOf({ root: app.root, selection, files, existed: read.existed, graph: read.graph, catalog, declared }), catalog, read }
+  const { catalog, note } = files.length === 0 ? { catalog: { components: [], screens: { screens: [] }, unmatchedStories: [] }, note: null } : await stepsCatalog(app, readBuildConfig(app.buildConfig), baselineDir, versionKey)
+  return { ...stepsOf({ root: app.root, selection, files, existed: read.existed, graph: read.graph, catalog, declared }), catalog, read, note }
 }
 
 /**
  * Once the own states are captured: the changed files whose use is at risk, and the states that use
- * them. `changed`: the own states whose tree changed; `blind`: those with no tree on either side (failed
- * on main and again). A file whose own states are all blind has nothing to compare, as a loose one.
+ * them. `changed`: the own states whose tree changed; `blind`: those with nothing to compare, new, or
+ * with no tree on either side (failed on main and again). A file whose own states are all blind is as a
+ * loose one (a component that gets its first story with the change): nobody can say it looks the same.
+ * `uncompared`: those files and the loose ones, where something uses them.
  */
-export function atRisk(steps: Steps, changed: ReadonlySet<string>, blind: ReadonlySet<string>): { files: Set<string>; states: SelectedState[] } {
-  const files = new Set([...steps.loose, ...steps.owners.filter((owner) => owner.states.some((id) => changed.has(id)) || owner.states.every((id) => blind.has(id))).map((owner) => owner.file)])
-  return { files, states: steps.using.filter((state) => state.shows?.some((file) => files.has(file)) === true) }
+export function atRisk(steps: Steps, changed: ReadonlySet<string>, blind: ReadonlySet<string>): { files: Set<string>; uncompared: string[]; states: SelectedState[] } {
+  const differing = steps.owners.filter((owner) => owner.states.some((id) => changed.has(id))).map((owner) => owner.file)
+  const unseen = steps.owners.filter((owner) => !owner.added && owner.states.every((id) => blind.has(id))).map((owner) => owner.file)
+  const files = new Set([...steps.loose, ...unseen, ...differing])
+  const states = steps.using.filter((state) => state.shows?.some((file) => files.has(file)) === true)
+  return { files, uncompared: [...steps.loose, ...unseen].filter((file) => states.some((state) => state.shows?.includes(file) === true)).sort(byCodePoint), states }
 }
 
 // ── what changed in a state, value by value ──
@@ -176,8 +205,8 @@ export type OwnChange = { state: string; platform: Platform; changes: string[]; 
 /** The states at risk of one component, screen or story file, `steps` imports away from the change. */
 export type RiskGroup = { file: string; steps: number; states: string[]; uses: string[] }
 
-/** `<capture>/gate-check.json`: what the gate asks the AI to choose from, for one code version. */
-export type Choice = { version: 1; versionKey: string; max: number; changed: OwnChange[]; loose: string[]; atRisk: RiskGroup[] }
+/** `<capture>/gate-check.json`: what the gate asks the AI to choose from, for one code version and one capture config (`config`, its hash). */
+export type Choice = { version: 1; versionKey: string; config: string; max: number; changed: OwnChange[]; loose: string[]; atRisk: RiskGroup[] }
 
 const choiceFile = (captureDir: string): string => path.join(captureDir, 'gate-check.json')
 
@@ -187,17 +216,20 @@ export function writeChoice(captureDir: string, choice: Choice): string {
   return choiceFile(captureDir)
 }
 
-/** The list a gate of the code `versionKey` left, or null: none, or of other code. */
-export function readChoice(captureDir: string, versionKey: string): Choice | null {
+/** The list a gate of the code `versionKey` with the capture config `config` left; `other` when the one there is of other code or config, null when there is none. */
+export function readChoice(captureDir: string, versionKey: string, config: string): Choice | 'other' | null {
   try {
     const choice = JSON.parse(readFileSync(choiceFile(captureDir), 'utf8')) as Choice
-    return choice.versionKey === versionKey ? choice : null
+    return choice.versionKey === versionKey && choice.config === config ? choice : 'other'
   } catch {
     return null
   }
 }
 
-export const clearChoice = (captureDir: string): void => rmSync(choiceFile(captureDir), { force: true })
+/** Takes away the list, and the catalog the change was split with: the gate stamped. */
+export const clearChoice = (captureDir: string): void => {
+  for (const file of [choiceFile(captureDir), path.join(captureDir, CATALOG_FILE)]) rmSync(file, { force: true })
+}
 
 /** The states at risk by the component, screen or story file that owns them, the nearest to the change first. */
 export function riskGroups(input: { graph: ImportGraph; states: readonly SelectedState[]; files: ReadonlySet<string>; catalog: PreviewCatalog; declared: readonly DeclaredState[] }): RiskGroup[] {
@@ -231,18 +263,18 @@ const GROUPS_SAID = 10
 const STATES_SAID = 4
 const CHANGES_SAID = 3
 
-/** What the gate says when it stops for the AI's choice. `stale`: a choice was given, made for other code. */
-export function choiceText(input: { app: string; hub: string; choice: Choice; file: string; owned: number; stale: boolean }): string {
-  const { app, hub, choice, file, owned, stale } = input
+/** What the gate says when it stops for the AI's choice. `command`: the gate's, as it was run, to run again with the choice; `said`: what to say of a choice it was given and did not take. */
+export function choiceText(input: { app: string; command: readonly string[]; choice: Choice; file: string; owned: number; said: string }): string {
+  const { app, choice, file, owned, said } = input
   const risk = choice.atRisk.reduce((sum, group) => sum + group.states.length, 0)
   const states = [...new Set(choice.changed.map((change) => change.state))]
-  const command = (check: string): string => `  ${sigmaCommand(['gate', '--hub', hub, '--app', app, '--check', check, '--why', '<one line>'])}`
+  const command = (check: string): string => `  ${sigmaCommand([...input.command, '--check', check, '--why', '<one line>'])}`
   return [
-    `${app}: ${counted(risk, 'state uses', 'states use')} what changed, and none was captured again: choose which to check. No stamp yet.${stale ? ' The choice given was made for other code.' : ''}`,
+    `${app}: ${counted(risk, 'state uses', 'states use')} what changed, and none was captured again: choose which to check. No stamp yet.${said}`,
     ...(states.length === 0 ? [] : [`What changed in the own states of the PR's code (${states.length} of ${owned}):`]),
     ...choice.changed.slice(0, GROUPS_SAID).flatMap((change) => [`  ${change.platform}/${change.state}${change.changes.length === 0 ? ': no state of main to compare with' : ''}`, ...change.changes.slice(0, CHANGES_SAID).map((line) => `    ${line}`), ...(change.changes.length > CHANGES_SAID ? [`    and ${change.changes.length - CHANGES_SAID} more`] : [])]),
     ...(choice.changed.length > GROUPS_SAID ? [`  and ${choice.changed.length - GROUPS_SAID} more`] : []),
-    ...(choice.loose.length === 0 ? [] : [`Changed, with no story of its own to compare: ${choice.loose.join(', ')}`]),
+    ...(choice.loose.length === 0 ? [] : [`Changed, with no story of main's to compare with: ${choice.loose.join(', ')}`]),
     'At risk, the nearest first:',
     ...choice.atRisk.slice(0, GROUPS_SAID).map((group) => `  ${group.file}: ${group.states.slice(0, STATES_SAID).join(', ')}${group.states.length > STATES_SAID ? `, and ${group.states.length - STATES_SAID} more` : ''}`),
     ...(choice.atRisk.length > GROUPS_SAID ? [`  and ${counted(choice.atRisk.length - GROUPS_SAID, 'more file', 'more files')}`] : []),

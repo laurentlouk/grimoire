@@ -42,7 +42,8 @@ type CaptureMark = { version: 1; versionKey: string; config: string; at: string;
 
 const markFile = (captureDir: string): string => path.join(captureDir, 'capture-run.json')
 
-const configHash = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex')
+/** A capture config's hash: the journal does not say which config took a state, so what a capture left is of one. */
+export const configHash = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex')
 
 /** The code version a capture of the app's HEAD records, the quarantine file left out as the capture leaves it (drivers/rn/run.ts). */
 export async function codeVersionOf(app: HubApp, hubDir: string): Promise<GitInfo> {

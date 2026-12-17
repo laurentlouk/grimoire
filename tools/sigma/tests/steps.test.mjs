@@ -105,8 +105,8 @@ test('a component whose own story changed: the gate stops with no stamp and list
   ])
   assert.deepEqual(askedFor(calls), [only(PILL_ID), `took ${PILL_ID}`])
   assert.equal(existsSync(path.join(app, '.sigma-green')), false)
-  const { versionKey, ...choice } = readJson(list)
-  assert.equal(typeof versionKey, 'string')
+  const { versionKey, config, ...choice } = readJson(list)
+  assert.deepEqual([typeof versionKey, typeof config], ['string', 'string'])
   const tree = (folder) => path.join(folder, 'trees', 'ios', `${PILL_ID}.json`)
   assert.deepEqual(choice, {
     version: 1,
@@ -175,7 +175,7 @@ test('a file with no story of its own (a helper) puts what uses it at risk at on
   assert.equal(first.status, 'choose', first.message)
   assert.deepEqual(first.message.split('\n').slice(0, 4), [
     'mobile: 1 state uses what changed, and none was captured again: choose which to check. No stamp yet.',
-    `Changed, with no story of its own to compare: ${CN}`,
+    `Changed, with no story of main's to compare with: ${CN}`,
     'At risk, the nearest first:',
     `  ${TABS_FILE}: ${TABS_ID}`,
   ])
@@ -202,6 +202,59 @@ test('an own state that fails fails the gate first: the AI is not asked about wh
   assert.equal(existsSync(path.join(dir, 'gate-check.json')), false)
 })
 
+test('a component that had no story, and gets its first with the change, has nothing to compare: what uses it is at risk', { skip: NEEDS_DEPS }, async () => {
+  // main: the tabs draw a chip, which has no story of its own.
+  const CHIP = 'components/atoms/chip/chip.tsx'
+  const app = appRepo()
+  mkdirSync(path.join(app, 'components', 'atoms', 'chip'), { recursive: true })
+  writeFileSync(path.join(app, CHIP), 'export const Chip = ({ label }: { label: string }) => <div style={{ padding: 4 }}>{label}</div>;\n')
+  changeCode(app, TABS_FILE, 'import { Text } from "../../atoms/text";', 'import { Text } from "../../atoms/text";\nimport { Chip } from "../../atoms/chip/chip";')
+  changeCode(app, TABS_FILE, '      <Text className="text-[#fff]">', '      <Chip label="new" />\n      <Text className="text-[#fff]">')
+  commit(app, 'a chip in the tabs')
+  const { hub, dir } = hubOver(app)
+  writeCapture(dir, app)
+  await sigma.runHubBuild({ hub })
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => MAIN_AT })
+  git(app, 'checkout', '-qb', 'work')
+  changeCode(app, CHIP, 'padding: 4', 'padding: 12')
+  writeFileSync(path.join(app, '.storybook/stories/atoms/badge.stories.tsx'), "import { Chip } from '../../../components/atoms/chip/chip'\n\nconst meta = { title: 'Atoms/Badge', component: Chip } as const\nexport default meta\n\nexport const Default = { args: { label: 'new' } }\n")
+  commit(app, 'a wider chip, and its first story')
+  const report = await gate(hub, fakeCapture(dir, app, [], 'pr', ['atoms-badge--default', PILL_ID, TABS_ID]))
+  assert.deepEqual([report.status, report.message.split('\n').slice(0, 4)], [
+    'choose',
+    ['mobile: 1 state uses what changed, and none was captured again: choose which to check. No stamp yet.', `Changed, with no story of main's to compare with: ${CHIP}`, 'At risk, the nearest first:', `  ${TABS_FILE}: ${TABS_ID}`],
+  ])
+})
+
+test('the second command keeps what the first was given: the files accepted, the states allowed to fail, the wait', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prWith((root) => {
+    rounderPill(root)
+    writeFileSync(path.join(root, 'babel.config.js'), 'module.exports = {}\n')
+  })
+  const given = { accept: ['babel.config.js'], allowFailed: ['a--x', 'b--y'], lockWait: 60 }
+  const first = await gate(hub, stoppingCapture(dir, app, []), given)
+  assert.equal(first.message.split('\n').at(-1), `  node ${SIGMA} gate --hub ${hub} --app mobile --lock-wait 60 --allow-failed a--x --allow-failed b--y --accept babel.config.js --check none --why '<one line>'`)
+})
+
+test('a choice given before any list, or that no app needed, is said as it is', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prWith(rounderPill)
+  const early = await gate(hub, stoppingCapture(dir, app, []), pick([TABS_ID]))
+  assert.equal(early.message.split('\n')[0], 'mobile: 1 state uses what changed, and none was captured again: choose which to check. No stamp yet. The choice given came before this list.')
+  const quiet = await prWith(rounderPill)
+  const report = await gate(quiet.hub, unchanged(quiet.dir, quiet.app, []), pick([TABS_ID]))
+  assert.deepEqual([report.status, notesOn(report)], ['stamped', ["mobile: the changed code's own state did not change, so the state that uses it was not captured", '--check was not needed: no state was at risk']])
+})
+
+test('a list is of one capture config too: with another, the own states are taken again and the states at risk listed again', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prWith(rounderPill)
+  await gate(hub, stoppingCapture(dir, app, []))
+  const file = path.join(hub, 'sigma', 'mobile', 'capture.json')
+  writeFileSync(file, JSON.stringify({ ...readJson(file), devices: { ios: 'iPhone 19 Pro', android: 'example_api36' } }))
+  const calls = []
+  const report = await gate(hub, stoppingCapture(dir, app, calls), pick([TABS_ID]))
+  assert.deepEqual([report.status, askedFor(calls)], ['choose', [only(PILL_ID), `took ${PILL_ID}`]])
+})
+
 test('--full after a list is a whole capture: no state main’s board lent to this code is taken for one of its own', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir } = await prWith(rounderPill)
   await gate(hub, stoppingCapture(dir, app, []))
@@ -225,11 +278,11 @@ async function stepsOfChange(change) {
 }
 
 test('a component, a story file, an index that passes a renamed file on: each one’s own states come first, and what uses it is kept apart', { skip: NEEDS_DEPS }, async () => {
-  assert.deepEqual(await stepsOfChange(rounderPill), { own: [PILL_ID], owners: [{ file: PILL, states: [PILL_ID] }], loose: [], using: [TABS_ID] })
-  assert.deepEqual(await stepsOfChange(widerTabs), { own: [TABS_ID], owners: [{ file: TABS_FILE, states: [TABS_ID] }], loose: [], using: [] })
+  assert.deepEqual(await stepsOfChange(rounderPill), { own: [PILL_ID], owners: [{ file: PILL, states: [PILL_ID], added: false }], loose: [], using: [TABS_ID] })
+  assert.deepEqual(await stepsOfChange(widerTabs), { own: [TABS_ID], owners: [{ file: TABS_FILE, states: [TABS_ID], added: false }], loose: [], using: [] })
   const STORIES = '.storybook/stories/atoms/pill.stories.tsx'
   const story = await stepsOfChange((root) => changeCode(root, STORIES, 'label: "', 'label: "a '))
-  assert.deepEqual(story, { own: [PILL_ID], owners: [{ file: STORIES, states: [PILL_ID] }], loose: [], using: [] })
+  assert.deepEqual(story, { own: [PILL_ID], owners: [{ file: STORIES, states: [PILL_ID], added: false }], loose: [], using: [] })
   const VIEW = 'components/atoms/pill/pill-view.tsx'
   const renamed = await stepsOfChange((root) => {
     git(root, 'mv', PILL, VIEW)
@@ -259,13 +312,14 @@ test('on the web a component’s own states are one page per look of it; a token
   // Two looks of the button, the second first seen on the about page; the home page shows it ten times.
   const catalog = { ...NO_CATALOG, components: [{ id: `${BUTTON}#Button`, file: BUTTON, variants: [{ storyId: 'about--40x60', storyFile: 'src/app/about/page.tsx' }] }] }
   const steps = sigma.stepsOf({ root: '/nowhere', selection: { states, gone: [], unreached: [], unmapped: [], uncaptured: [] }, files: [BUTTON, THEME], existed: new Set([BUTTON, THEME]), graph: { files: new Set(), imports: new Map(), resolve: () => [] }, catalog, declared: [] })
-  assert.deepEqual({ own: steps.own.map((state) => state.id), owners: steps.owners, loose: steps.loose, using: steps.using.map((state) => state.id) }, { own: ['about--40x60'], owners: [{ file: BUTTON, states: ['about--40x60'] }], loose: [THEME], using: ['home--40x60', 'terms--40x60'] })
+  assert.deepEqual({ own: steps.own.map((state) => state.id), owners: steps.owners, loose: steps.loose, using: steps.using.map((state) => state.id) }, { own: ['about--40x60'], owners: [{ file: BUTTON, states: ['about--40x60'], added: false }], loose: [THEME], using: ['home--40x60', 'terms--40x60'] })
 })
 
 test('a component whose own states failed on main and fail again has nothing to compare: what uses it is at risk; one of them compared the same is enough to keep it out', () => {
-  const steps = { own: [], owners: [{ file: 'a.tsx', states: ['a--x', 'a--y'] }], loose: [], using: [selected('b--x', 'a.tsx')] }
-  const risk = (changed, blind) => sigma.atRisk(steps, new Set(changed), new Set(blind)).states.map((state) => state.id)
+  const risk = (changed, blind, added = false) => sigma.atRisk({ own: [], owners: [{ file: 'a.tsx', states: ['a--x', 'a--y'], added }], loose: [], using: [selected('b--x', 'a.tsx')] }, new Set(changed), new Set(blind)).states.map((state) => state.id)
   assert.deepEqual([risk([], []), risk(['a--x'], []), risk([], ['a--y']), risk([], ['a--x', 'a--y'])], [[], ['b--x'], [], ['b--x']])
+  // A component the change adds is its importer's change: what uses it goes through that one.
+  assert.deepEqual(risk([], ['a--x', 'a--y'], true), [])
 })
 
 test('what changed in a state is said value by value: styles, texts, sizes, and the elements added and removed', () => {
@@ -319,4 +373,9 @@ test('a refresh whose own states draw as before marks nothing; recording the sam
   await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
   assert.deepEqual(sigma.readNotChecked(base), { [`ios/${TABS_ID}`]: main })
   assert.equal(readJson(path.join(base, 'baseline.json')).at, AT.toISOString())
+  // A state captured since is no older than the baseline: its mark goes.
+  const result = path.join(dir, 'results', 'ios', `${TABS_ID}.json`)
+  writeFileSync(result, JSON.stringify({ ...readJson(result), durationMs: 4321 }))
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+  assert.deepEqual(sigma.readNotChecked(base), {})
 })

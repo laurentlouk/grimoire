@@ -65,7 +65,7 @@ import { readBaseline, readNotChecked, recordBaseline, stateKey, type NotChecked
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { repoState } from './repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
-import { atRisk, planSteps, type Steps } from './steps.ts'
+import { atRisk, planSteps, type PlannedSteps } from './steps.ts'
 
 /** An app whose baseline was refreshed from `from` to `to`: captured again where the change reaches (those states, and the gone ones dropped), or whole, with --full. */
 export type RefreshedApp = { name: string; refreshed: string; from: string; to: string } & ({ mode: 'recapture'; captured: string[]; gone: string[] } | { mode: 'whole' })
@@ -137,7 +137,7 @@ function checkApp(app: HubApp, out: string, hubDir: string, ref: string): { skip
 }
 
 /** What the ref changed in an app since its baseline, the states to take again for it (null: every one, with `full`), and what it puts at risk. */
-type RefreshPlan = { against: AgainstBaseline; steps: Steps | null; taking: SelectedState[] }
+type RefreshPlan = { against: AgainstBaseline; steps: PlannedSteps | null; taking: SelectedState[] }
 
 /** The states of a baseline `--check` names. */
 const namedIn = (manifest: Manifest, check: readonly string[] | undefined): string[] => (check ?? []).filter((id) => manifest.stories.some((story) => story.id === id))
@@ -146,7 +146,7 @@ const namedIn = (manifest: Manifest, check: readonly string[] | undefined): stri
 async function planRefresh(app: HubApp, baseline: Baseline, hub: Hub, options: RefreshOptions): Promise<RefreshPlan & { stop: string | null }> {
   const commit = baseline.info.commit
   const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit, manifest: baseline.manifest }, { accept: options.accept ?? [], byName: options.full !== true })
-  const steps = options.full === true ? null : await planSteps(app, baseline.dir, against)
+  const steps = options.full === true ? null : await planSteps(app, baseline.dir, against, (await codeVersionOf(app, hub.hub)).versionKey)
   const own = steps?.own ?? []
   const dropped = new Set(against.selection?.gone.map((state) => state.id) ?? [])
   const named = namedIn(baseline.manifest, options.check).filter((id) => !dropped.has(id) && !own.some((state) => state.id === id))
@@ -169,13 +169,14 @@ async function notCheckedNow(app: HubApp, baseline: Baseline, plan: RefreshPlan,
   const marks: NotChecked = Object.fromEntries(Object.entries(readNotChecked(baseline.dir)).filter(([key]) => onBoard.has(key) && !taken.has(key)))
   if (plan.steps === null) return { marks, risk: [] }
   const { own } = plan.steps
+  const added = own.filter((state) => state.added === true).map((state) => state.id)
   const keys = own.filter((state) => state.added !== true).flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
   const looks = await looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest: after, keys, recorded: () => null, canvas: () => null, fonts: catalogFontsOf(path.join(baseline.dir, 'catalog.json')), fetch: options.fetch ?? ((url, init) => fetch(url, init)) })
   const idsWhere = (is: (was: string | null, now: string | null) => boolean): Set<string> => new Set(keys.filter((key) => is(baseline.hashes[key] ?? null, looks.get(key)?.tree ?? null)).map((key) => key.slice(key.indexOf('/') + 1)))
   const risk = atRisk(
     plan.steps,
     idsWhere((was, now) => (was !== null || now !== null) && !sameTreeHash(was, now)),
-    idsWhere((was, now) => was === null && now === null),
+    new Set([...added, ...idsWhere((was, now) => was === null && now === null)]),
   ).states.filter((state) => !plan.taking.some((taking) => taking.id === state.id))
   for (const state of risk) for (const platform of state.platforms) if (onBoard.has(`${platform}/${state.id}`)) marks[`${platform}/${state.id}`] ??= baseline.info.commit
   return { marks, risk: risk.map((state) => state.id) }
@@ -212,6 +213,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, plan: RefreshPlan, to
     const missed = new Set(untaken(selection, done.after).map((state) => state.id))
     if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)
     notes.push(...endedFailed(app.name, done.after, new Set(selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))))
+    if (plan.steps?.note !== null && plan.steps?.note !== undefined) notes.push(plan.steps.note)
     const held = await notCheckedNow(app, baseline, plan, done.after, options)
     marks = held.marks
     if (held.risk.length > 0) notes.push(`${app.name}: ${held.risk.length} ${held.risk.length === 1 ? 'state uses' : 'states use'} what ${ref} changed and ${held.risk.length === 1 ? 'was' : 'were'} not captured again: ${someFiles(held.risk)}. The baseline marks ${held.risk.length === 1 ? 'it' : 'them'} as not checked since ${from.slice(0, 7)}. To take some: sigma baseline --refresh --check <state>[,<state>…]`)

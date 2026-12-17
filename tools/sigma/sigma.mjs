@@ -15408,6 +15408,15 @@ function readNotChecked(baselineDir) {
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8'))) : {}
 }
 
+/** Of a baseline's marked states, those the capture folder still holds as the baseline does: one captured since is no older than the board. */
+const stillOlder = (marks, baselineDir, captureDir) => {
+  const resultIn = (dir, key) => {
+    const file = path.join(dir, 'results', `${key}.json`)
+    return existsSync(file) ? readFileSync(file, 'utf8') : null
+  }
+  return Object.fromEntries(Object.entries(marks).filter(([key]) => resultIn(baselineDir, key) !== null && resultIn(baselineDir, key) === resultIn(captureDir, key)))
+}
+
 /** Writes them beside the baseline; none, and the file goes. */
 function writeNotChecked(baselineDir, states) {
   const file = path.join(baselineDir, NOT_CHECKED_FILE)
@@ -15422,7 +15431,7 @@ const recaptureBaselineOf = (info) => ({ ref: info.ref, commit: info.commit, at:
 /**
  * Records one app's board as its baseline, refused (with why) unless its repo is on `ref` and the board
  * was captured from its commit with a clean tree. `notChecked`: the states whose capture is older; by
- * default those of the baseline it replaces, when that is of the same commit.
+ * default those of the baseline it replaces, when that is of the same commit and they were not captured since.
  */
 async function recordBaseline(app, out, ref, at, hubDir, fetch, notChecked) {
   const manifestFile = path.join(app.captureDir, 'manifest.json')
@@ -15437,7 +15446,7 @@ async function recordBaseline(app, out, ref, at, hubDir, fetch, notChecked) {
   // Read with main's bytes, before anything is replaced: a later PR's are measured against them.
   const hashes = await captureTreeHashes(app, app.captureDir, manifest, JSON.parse(readFileSync(catalogFile, 'utf8')), fetch)
   const dir = baselineDirOf(out, app.name)
-  const older = notChecked ?? (readBaseline(out, app.name)?.info.commit === repo.commit ? readNotChecked(dir) : {})
+  const older = notChecked ?? (readBaseline(out, app.name)?.info.commit === repo.commit ? stillOlder(readNotChecked(dir), dir, app.captureDir) : {})
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   copyFileSync(manifestFile, path.join(dir, 'manifest.json'))
@@ -17269,6 +17278,7 @@ const keptImage = (captureDir, image) =>
 
 const markFile = (captureDir) => path.join(captureDir, 'capture-run.json')
 
+/** A capture config's hash: the journal does not say which config took a state, so what a capture left is of one. */
 const configHash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 
 /** The code version a capture of the app's HEAD records, the quarantine file left out as the capture leaves it (drivers/rn/run.ts). */
@@ -21360,42 +21370,71 @@ function stepsOf(input) {
     if (shown.length === 0) continue
     const ids = ownedBy(file)
     const states = shown.filter((id) => ids.has(id))
-    const cameOrWent = !existed.has(file) || textOf(file) === null
-    if (states.length > 0) owners.push({ file, states })
-    else if (!cameOrWent || !importedByChanged.has(file)) loose.push(file)
+    const throughChanged = importedByChanged.has(file) && (!existed.has(file) || textOf(file) === null)
+    if (states.length > 0) owners.push({ file, states, added: throughChanged })
+    else if (!throughChanged) loose.push(file)
   }
   const own = new Set(owners.flatMap((owner) => owner.states))
   const isOwn = (state) => own.has(state.id) || state.added === true
   return { own: selection.states.filter(isOwn), owners, loose, using: selection.states.filter((state) => !isOwn(state)) }
 }
 
-/** The catalog of the app's code as it is now, without a device: a web app's, whose components are found on its captured pages, and one that cannot be built, is the baseline's. */
-async function stepsCatalog(app, layout, baselineDir) {
+/** Where the catalog a change was split with is kept, for the gate run again: building it reads the whole app. */
+const CATALOG_FILE = 'gate-catalog.json'
+
+/** Of a catalog, what the split reads. */
+const splitPart = (catalog) => ({
+  components: catalog.components.map(({ id, file, variants }) => ({ id, file, variants: variants.map(({ storyId, storyFile }) => ({ storyId, storyFile })) })),
+  screens: { screens: catalog.screens.screens.map(({ file, components, variants }) => ({ file, components, variants: variants.map(({ storyId, storyFile, mappedBy }) => ({ storyId, storyFile, mappedBy })) })) },
+  unmatchedStories: catalog.unmatchedStories.map(({ storyId, storyFile }) => ({ storyId, storyFile })),
+})
+
+/**
+ * The catalog of the app's code as it is now, without a device. A web app's is the baseline's: its
+ * components are found on its captured pages. So is one that cannot be built from the code, and `note`
+ * then says why. The code `versionKey`'s is kept in the capture folder, and read back.
+ */
+async function stepsCatalog(app, layout, baselineDir, versionKey) {
   const saved = () => JSON.parse(readFileSync(path.join(baselineDir, 'catalog.json'), 'utf8'))
-  if (app.kind === 'web-next' || app.kind === 'web-vite') return saved()
+  if (app.kind === 'web-next' || app.kind === 'web-vite') return { catalog: saved(), note: null }
+  const file = path.join(app.captureDir, CATALOG_FILE)
   try {
-    return await catalogFromCode({ ...app, captureDir: baselineDir }, layout)
+    const kept = JSON.parse(readFileSync(file, 'utf8'))
+    if (kept.versionKey === versionKey) return { catalog: kept.catalog, note: null }
   } catch {
-    return saved()
+    // None kept.
+  }
+  try {
+    const catalog = splitPart(await catalogFromCode({ ...app, captureDir: baselineDir }, layout))
+    mkdirSync(app.captureDir, { recursive: true })
+    writeFileSync(file, `${JSON.stringify({ versionKey, catalog })}\n`)
+    return { catalog, note: null }
+  } catch (error) {
+    return { catalog: saved(), note: `${app.name}: its components could not be read from the code (${error instanceof Error ? error.message : String(error)}): main's catalog says which states are a component's own` }
   }
 }
 
 /** The steps of an app's change against its baseline in `baselineDir`; null when reach could not decide what it shows in. */
-async function planSteps(app, baselineDir, against) {
+async function planSteps(app, baselineDir, against, versionKey) {
   if (against.mode !== 'recapture') return null
   const { selection, files, declared, read } = against
-  const catalog = files.length === 0 ? { components: [], screens: { screens: [] }, unmatchedStories: [] } : await stepsCatalog(app, readBuildConfig(app.buildConfig), baselineDir)
-  return { ...stepsOf({ root: app.root, selection, files, existed: read.existed, graph: read.graph, catalog, declared }), catalog, read }
+  const { catalog, note } = files.length === 0 ? { catalog: { components: [], screens: { screens: [] }, unmatchedStories: [] }, note: null } : await stepsCatalog(app, readBuildConfig(app.buildConfig), baselineDir, versionKey)
+  return { ...stepsOf({ root: app.root, selection, files, existed: read.existed, graph: read.graph, catalog, declared }), catalog, read, note }
 }
 
 /**
  * Once the own states are captured: the changed files whose use is at risk, and the states that use
- * them. `changed`: the own states whose tree changed; `blind`: those with no tree on either side (failed
- * on main and again). A file whose own states are all blind has nothing to compare, as a loose one.
+ * them. `changed`: the own states whose tree changed; `blind`: those with nothing to compare, new, or
+ * with no tree on either side (failed on main and again). A file whose own states are all blind is as a
+ * loose one (a component that gets its first story with the change): nobody can say it looks the same.
+ * `uncompared`: those files and the loose ones, where something uses them.
  */
 function atRisk(steps, changed, blind) {
-  const files = new Set([...steps.loose, ...steps.owners.filter((owner) => owner.states.some((id) => changed.has(id)) || owner.states.every((id) => blind.has(id))).map((owner) => owner.file)])
-  return { files, states: steps.using.filter((state) => state.shows?.some((file) => files.has(file)) === true) }
+  const differing = steps.owners.filter((owner) => owner.states.some((id) => changed.has(id))).map((owner) => owner.file)
+  const unseen = steps.owners.filter((owner) => !owner.added && owner.states.every((id) => blind.has(id))).map((owner) => owner.file)
+  const files = new Set([...steps.loose, ...unseen, ...differing])
+  const states = steps.using.filter((state) => state.shows?.some((file) => files.has(file)) === true)
+  return { files, uncompared: [...steps.loose, ...unseen].filter((file) => states.some((state) => state.shows?.includes(file) === true)).sort(byCodePoint), states }
 }
 
 // ── what changed in a state, value by value ──
@@ -21443,17 +21482,20 @@ function writeChoice(captureDir, choice) {
   return choiceFile(captureDir)
 }
 
-/** The list a gate of the code `versionKey` left, or null: none, or of other code. */
-function readChoice(captureDir, versionKey) {
+/** The list a gate of the code `versionKey` with the capture config `config` left; `other` when the one there is of other code or config, null when there is none. */
+function readChoice(captureDir, versionKey, config) {
   try {
     const choice = JSON.parse(readFileSync(choiceFile(captureDir), 'utf8'))
-    return choice.versionKey === versionKey ? choice : null
+    return choice.versionKey === versionKey && choice.config === config ? choice : 'other'
   } catch {
     return null
   }
 }
 
-const clearChoice = (captureDir) => rmSync(choiceFile(captureDir), { force: true })
+/** Takes away the list, and the catalog the change was split with: the gate stamped. */
+const clearChoice = (captureDir) => {
+  for (const file of [choiceFile(captureDir), path.join(captureDir, CATALOG_FILE)]) rmSync(file, { force: true })
+}
 
 /** The states at risk by the component, screen or story file that owns them, the nearest to the change first. */
 function riskGroups(input) {
@@ -21487,18 +21529,18 @@ const GROUPS_SAID = 10
 const STATES_SAID = 4
 const CHANGES_SAID = 3
 
-/** What the gate says when it stops for the AI's choice. `stale`: a choice was given, made for other code. */
+/** What the gate says when it stops for the AI's choice. `command`: the gate's, as it was run, to run again with the choice; `said`: what to say of a choice it was given and did not take. */
 function choiceText(input) {
-  const { app, hub, choice, file, owned, stale } = input
+  const { app, choice, file, owned, said } = input
   const risk = choice.atRisk.reduce((sum, group) => sum + group.states.length, 0)
   const states = [...new Set(choice.changed.map((change) => change.state))]
-  const command = (check) => `  ${sigmaCommand(['gate', '--hub', hub, '--app', app, '--check', check, '--why', '<one line>'])}`
+  const command = (check) => `  ${sigmaCommand([...input.command, '--check', check, '--why', '<one line>'])}`
   return [
-    `${app}: ${counted(risk, 'state uses', 'states use')} what changed, and none was captured again: choose which to check. No stamp yet.${stale ? ' The choice given was made for other code.' : ''}`,
+    `${app}: ${counted(risk, 'state uses', 'states use')} what changed, and none was captured again: choose which to check. No stamp yet.${said}`,
     ...(states.length === 0 ? [] : [`What changed in the own states of the PR's code (${states.length} of ${owned}):`]),
     ...choice.changed.slice(0, GROUPS_SAID).flatMap((change) => [`  ${change.platform}/${change.state}${change.changes.length === 0 ? ': no state of main to compare with' : ''}`, ...change.changes.slice(0, CHANGES_SAID).map((line) => `    ${line}`), ...(change.changes.length > CHANGES_SAID ? [`    and ${change.changes.length - CHANGES_SAID} more`] : [])]),
     ...(choice.changed.length > GROUPS_SAID ? [`  and ${choice.changed.length - GROUPS_SAID} more`] : []),
-    ...(choice.loose.length === 0 ? [] : [`Changed, with no story of its own to compare: ${choice.loose.join(', ')}`]),
+    ...(choice.loose.length === 0 ? [] : [`Changed, with no story of main's to compare with: ${choice.loose.join(', ')}`]),
     'At risk, the nearest first:',
     ...choice.atRisk.slice(0, GROUPS_SAID).map((group) => `  ${group.file}: ${group.states.slice(0, STATES_SAID).join(', ')}${group.states.length > STATES_SAID ? `, and ${group.states.length - STATES_SAID} more` : ''}`),
     ...(choice.atRisk.length > GROUPS_SAID ? [`  and ${counted(choice.atRisk.length - GROUPS_SAID, 'more file', 'more files')}`] : []),
@@ -22058,7 +22100,19 @@ function uiGlobsOf(entry, buildConfig) {
 
 
 /** The states a list puts at risk, each once. */
-const offeredBy = (choice) => [...new Set((choice?.atRisk ?? []).flatMap((group) => group.states))]
+const offeredBy = (choice) => [...new Set((choice === null || choice === 'other' ? [] : choice.atRisk).flatMap((group) => group.states))]
+
+/** The gate's command for an app as this run was given it, to run again: the wait, the states allowed to fail, the files accepted. */
+const gateAgain = (app, hub, options, accept = true) => [
+  'gate',
+  '--hub',
+  hub.hub,
+  '--app',
+  app.name,
+  ...(options.lockWait > 0 ? ['--lock-wait', String(options.lockWait)] : []),
+  ...(options.allowFailed ?? []).flatMap((id) => ['--allow-failed', id]),
+  ...(accept && (options.accept ?? []).length > 0 ? ['--accept', (options.accept ?? []).join(',')] : []),
+]
 
 /** The Changed record of a PR captured whole: every state whose tree hash differs from the baseline's, new or gone included, each with the changed files that reach it. */
 function wholeRecord(input) {
@@ -22250,6 +22304,7 @@ async function runGate(options) {
     }
     // Every app's own states are captured: the AI picks for all of them at once.
     if (choices.length > 0) return end('choose', choices.join('\n\n'))
+    if (options.check !== undefined && options.check !== null && checks.length === 0) report.notes.push('--check was not needed: no state was at risk')
     for (const id of allowed.ids) if (!allowed.used.has(id)) report.notes.push(`--allow-failed ${id}: no state the gate captured with that id ended failed`)
     for (const file of new Set(options.accept ?? [])) if (!accepted.has(file)) report.notes.push(`--accept ${file}: no app needed it, the PR changing no such file that no captured state reaches`)
     // 5. Published.
@@ -22288,7 +22343,7 @@ async function runGate(options) {
 
 /** Why the AI's choice cannot be taken: a state that was not listed, or too many; null when it can, or when no list was made for this code yet. */
 function checkProblem(plans, check, max) {
-  if (check === null || check === undefined || !plans.some((plan) => plan.choice !== null)) return null
+  if (check === null || check === undefined || !plans.some((plan) => offeredBy(plan.choice).length > 0)) return null
   const offered = plans.map((plan) => ({ app: plan.app, states: offeredBy(plan.choice) }))
   const unknown = check.states.filter((id) => !offered.some(({ states }) => states.includes(id)))
   if (unknown.length > 0) return `--check names ${unknown.join(', ')}, not among the states at risk: they are listed in ${offered.filter(({ states }) => states.length > 0).map(({ app }) => path.join(app.captureDir, 'gate-check.json')).join(' and ')}. No stamp.`
@@ -22310,12 +22365,12 @@ async function planApp(app, hub, options) {
   const since = baseline === null ? mergeBase(app.root, 'main') : prSince(app.root, baseline.info.ref, baseline.info.commit)
   const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since, accept: options.accept ?? [], byName: options.full !== true })
   const version = await codeVersionOf(app, hub.hub)
-  const steps = baseline === null || against === null || options.full === true ? null : await planSteps(app, baseline.dir, against)
-  const plan = { app, web, version, baseline, since, against, steps, choice: steps === null ? null : readChoice(app.captureDir, version.versionKey) }
+  const steps = baseline === null || against === null || options.full === true ? null : await planSteps(app, baseline.dir, against, version.versionKey)
+  const plan = { app, web, version, baseline, since, against, steps, choice: steps === null || app.captureConfig === null ? null : readChoice(app.captureDir, version.versionKey, configHash(app.captureConfig)) }
   if (options.full === true) return { plan, stop: null }
   const why = baseline === null || against === null ? ({ kind: 'baseline' }) : whyFull(against, steps?.own ?? [], { commit: baseline.info.commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { plan, stop: null }
-  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: ['gate', '--hub', hub.hub, '--app', app.name], accepted: options.accept ?? [] }) }
+  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: gateAgain(app, hub, options, false), accepted: options.accept ?? [] }) }
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails, or the list it stops on for the AI to pick from. `checks`: the stamp's line on what was checked. */
@@ -22352,7 +22407,7 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
     report.apps.push({ name: app.name, mode: 'recapture' })
     // What the AI picked is taken only from the list made for this code; without one, the own states come first.
     const offered = offeredBy(plan.choice)
-    const chosen = plan.choice === null || options.check === undefined || options.check === null ? null : options.check
+    const chosen = offered.length === 0 || options.check === undefined || options.check === null ? null : options.check
     const picked = chosen === null ? [] : chosen.states.filter((id) => offered.includes(id))
     const own = { ...against.selection, states: steps.own }
     const selection = { ...own, states: against.selection.states.filter((state) => steps.own.includes(state) || picked.includes(state.id)) }
@@ -22378,28 +22433,29 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
     const record = selectionRecord({ selection, before: done.before, after: done.after, looks, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files })
     const older = olderBefores(app.name, baseline.dir, record.states)
     if (older !== null) report.notes.push(older)
-    // A new state has no before, and nothing used it: it puts none at risk.
+    if (steps.note !== null) report.notes.push(steps.note)
+    // A new state has nothing to compare with.
     const isNew = new Set(steps.own.filter((state) => state.added === true).map((state) => state.id))
     const compared = record.states.filter((state) => state.status !== 'gone' && !picked.includes(state.id) && !isNew.has(state.id))
     const isBlind = (state) => state.trees.before === null && state.trees.after === null
     const changed = compared.filter((state) => state.changed && !isBlind(state))
     const idsOf = (states) => new Set(states.map((state) => state.id))
-    const risk = atRisk(steps, idsOf(changed), idsOf(compared.filter(isBlind)))
+    const risk = atRisk(steps, idsOf(changed), new Set([...isNew, ...idsOf(compared.filter(isBlind))]))
     const blocked = notTaken.length > 0 || unreviewed.some((state) => !allowed.ids.has(state.id))
     if (risk.states.length > 0 && chosen === null && !blocked) {
-      const choice = { version: 1, versionKey, max: hub.preview.max, changed: changed.map((state) => ownChange(app.captureDir, baseline.dir, state)), loose: steps.loose, atRisk: riskGroups({ graph: steps.read.graph, states: risk.states, files: risk.files, catalog: steps.catalog, declared: against.declared }) }
+      const choice = { version: 1, versionKey, config: configHash(captureConfig), max: hub.preview.max, changed: changed.map((state) => ownChange(app.captureDir, baseline.dir, state)), loose: risk.uncompared, atRisk: riskGroups({ graph: steps.read.graph, states: risk.states, files: risk.files, catalog: steps.catalog, declared: against.declared }) }
       const file = writeChoice(app.captureDir, choice)
       writeRecaptureRecord(app.captureDir, record)
       markEnded(app)
-      return { choose: choiceText({ app: app.name, hub: hubDir, choice, file, owned: steps.own.length, stale: options.check !== undefined && options.check !== null }) }
+      const said = options.check === undefined || options.check === null ? '' : plan.choice === 'other' ? ' The choice given was made for other code.' : ' The choice given came before this list.'
+      return { choose: choiceText({ app: app.name, command: gateAgain(app, hub, options), choice, file, owned: steps.own.length, said }) }
     }
     if (chosen !== null && offered.length > 0) {
       const left = offered.filter((id) => !picked.includes(id))
       record.check = { atRisk: offered.length, picked, why: chosen.why, left }
       checks.push(`${app.name}: ${picked.length} of ${offered.length} states at risk${picked.length === 0 ? '' : ` (${picked.join(', ')})`}: ${chosen.why}`)
       report.notes.push(checkedNote(app.name, record.check, record.states))
-    } else if (options.check !== undefined && options.check !== null && risk.states.length === 0) report.notes.push(`${app.name}: --check was not needed: no state was at risk`)
-    else if (steps.using.length > 0 && risk.states.length === 0) report.notes.push(`${app.name}: ${steps.own.length === 1 ? "the changed code's own state did not change" : `none of the ${steps.own.length} own states of the changed code changed`}, so ${steps.using.length === 1 ? 'the state that uses it was' : `the ${steps.using.length} states that use it were`} not captured`)
+    } else if (steps.using.length > 0 && compared.length > 0 && risk.states.length === 0) report.notes.push(`${app.name}: ${steps.own.length === 1 ? "the changed code's own state did not change" : `none of the ${steps.own.length} own states of the changed code changed`}, so ${steps.using.length === 1 ? 'the state that uses it was' : `the ${steps.using.length} states that use it were`} not captured`)
     writeRecaptureRecord(app.captureDir, record)
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
     // Kept until the stamp: another app may wait for a choice, and this one's states are then not taken again.
@@ -22597,7 +22653,7 @@ const namedIn = (manifest, check) => (check ?? []).filter((id) => manifest.stori
 async function planRefresh(app, baseline, hub, options) {
   const commit = baseline.info.commit
   const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit, manifest: baseline.manifest }, { accept: options.accept ?? [], byName: options.full !== true })
-  const steps = options.full === true ? null : await planSteps(app, baseline.dir, against)
+  const steps = options.full === true ? null : await planSteps(app, baseline.dir, against, (await codeVersionOf(app, hub.hub)).versionKey)
   const own = steps?.own ?? []
   const dropped = new Set(against.selection?.gone.map((state) => state.id) ?? [])
   const named = namedIn(baseline.manifest, options.check).filter((id) => !dropped.has(id) && !own.some((state) => state.id === id))
@@ -22620,13 +22676,14 @@ async function notCheckedNow(app, baseline, plan, after, options) {
   const marks = Object.fromEntries(Object.entries(readNotChecked(baseline.dir)).filter(([key]) => onBoard.has(key) && !taken.has(key)))
   if (plan.steps === null) return { marks, risk: [] }
   const { own } = plan.steps
+  const added = own.filter((state) => state.added === true).map((state) => state.id)
   const keys = own.filter((state) => state.added !== true).flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
   const looks = await looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest: after, keys, recorded: () => null, canvas: () => null, fonts: catalogFontsOf(path.join(baseline.dir, 'catalog.json')), fetch: options.fetch ?? ((url, init) => fetch(url, init)) })
   const idsWhere = (is) => new Set(keys.filter((key) => is(baseline.hashes[key] ?? null, looks.get(key)?.tree ?? null)).map((key) => key.slice(key.indexOf('/') + 1)))
   const risk = atRisk(
     plan.steps,
     idsWhere((was, now) => (was !== null || now !== null) && !sameTreeHash(was, now)),
-    idsWhere((was, now) => was === null && now === null),
+    new Set([...added, ...idsWhere((was, now) => was === null && now === null)]),
   ).states.filter((state) => !plan.taking.some((taking) => taking.id === state.id))
   for (const state of risk) for (const platform of state.platforms) if (onBoard.has(`${platform}/${state.id}`)) marks[`${platform}/${state.id}`] ??= baseline.info.commit
   return { marks, risk: risk.map((state) => state.id) }
@@ -22663,6 +22720,7 @@ async function refreshApp(app, baseline, plan, to, hub, options, notes) {
     const missed = new Set(untaken(selection, done.after).map((state) => state.id))
     if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)
     notes.push(...endedFailed(app.name, done.after, new Set(selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))))
+    if (plan.steps?.note !== null && plan.steps?.note !== undefined) notes.push(plan.steps.note)
     const held = await notCheckedNow(app, baseline, plan, done.after, options)
     marks = held.marks
     if (held.risk.length > 0) notes.push(`${app.name}: ${held.risk.length} ${held.risk.length === 1 ? 'state uses' : 'states use'} what ${ref} changed and ${held.risk.length === 1 ? 'was' : 'were'} not captured again: ${someFiles(held.risk)}. The baseline marks ${held.risk.length === 1 ? 'it' : 'them'} as not checked since ${from.slice(0, 7)}. To take some: sigma baseline --refresh --check <state>[,<state>…]`)
@@ -24555,4 +24613,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 b1bc6a33164f17527a1cc628467dc6084feff6284fc51f46d58f8383c61d7dbe · body ba1b9dd3b96b14e1d37399189b0b3bf31ea458aa37712b852f08edd254218b42 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 aa0393d1aeb3933adea8f4f3c80a42c1a42691212334630ed94a12fb4c35671f · body 1fb43a49a71e3990bdf022c1304ba011b4fc5a4373ffa367909de9101c89e7ee · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build

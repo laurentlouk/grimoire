@@ -87,6 +87,15 @@ export function readNotChecked(baselineDir: string): NotChecked {
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as NotChecked) : {}
 }
 
+/** Of a baseline's marked states, those the capture folder still holds as the baseline does: one captured since is no older than the board. */
+const stillOlder = (marks: NotChecked, baselineDir: string, captureDir: string): NotChecked => {
+  const resultIn = (dir: string, key: string): string | null => {
+    const file = path.join(dir, 'results', `${key}.json`)
+    return existsSync(file) ? readFileSync(file, 'utf8') : null
+  }
+  return Object.fromEntries(Object.entries(marks).filter(([key]) => resultIn(baselineDir, key) !== null && resultIn(baselineDir, key) === resultIn(captureDir, key)))
+}
+
 /** Writes them beside the baseline; none, and the file goes. */
 export function writeNotChecked(baselineDir: string, states: NotChecked): void {
   const file = path.join(baselineDir, NOT_CHECKED_FILE)
@@ -101,7 +110,7 @@ export const recaptureBaselineOf = (info: BaselineInfo): RecaptureBaseline => ({
 /**
  * Records one app's board as its baseline, refused (with why) unless its repo is on `ref` and the board
  * was captured from its commit with a clean tree. `notChecked`: the states whose capture is older; by
- * default those of the baseline it replaces, when that is of the same commit.
+ * default those of the baseline it replaces, when that is of the same commit and they were not captured since.
  */
 export async function recordBaseline(app: HubApp, out: string, ref: string, at: string, hubDir: string, fetch: CdnFetch, notChecked?: NotChecked): Promise<BaselineReport['apps'][number]> {
   const manifestFile = path.join(app.captureDir, 'manifest.json')
@@ -116,7 +125,7 @@ export async function recordBaseline(app: HubApp, out: string, ref: string, at: 
   // Read with main's bytes, before anything is replaced: a later PR's are measured against them.
   const hashes = await captureTreeHashes(app, app.captureDir, manifest, JSON.parse(readFileSync(catalogFile, 'utf8')) as Pick<Catalog, 'tokens'>, fetch)
   const dir = baselineDirOf(out, app.name)
-  const older = notChecked ?? (readBaseline(out, app.name)?.info.commit === repo.commit ? readNotChecked(dir) : {})
+  const older = notChecked ?? (readBaseline(out, app.name)?.info.commit === repo.commit ? stillOlder(readNotChecked(dir), dir, app.captureDir) : {})
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   copyFileSync(manifestFile, path.join(dir, 'manifest.json'))

@@ -59,7 +59,7 @@ import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { reachOfFiles, sharedWarning, sharedWithOthers, type GhRunner, type OthersRecord } from './others.ts'
 import { publishBoard, type Exec } from './publish.ts'
 import { changesSince, excludeLocally, mergeBase, repoState, type RepoState } from './repo.ts'
-import { codeVersionOf, endCapture, endedForGate, markCapture, markEnded, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
+import { codeVersionOf, configHash, endCapture, endedForGate, markCapture, markEnded, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
 import { STAMP_FILE, formatStamp } from './stamp.ts'
 import { atRisk, choiceText, clearChoice, planSteps, readChoice, riskGroups, treeChanges, writeChoice, type Choice, type OwnChange, type PlannedSteps } from './steps.ts'
 
@@ -109,10 +109,22 @@ type RepoGroup = { start: RepoState; apps: HubApp[] }
  * What the gate captures an app against: its baseline, where the PR's own change starts, what that
  * change reaches and its steps; null without a baseline. `choice`: the list a gate of this very code left.
  */
-type AppPlan = { app: HubApp; web: boolean; version: GitInfo; baseline: NonNullable<ReturnType<typeof readBaseline>> | null; since: string | null; against: AgainstBaseline | null; steps: PlannedSteps | null; choice: Choice | null }
+type AppPlan = { app: HubApp; web: boolean; version: GitInfo; baseline: NonNullable<ReturnType<typeof readBaseline>> | null; since: string | null; against: AgainstBaseline | null; steps: PlannedSteps | null; choice: Choice | 'other' | null }
 
 /** The states a list puts at risk, each once. */
-const offeredBy = (choice: Choice | null): string[] => [...new Set((choice?.atRisk ?? []).flatMap((group) => group.states))]
+const offeredBy = (choice: AppPlan['choice']): string[] => [...new Set((choice === null || choice === 'other' ? [] : choice.atRisk).flatMap((group) => group.states))]
+
+/** The gate's command for an app as this run was given it, to run again: the wait, the states allowed to fail, the files accepted. */
+const gateAgain = (app: HubApp, hub: Hub, options: GateOptions, accept = true): string[] => [
+  'gate',
+  '--hub',
+  hub.hub,
+  '--app',
+  app.name,
+  ...(options.lockWait > 0 ? ['--lock-wait', String(options.lockWait)] : []),
+  ...(options.allowFailed ?? []).flatMap((id) => ['--allow-failed', id]),
+  ...(accept && (options.accept ?? []).length > 0 ? ['--accept', (options.accept ?? []).join(',')] : []),
+]
 
 /** The Changed record of a PR captured whole: every state whose tree hash differs from the baseline's, new or gone included, each with the changed files that reach it. */
 function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecord['baseline'] }; current: Manifest; looks: { before: StateLooks; after: StateLooks }; selection: RecaptureSelection; files: string[]; at: string }): RecaptureRecord {
@@ -307,6 +319,7 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
     }
     // Every app's own states are captured: the AI picks for all of them at once.
     if (choices.length > 0) return end('choose', choices.join('\n\n'))
+    if (options.check !== undefined && options.check !== null && checks.length === 0) report.notes.push('--check was not needed: no state was at risk')
     for (const id of allowed.ids) if (!allowed.used.has(id)) report.notes.push(`--allow-failed ${id}: no state the gate captured with that id ended failed`)
     for (const file of new Set(options.accept ?? [])) if (!accepted.has(file)) report.notes.push(`--accept ${file}: no app needed it, the PR changing no such file that no captured state reaches`)
     // 5. Published.
@@ -345,7 +358,7 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
 
 /** Why the AI's choice cannot be taken: a state that was not listed, or too many; null when it can, or when no list was made for this code yet. */
 function checkProblem(plans: readonly AppPlan[], check: GateOptions['check'] | null, max: number): string | null {
-  if (check === null || check === undefined || !plans.some((plan) => plan.choice !== null)) return null
+  if (check === null || check === undefined || !plans.some((plan) => offeredBy(plan.choice).length > 0)) return null
   const offered = plans.map((plan) => ({ app: plan.app, states: offeredBy(plan.choice) }))
   const unknown = check.states.filter((id) => !offered.some(({ states }) => states.includes(id)))
   if (unknown.length > 0) return `--check names ${unknown.join(', ')}, not among the states at risk: they are listed in ${offered.filter(({ states }) => states.length > 0).map(({ app }) => path.join(app.captureDir, 'gate-check.json')).join(' and ')}. No stamp.`
@@ -367,12 +380,12 @@ async function planApp(app: HubApp, hub: Hub, options: GateOptions): Promise<{ p
   const since = baseline === null ? mergeBase(app.root, 'main') : prSince(app.root, baseline.info.ref, baseline.info.commit)
   const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since, accept: options.accept ?? [], byName: options.full !== true })
   const version = await codeVersionOf(app, hub.hub)
-  const steps = baseline === null || against === null || options.full === true ? null : await planSteps(app, baseline.dir, against)
-  const plan: AppPlan = { app, web, version, baseline, since, against, steps, choice: steps === null ? null : readChoice(app.captureDir, version.versionKey) }
+  const steps = baseline === null || against === null || options.full === true ? null : await planSteps(app, baseline.dir, against, version.versionKey)
+  const plan: AppPlan = { app, web, version, baseline, since, against, steps, choice: steps === null || app.captureConfig === null ? null : readChoice(app.captureDir, version.versionKey, configHash(app.captureConfig)) }
   if (options.full === true) return { plan, stop: null }
   const why = baseline === null || against === null ? ({ kind: 'baseline' } as const) : whyFull(against, steps?.own ?? [], { commit: baseline.info.commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { plan, stop: null }
-  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: ['gate', '--hub', hub.hub, '--app', app.name], accepted: options.accept ?? [] }) }
+  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: gateAgain(app, hub, options, false), accepted: options.accept ?? [] }) }
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails, or the list it stops on for the AI to pick from. `checks`: the stamp's line on what was checked. */
@@ -409,7 +422,7 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     report.apps.push({ name: app.name, mode: 'recapture' })
     // What the AI picked is taken only from the list made for this code; without one, the own states come first.
     const offered = offeredBy(plan.choice)
-    const chosen = plan.choice === null || options.check === undefined || options.check === null ? null : options.check
+    const chosen = offered.length === 0 || options.check === undefined || options.check === null ? null : options.check
     const picked = chosen === null ? [] : chosen.states.filter((id) => offered.includes(id))
     const own: RecaptureSelection = { ...against.selection, states: steps.own }
     const selection: RecaptureSelection = { ...own, states: against.selection.states.filter((state) => steps.own.includes(state) || picked.includes(state.id)) }
@@ -435,28 +448,29 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     const record = selectionRecord({ selection, before: done.before, after: done.after, looks, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files })
     const older = olderBefores(app.name, baseline.dir, record.states)
     if (older !== null) report.notes.push(older)
-    // A new state has no before, and nothing used it: it puts none at risk.
+    if (steps.note !== null) report.notes.push(steps.note)
+    // A new state has nothing to compare with.
     const isNew = new Set(steps.own.filter((state) => state.added === true).map((state) => state.id))
     const compared = record.states.filter((state) => state.status !== 'gone' && !picked.includes(state.id) && !isNew.has(state.id))
     const isBlind = (state: RecapturedState): boolean => state.trees.before === null && state.trees.after === null
     const changed = compared.filter((state) => state.changed && !isBlind(state))
     const idsOf = (states: readonly RecapturedState[]): Set<string> => new Set(states.map((state) => state.id))
-    const risk = atRisk(steps, idsOf(changed), idsOf(compared.filter(isBlind)))
+    const risk = atRisk(steps, idsOf(changed), new Set([...isNew, ...idsOf(compared.filter(isBlind))]))
     const blocked = notTaken.length > 0 || unreviewed.some((state) => !allowed.ids.has(state.id))
     if (risk.states.length > 0 && chosen === null && !blocked) {
-      const choice: Choice = { version: 1, versionKey, max: hub.preview.max, changed: changed.map((state) => ownChange(app.captureDir, baseline.dir, state)), loose: steps.loose, atRisk: riskGroups({ graph: steps.read.graph, states: risk.states, files: risk.files, catalog: steps.catalog, declared: against.declared }) }
+      const choice: Choice = { version: 1, versionKey, config: configHash(captureConfig), max: hub.preview.max, changed: changed.map((state) => ownChange(app.captureDir, baseline.dir, state)), loose: risk.uncompared, atRisk: riskGroups({ graph: steps.read.graph, states: risk.states, files: risk.files, catalog: steps.catalog, declared: against.declared }) }
       const file = writeChoice(app.captureDir, choice)
       writeRecaptureRecord(app.captureDir, record)
       markEnded(app)
-      return { choose: choiceText({ app: app.name, hub: hubDir, choice, file, owned: steps.own.length, stale: options.check !== undefined && options.check !== null }) }
+      const said = options.check === undefined || options.check === null ? '' : plan.choice === 'other' ? ' The choice given was made for other code.' : ' The choice given came before this list.'
+      return { choose: choiceText({ app: app.name, command: gateAgain(app, hub, options), choice, file, owned: steps.own.length, said }) }
     }
     if (chosen !== null && offered.length > 0) {
       const left = offered.filter((id) => !picked.includes(id))
       record.check = { atRisk: offered.length, picked, why: chosen.why, left }
       checks.push(`${app.name}: ${picked.length} of ${offered.length} states at risk${picked.length === 0 ? '' : ` (${picked.join(', ')})`}: ${chosen.why}`)
       report.notes.push(checkedNote(app.name, record.check, record.states))
-    } else if (options.check !== undefined && options.check !== null && risk.states.length === 0) report.notes.push(`${app.name}: --check was not needed: no state was at risk`)
-    else if (steps.using.length > 0 && risk.states.length === 0) report.notes.push(`${app.name}: ${steps.own.length === 1 ? "the changed code's own state did not change" : `none of the ${steps.own.length} own states of the changed code changed`}, so ${steps.using.length === 1 ? 'the state that uses it was' : `the ${steps.using.length} states that use it were`} not captured`)
+    } else if (steps.using.length > 0 && compared.length > 0 && risk.states.length === 0) report.notes.push(`${app.name}: ${steps.own.length === 1 ? "the changed code's own state did not change" : `none of the ${steps.own.length} own states of the changed code changed`}, so ${steps.using.length === 1 ? 'the state that uses it was' : `the ${steps.using.length} states that use it were`} not captured`)
     writeRecaptureRecord(app.captureDir, record)
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
     // Kept until the stamp: another app may wait for a choice, and this one's states are then not taken again.
