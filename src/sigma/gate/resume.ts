@@ -37,12 +37,13 @@ import type { HubApp } from '../hub.ts'
 import type { RecaptureSelection } from '../reach.ts'
 import { restoreBaseline } from './baseline.ts'
 
-/** The capture last started in a capture folder: of which code, with which capture config. */
-type CaptureMark = { version: 1; versionKey: string; config: string; at: string }
+/** The capture last started in a capture folder: of which code, with which capture config. `ended`: it ended, and its gate did not (it waits for a choice, steps.ts). */
+type CaptureMark = { version: 1; versionKey: string; config: string; at: string; ended?: true }
 
 const markFile = (captureDir: string): string => path.join(captureDir, 'capture-run.json')
 
-const configHash = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex')
+/** A capture config's hash: the journal does not say which config took a state, so what a capture left is of one. */
+export const configHash = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex')
 
 /** The code version a capture of the app's HEAD records, the quarantine file left out as the capture leaves it (drivers/rn/run.ts). */
 export async function codeVersionOf(app: HubApp, hubDir: string): Promise<GitInfo> {
@@ -55,16 +56,35 @@ export async function codeVersionOf(app: HubApp, hubDir: string): Promise<GitInf
   return readGitInfo(run, excluded)
 }
 
-/** Whether the capture last started in the app's folder is of the code `versionKey`, with the app's capture config as it is: then it is resumed. */
-export function resumes(app: HubApp, versionKey: string): boolean {
+/** The mark in the app's folder when it is of the code `versionKey`, with the app's capture config as it is; else null. */
+function ownMarkOf(app: HubApp, versionKey: string): Partial<CaptureMark> | null {
   const file = markFile(app.captureDir)
-  if (app.captureConfig === null || !existsSync(file)) return false
+  if (app.captureConfig === null || !existsSync(file)) return null
   try {
     const mark = JSON.parse(readFileSync(file, 'utf8')) as Partial<CaptureMark>
-    return mark.versionKey === versionKey && mark.config === configHash(app.captureConfig)
+    return mark.versionKey === versionKey && mark.config === configHash(app.captureConfig) ? mark : null
   } catch {
-    return false
+    return null
   }
+}
+
+/** Whether the capture last started in the app's folder is of the code `versionKey`, with the app's capture config as it is, and stopped: then it is resumed. */
+export function resumes(app: HubApp, versionKey: string): boolean {
+  const mark = ownMarkOf(app, versionKey)
+  return mark !== null && mark.ended !== true
+}
+
+/**
+ * Whether the capture of the code `versionKey` ended and its gate did not: the gate run again for the
+ * same code goes on from it. Only that gate does, and only with the states it knows that capture took:
+ * the journal also holds the others, carried into this code version (recapture.ts, carryOver).
+ */
+export const endedForGate = (app: HubApp, versionKey: string): boolean => ownMarkOf(app, versionKey)?.ended === true
+
+/** Says that the capture ended, for the gate run again (endedForGate). */
+export function markEnded(app: HubApp): void {
+  const file = markFile(app.captureDir)
+  writeFileSync(file, `${JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as CaptureMark), ended: true }, null, 2)}\n`)
 }
 
 /** Marks the capture about to start in the app's folder: of the code `versionKey`, with its capture config; every other feature's pictures deleted first, `pictures.json` naming its own (capture/pictures.ts). */
@@ -111,8 +131,8 @@ export function prepareWholeCapture(app: HubApp, versionKey: string, resume: boo
 }
 
 /**
- * Resets the app's capture folder to the baseline for a capture of `selection`. Resuming, the states
- * of the selection that the stopped capture took from the code `versionKey` are put back in the
+ * Resets the app's capture folder to the baseline for a capture. Resuming, the states
+ * of `selection` that the stopped capture took from the code `versionKey` are put back in the
  * journal (their results and trees; their pictures stay in the feature's folder, which the reset
  * leaves), for `--resume` to skip. Returns how many were.
  */

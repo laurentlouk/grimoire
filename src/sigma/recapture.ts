@@ -69,6 +69,7 @@ import { rewriteCanvas, rewriteLine, type CanvasRewrite } from './canvas/rewrite
 import { sameTreeHash } from './canvas/tree-hash.ts'
 import { keptCapture } from './canvas/trees.ts'
 import type { Catalog } from './catalog/types.ts'
+import { keptOnResume } from './capture/loop.ts'
 import { createFsStore } from './capture/store.ts'
 import type { GitInfo } from './capture/git.ts'
 import { buildManifest } from './capture/manifest.ts'
@@ -172,6 +173,8 @@ export type RecaptureRecord = {
   left?: LeftState[]
   stale?: SelectedState[]
   timing?: RecaptureTiming
+  /** There when the gate left states at risk (gate/steps.ts): how many there were, those the AI picked and why, and those nobody looked at. */
+  check?: { atRisk: number; picked: string[]; why: string; left: string[] }
 }
 
 export type RecaptureAppReport = {
@@ -346,12 +349,14 @@ export function capturesWeb(captureConfig: string): boolean {
  * the one native platform when they are all on it), drops the gone ones from its capture folder,
  * and carries the others over into the new code version. With no state to capture, nothing runs,
  * and the gone ones are dropped all the same. `resume`: the capture resumes one of this code that
- * stopped (gate/resume.ts); otherwise the selected states are taken out of the journal first. A
+ * stopped (gate/resume.ts); otherwise the selected states are taken out of the journal first. With
+ * `taken`, the code version, a resumed one whose states the journal all holds from that code runs
+ * nothing: the manifest is written from the journal. A
  * capture that stops is resumed once (captureResumingOnce); one that stops again is left where it
  * stopped: `after` is then the manifest from before.
  */
-export async function captureSelection(input: { hub: string; app: HubApp; selection: RecaptureSelection; capture: (args: string[]) => Promise<number>; log: (line: string) => void; resume?: boolean }): Promise<SelectionCapture> {
-  const { hub, app, selection, capture, log } = input
+export async function captureSelection(input: { hub: string; app: HubApp; selection: RecaptureSelection; capture: (args: string[]) => Promise<number>; log: (line: string) => void; resume?: boolean; taken?: GitInfo }): Promise<SelectionCapture> {
+  const { hub, app, selection, capture, log, taken } = input
   const before = readManifestOf(app)
   if (selection.states.length === 0) {
     if (selection.gone.length > 0) log(`${app.name}: dropping ${selection.gone.length} states the code no longer declares: ${selection.gone.map((state) => state.id).join(', ')}`)
@@ -363,6 +368,16 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   const args = ['capture', '--hub', hub, '--app', app.root, '--config', app.captureConfig, '--only', onlyPattern(ids)]
   if (native.length === 1) args.push('--platform', native[0] ?? '')
   const asked = askedPlatforms(capturesWeb(app.captureConfig), native)
+  const platforms = (manifest: Manifest): Platform[] => PLATFORMS.filter((platform) => manifest.platforms[platform] !== undefined)
+  if (input.resume === true && taken !== undefined) {
+    const store = createFsStore(app.captureDir)
+    const results = selection.states.flatMap((state) => state.platforms.map((platform) => store.read(platform, state.id)))
+    if (results.every((result) => result !== null && keptOnResume(result, taken.versionKey))) {
+      log(`${app.name}: its ${ids.length} ${ids.length === 1 ? 'state was' : 'states were'} captured from this code already`)
+      const held = buildManifest({ git: taken, devices: journalDevices(before), results: results.flatMap((result) => (result === null ? [] : [result])), ...(before.timing === undefined ? {} : { timing: before.timing }) })
+      return { ran: false, exit: 0, before, after: carryOver(app.captureDir, before, held, selection), asked, took: platforms(held) }
+    }
+  }
   const added = selection.states.filter((state) => state.added === true).length
   log(`${app.name}: capturing ${ids.length} states again${added === 0 ? '' : ` (${added} new)`}: ${ids.join(', ')}`)
   // Starting over, what the journal holds of the selection goes first: a capture that stops is resumed
@@ -372,7 +387,7 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   // A failed run may have stopped anywhere: nothing is carried over from it.
   if (exit !== 0) return { ran: true, exit, before, after: before, asked, took: [] }
   const captured = readManifestOf(app)
-  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), asked, took: PLATFORMS.filter((platform) => captured.platforms[platform] !== undefined) }
+  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), asked, took: platforms(captured) }
 }
 
 /** A state's before and after as the record keeps them: pictures where kept, tree hashes, and the canvas when no before picture is. */

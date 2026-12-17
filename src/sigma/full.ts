@@ -8,8 +8,8 @@
 //   • `--full` is the one way to a full capture, on each command that can do one: `sigma capture`,
 //     `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture`. Without it the command stops before it
 //     captures anything, and says how many stories, about how long, and the command to type.
-//   • A change that reaches every story is a full capture too (`reachesEveryStory`): a token file, or
-//     Storybook's preview. One of no more stories than the hub's preview cap (`sigma.preview.max`, 12)
+//   • A selection of every story is a full capture too (`reachesEveryStory`): what a token file reaches,
+//     for a recapture; the own states of a change to the code of them all, for the gate. One of no more stories than the hub's preview cap (`sigma.preview.max`, 12)
 //     is not: the owner set that number as what may be captured at any time.
 //   • An `--only` that takes every story selects nothing: it needs `--full` as well, a pattern
 //     (`captureStop`) or a list of every state (`namesEvery`: `init`, `views`). `sigma capture` alone
@@ -134,8 +134,8 @@ export async function fullSize(app: HubApp, hub: { hub: string; out: string }, s
 export const askForFull = async (app: HubApp, hub: { hub: string; out: string }, command: readonly string[], scope: FullScope = {}): Promise<string> =>
   `Only a person can ask for a full capture: ${await fullSize(app, hub, scope)}. The command:\n  ${sigmaCommand(command)}`
 
-/** Why a change's reach is not enough to capture it: git cannot compare, files no story is known to use, every story reached, or no baseline to start from. */
-export type FullWhy = { kind: 'git'; commit: string } | { kind: 'files'; files: string[] } | { kind: 'every'; via: string[] } | { kind: 'baseline' }
+/** Why a change's reach is not enough to capture it: git cannot compare, files no story is known to use, every story reached, the own code of every story changed (gate/steps.ts), or no baseline to start from. */
+export type FullWhy = { kind: 'git'; commit: string } | { kind: 'files'; files: string[] } | { kind: 'every'; via: string[] } | { kind: 'own' } | { kind: 'baseline' }
 
 /** Why the states a change reaches need a full capture: it reaches every story; null when it does not. */
 export const whyEvery = (selection: RecaptureSelection, board: Manifest, max: number): FullWhy | null => (reachesEveryStory(selection, board, max) ? { kind: 'every', via: reachingAll(selection.states) } : null)
@@ -152,6 +152,7 @@ export async function fullStop(input: { app: HubApp; hub: { hub: string; out: st
   if (why.kind === 'baseline') return `no baseline, so Sigma cannot tell what ${who} changes: ${left}.\n${ask}\nBetter, once, on main: sigma capture --full, sigma build, then sigma baseline. Each PR is then compared with it.`
   if (why.kind === 'git') return `git cannot compare ${who} with the baseline's commit ${why.commit.slice(0, 7)}: ${left}.\nRun git fetch in ${app.root}, then ${again} again.\n${ask}`
   if (why.kind === 'every') return `${who} reaches every story${why.via.length === 0 ? '' : `, through ${why.via.join(', ')}`}: ${left}.\n${ask}`
+  if (why.kind === 'own') return `${who} changes the code of every story: ${left}.\n${ask}`
   const one = why.files.length === 1
   return [
     `${who} changes ${why.files.length} ${one ? 'file' : 'files'} that Sigma cannot tie to a story, and that may change what is drawn: ${left}.`,

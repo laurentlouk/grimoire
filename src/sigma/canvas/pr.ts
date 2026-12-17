@@ -19,6 +19,7 @@ import path from 'node:path'
 import { readHub, hubApp } from '../hub.ts'
 import { commitOf, repoState } from '../gate/repo.ts'
 import { STAMP_FILE, parseStamp } from '../gate/stamp.ts'
+import { recaptureRecordFile, type RecaptureRecord } from '../recapture.ts'
 import type { Manifest } from '../types.ts'
 import type { ArtboardDrawer } from './artboard-compare.ts'
 import type { CdnFetch } from './cdn.ts'
@@ -62,6 +63,15 @@ const prManifestOf = (captureDir: string): Manifest | null => {
     return JSON.parse(readFileSync(path.join(captureDir, 'manifest.json'), 'utf8')) as Manifest
   } catch {
     return null
+  }
+}
+
+/** Whether the gate's capture left states at risk that nobody looked at (gate/steps.ts): the canvas then keeps standing for the commit it did, so `sigma update` still finds what it does not show yet. */
+function leftUnchecked(captureDir: string): boolean {
+  try {
+    return ((JSON.parse(readFileSync(recaptureRecordFile(captureDir), 'utf8')) as RecaptureRecord).check?.left.length ?? 0) > 0
+  } catch {
+    return false
   }
 }
 
@@ -121,7 +131,7 @@ export async function runCanvasPr(options: CanvasPrOptions): Promise<CanvasPrRep
           continue
         }
       }
-      const { rewrite, kinds } = await canvasChanges(app, hub.design, { fetch: fetchOf, write: options.write, held: options.write, upTo: head, ...(options.write && options.drawer !== undefined ? { drawer: options.drawer } : {}) })
+      const { rewrite, kinds } = await canvasChanges(app, hub.design, { fetch: fetchOf, write: options.write, held: options.write, ...(leftUnchecked(app.captureDir) ? {} : { upTo: head }), ...(options.write && options.drawer !== undefined ? { drawer: options.drawer } : {}) })
       if ('skipped' in rewrite) {
         report.push({ name: app.name, skipped: rewrite.skipped })
         continue

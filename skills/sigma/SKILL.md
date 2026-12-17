@@ -29,7 +29,7 @@ A full capture takes every story of an app. On a large app it takes an hour per 
 - **Without `--full`, a command that would take every story stops.** It captures nothing. It says how many stories, about how long, and the command to type. `capture`, `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture` do this. `update` never takes every story.
 - **A list of every story is a full capture too.** Never get round the stop with an `--only` that names or matches them all.
 - **When a command stops, do first what needs no full capture.** Read the files it names, and pass `--accept` for those that draw nothing. Then tell the person what is left: the count, the time and the command. Wait for their answer.
-- **A change that reaches every story counts as a full capture:** a token file, Storybook's preview. A board of at most `sigma.preview.max` stories (12 by default) does not.
+- **Every story at once is a full capture, whatever asks for it:** a PR that changes the code of them all, a `recapture` after a token file's change. A board of at most `sigma.preview.max` stories (12 by default) is not.
 - **Say a stale baseline in one line, and leave it.** The person decides when to run `sigma baseline --refresh`.
 
 ## Set up, and update
@@ -460,16 +460,17 @@ A recapture takes every state a change reaches, on both platforms: for a shared 
 ## The gate: a UI PR's board against main
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs baseline --hub <hub> [--app <name>] [--ref main] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]] [--full]]
-node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]] [--full]
+node <plugin root>/tools/sigma/sigma.mjs baseline --hub <hub> [--app <name>] [--ref main] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]] [--check <state>[,<state>…] | --full]]
+node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]] [--check <state>[,<state>…]|none --why "<one line>" | --full]
 ```
 
 1. **Record main's baseline once.** It takes one full capture of each app, on the owner's word. On main, capture with `--full`, build, then run `baseline`. It refuses a repo not on main, and a board not captured from main's commit.
    - The baseline keeps the trees and each state's tree hash (`tree-hashes.json`), read with main's bytes. It keeps no picture and no clip.
    - **A merge leaves the baseline behind main.** Say so in one line. The owner decides when to run `baseline --refresh`, on main with a clean tree: never start it as a follow-up of your own.
-   - **The refresh takes again only what main changed** since the baseline's commit. It reuses the rest, then records main's HEAD. It takes the gate's lock, so pass `--lock-wait`.
+   - **The refresh takes again only the own states of what main changed** since the baseline's commit (see "What changed first", below). It reuses the rest, then records main's HEAD. It takes the gate's lock, so pass `--lock-wait`.
+   - **The states that use what changed keep their capture.** The refresh says how many, and the baseline marks each as not checked, with the commit its capture is of. `--check <state>,…` takes some again, at any time. A PR whose before is such a state is told so.
    - A baseline already at main's HEAD is left as it is. A merge that reaches no state captures nothing.
-   - **It never captures the app whole by itself.** When it cannot tell what main's change reaches, or the change reaches every story, it captures nothing and leaves the baseline where it is. It says why, as the gate does. `--accept` takes the same files as the gate's, once merged.
+   - **It never captures the app whole by itself.** When it cannot tell what main's change reaches, or main changed the own code of every story, it captures nothing and leaves the baseline where it is. It says why, as the gate does. `--accept` takes the same files as the gate's, once merged.
    - A state it captured that ends failed is recorded failed, with a note naming it and why. The next gate has no before for it. The canvas drops its artboard and notes the failure in its place.
    - No reach sees a change to the hub's capture config or quarantine file. Main then needs a full capture: tell the owner, whose command is `baseline --refresh --full`.
    - **It is the canvas's safety net** (see "Commit the canvas", below). It draws each app's canvas again from main's baseline, by tree hash, then commits what changed in the hub, once.
@@ -481,18 +482,18 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
      - **Never done:** the feature the app repo has checked out now, and main's own pictures.
      - Run `git fetch --prune` in the app repo first, so a branch deleted on the remote counts.
 2. **Commit everything on the PR's branch.** The gate refuses a dirty tree: the stamp certifies the committed tree.
-3. **Run the gate once, on the final tree.**
+3. **Run the gate on the final tree.** When it lists states at risk, pick, then run it again (see "What changed first", below).
    - One gate runs per machine, behind the lock `/tmp/grimoire-sigma-gate.lock` (`SIGMA_GATE_LOCK_DIR` moves it). `--lock-wait` queues behind a running gate.
    - Past the wait it prints `BLOCKED`, naming the holder. Report that; never break a live holder's lock.
-   - With a baseline, only the states the PR reaches are captured again. The others stand as main's.
+   - With a baseline, only the own states of what the PR changed are captured, then those you pick. The others stand as main's.
    - The PR's change is read from where its branch last left main, not from the baseline's commit. Main may have moved on since its baseline, or the branch may have left it before: what main changed in between is not the PR's. It keeps main's capture, and a note names the two commits: refresh the baseline on main, or merge main into the branch.
    - Added, deleted and renamed files count as modified ones do. A new story or route is captured as new. A state whose story or route the PR removes is dropped, and recorded removed with its before. A test or a doc reaches nothing and costs nothing.
    - **The gate never captures the PR whole by itself.** It stops before any capture, with no stamp, in four cases:
      - the PR changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count;
-     - the PR reaches every story;
+     - the PR changes the own code of every story;
      - git cannot compare with the baseline's commit: run `git fetch`, then the gate again;
      - there is no baseline.
-   - **Read each file it names.** One that draws nothing, `--accept <file>[,<file>…]` names: the gate captures only what the PR reaches, and notes each file accepted. For example a route no state captures (a screen kept on its stories) and what only that route imports, or native code that draws nothing (a speech module's Swift and Kotlin, a Rust library): the capture runs the binary already installed, which holds none of it.
+   - **Read each file it names.** One that draws nothing, `--accept <file>[,<file>…]` names: the gate goes on without it, and notes each file accepted. For example a route no state captures (a screen kept on its stories) and what only that route imports, or native code that draws nothing (a speech module's Swift and Kotlin, a Rust library): the capture runs the binary already installed, which holds none of it.
      - Never accept a root layout, a provider, a font, a config the bundler reads, a dependency, or a native view: each may change every state. Name an accepted file in the PR body, with why.
      - An `--accept` that no change needed is noted.
      - For a file that may change every state, tell the person. A full capture is theirs to ask for.
@@ -510,6 +511,35 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
 4. **Open the PR** with `cd /abs/path/to/the/worktree && gh pr create …`.
 
 The stamp is `.sigma-green` at the top of each app repo. The gate keeps it out of git through the repo's own `info/exclude`.
+
+### What changed first, then what you pick
+
+A change to shared code reaches most of an app, and shows in little of it. So the gate goes step by step, for any kind of change. Its spec is `docs/specs/2026-12-17-sigma-own-first-design.md` in the plugin.
+
+1. **It captures the changed code's own states:** a component's variants, a screen's states, a story file's stories. On the web, one page per look of the component. A comment or a type shows nowhere, and captures nothing.
+2. **None of them changed: it stops there,** and stamps. What uses the code is not captured, and a note says how many states that is.
+   - Only a look that a story shows is compared. When the PR changes a case with no story (a size, a prop, a theme), add the story first.
+3. **One changed, or a changed file has no state of its own** (a hook, a helper, a token file): the states that use it are at risk. The gate captures none of them. It lists them, the nearest first, writes no stamp and exits `1`.
+4. **You pick, then run the gate again** with `--check <state>,<state> --why "<one line>"`, or `--check none --why "<one line>"`. The own states are not captured again.
+5. **It stamps.** The stamp, a note and the record say what was checked, why, and how many nobody looked at.
+
+**How to pick.** It is your judgment, never a script's: no loop over the list, no "the first twelve".
+
+1. Read what changed, value by value, in the gate's message. `gate-check.json` in the capture folder has all of it: the changes, the two trees and the picture of each own state, and every state at risk.
+2. Look at the picture of each own state that changed. When the change itself is wrong, fix it first: no screen needs checking for it.
+3. Ask what that change can break where the code is used, then read the code of the nearest uses:
+   - a size, a margin or a longer text: tight rows, fixed heights, lists, two of it side by side;
+   - a colour: what sits on it or beside it, a dark screen;
+   - a prop, a default or a state: the uses that pass it, and those that relied on the old default;
+   - a hook or a helper: the uses whose output its change touches.
+4. Pick the few that would show it, 12 at most (`sigma.preview.max`). One screen per way of using it is enough: never several that use it the same way.
+5. Pick none when nothing can break, and say why in `--why`.
+
+**After the stamp, look at each picked state that changed,** at its picture and what changed in it. A change that the PR did not mean is a regression: fix it, commit, and run the gate again. A new commit needs a new choice.
+
+- **Put the gate's note in the PR body:** what was checked, why, and how many were not.
+- **A picked state that changed lists nothing more.** When it makes you doubt another, name that one too in the next choice.
+- **Never pick to get a stamp,** and never write a `--why` you did not check in the code.
 
 ### Commit the canvas: before the merge, and the refresh after
 
@@ -541,11 +571,14 @@ Exit codes of `canvas`: `0` when every app was measured, `1` when one was skippe
 apps: <app>, <app>
 preview: <the board's path or URL>
 at: <ISO time>
+check: <app>: <n> of <n> states at risk (<state>, <state>): <why>
 ```
+
+The `check:` line is there only when the change put states at risk.
 
 Exit codes:
 - `0` when stamped.
-- `1` when refused (dirty tree), `BLOCKED`, or failed: no stamp.
+- `1` when refused (dirty tree), waiting for your pick, `BLOCKED`, or failed: no stamp.
 - `2` on a bad call.
 
 ### Other open PRs

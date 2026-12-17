@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.131.0 — Sigma checks what changed first, then what the AI picks
+
+The gate captured every story whose imports reach a changed file. One button's edit reached 270 of an app's 891 states, and 73 of those did not show it. The more a piece of code is used, the more the gate captured, whether or not it looked any different. The owner's rule: check what changed, then the screens that use it only if it did, with the AI in control and not a script.
+
+- **The changed code's own states come first** (`src/sigma/gate/steps.ts`), for any kind of change: a component's variants, a screen's states, a story file's stories, one page per look of a web component. The change is read by name, as `sigma update` reads it: a comment or a type captures nothing.
+- **None of them changed: the gate stops there.** What uses the code is not captured.
+- **One changed, or the code has no state of its own** (a hook, a helper, a token file): the states that use it are at risk. The gate lists them, the nearest first, with what changed value by value, and gives no stamp. The list, the trees and the pictures are in `gate-check.json`.
+- **The AI picks:** `sigma gate --check <state>,<state> --why "<one line>"`, or `--check none --why "<one line>"`, at most `sigma.preview.max` states (12 by default). Only those are captured: the own states are not taken again. A choice is of one commit.
+- **What was not checked is said,** in the stamp, a note and the record of before and after.
+- **`sigma baseline --refresh` takes only the own states** of what main changed. Those that use them keep their capture, and the baseline marks each as not checked (`not-checked.json`). `--check <state>,…` takes some again, at any time. A later PR is told when its before is older than the baseline.
+- **The canvas is honest about it:** while a state is marked, or a PR's gate left some at risk, it keeps standing for the commit it did, so `sigma update` still finds them.
+- **A token file or Storybook's preview no longer asks for a full capture:** the AI picks among what shows it.
+
+The sigma skill says how to pick: read what changed, read the code that uses it, choose the few that would show a break.
+
+Tests: `tools/sigma/tests/steps.test.mjs` is new: the gate and the refresh through their steps, and the split for each kind of file. Two eval cases, not run against a model.
+
 ## 0.130.0 — Sigma never captures every story by itself
 
 On a React Native app of 1,086 stories, a full capture takes about an hour per platform. The gate started one for a PR that reached 518 stories, because 27 changed files were tied to none. Then a baseline refresh an agent had started as a follow-up ran for hours. Each time it was resumed, it opened the same 61 animated stories again. The owner's rule: a full capture runs only when a person asks for it, in those words.

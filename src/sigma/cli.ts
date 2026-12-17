@@ -225,6 +225,7 @@ import { redactAnswers, scanForPersonalData } from './data/pii.ts'
 import { recordedFrom, recordingRefusal, startRecordingProxy } from './data/record.ts'
 import { runRecordCommand } from './data/record-command.ts'
 import { gateLockDir, lockHolderText, takeGateLock } from './gate/lock.ts'
+import { atRisk, choiceText, stepsOf, treeChanges } from './gate/steps.ts'
 import { clearFolderLock, folderLockOf, procStatStart, procStatState, processAlive, processStartOf, takeFolderLock } from './gate/run-lock.ts'
 import { checkSelected, runGate, type GateReport } from './gate/gate.ts'
 import { publishBoard, urlSlug, type Exec, type ExecResult } from './gate/publish.ts'
@@ -232,7 +233,7 @@ import { changesSince, excludeLocally, mergeBase, repoState, textAt } from './ga
 import { selectAgainstBaseline } from './gate/against.ts'
 import { declaredStates } from './declared.ts'
 import type { GhRunner } from './gate/others.ts'
-import { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
+import { baselineDirOf, readBaseline, readNotChecked, recordBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
 import { runBaselineRefresh, type RefreshReport } from './gate/refresh.ts'
 import { clearOtherPictures, featureOf, useFeaturePictures } from './capture/pictures.ts'
 import { runCanvasPr, type CanvasPrReport } from './canvas/pr.ts'
@@ -459,6 +460,8 @@ export {
 
 // The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
 export { changesSince, checkSelected, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
+// What changed first, then what the AI picks (spec 2026-12-17-sigma-own-first).
+export { atRisk, choiceText, readNotChecked, stepsOf, treeChanges }
 export { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
@@ -915,7 +918,7 @@ const captureCommand = (captureArgs: string[]): Promise<number> =>
 /** The browser each changed drawing is corrected in (canvas/atomic.ts), opened only when one is. */
 const correcting = (command: string) => (): ArtboardDrawer => artboardDrawer((line) => process.stderr.write(`sigma ${command}: ${line}\n`))
 
-const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]] [--full]\n'
+const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]] [--check <state>[,<state>…]|none --why <text> | --full]\n'
 
 /** `sigma gate`: the PR's board captured, published and stamped (spec D12). */
 async function gateMain(args: string[]): Promise<number> {
@@ -931,7 +934,7 @@ async function gateMain(args: string[]): Promise<number> {
       continue
     }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait', '--allow-failed', '--accept'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--allow-failed', '--accept', '--check', '--why'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(GATE_USAGE)
       return 2
     }
@@ -941,6 +944,14 @@ async function gateMain(args: string[]): Promise<number> {
   }
   const hub = given.get('--hub')
   const lockWait = Number(given.get('--lock-wait') ?? '0')
+  // The AI's choice among the states at risk (gate/steps.ts), and why: one never goes without the other.
+  const picked = given.get('--check')
+  const why = given.get('--why')?.replace(/\s+/g, ' ').trim()
+  const states = picked === undefined || picked === 'none' ? [] : picked.split(',').map((id) => id.trim())
+  if ((picked === undefined) !== (why === undefined) || why === '' || states.includes('') || (full && picked !== undefined)) {
+    process.stderr.write(GATE_USAGE)
+    return 2
+  }
   if (hub === undefined || accept.includes('') || !Number.isFinite(lockWait) || lockWait < 0) {
     process.stderr.write(GATE_USAGE)
     return 2
@@ -956,6 +967,7 @@ async function gateMain(args: string[]): Promise<number> {
       allowFailed,
       accept,
       full,
+      check: why === undefined ? null : { states, why },
       capture: captureCommand,
       gh: realGh,
       exec: realExec,
@@ -972,13 +984,13 @@ async function gateMain(args: string[]): Promise<number> {
     process.stderr.write(`sigma gate: ${report.message}\n`)
     return 1
   }
-  for (const app of report.apps) process.stdout.write(`${app.name}: ${app.mode === 'recapture' ? 'captured again where the PR reaches, against the baseline' : 'captured whole'}\n`)
+  for (const app of report.apps) process.stdout.write(`${app.name}: ${app.mode === 'recapture' ? 'what the PR changed captured again, against the baseline' : 'captured whole'}\n`)
   for (const stamp of report.stamps) process.stdout.write(`stamped ${stamp.file} (tree ${stamp.tree})\n`)
   process.stdout.write(`preview: ${report.preview ?? ''}\n`)
   return 0
 }
 
-const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]] [--full]]\n'
+const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]] [--check <state>[,<state>…] | --full]]\n'
 
 /** What `sigma baseline --refresh` says of one app. */
 const refreshLine = (app: RefreshReport['apps'][number], ref: string): string => {
@@ -1008,7 +1020,7 @@ async function baselineMain(args: string[]): Promise<number> {
       continue
     }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--ref', '--lock-wait', '--accept'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--ref', '--lock-wait', '--accept', '--check'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(BASELINE_USAGE)
       return 2
     }
@@ -1017,7 +1029,8 @@ async function baselineMain(args: string[]): Promise<number> {
   const hub = given.get('--hub')
   const lockWait = Number(given.get('--lock-wait') ?? '0')
   const accept = given.get('--accept')?.split(',').map((file) => file.trim()) ?? []
-  if (hub === undefined || (given.has('--lock-wait') && !refresh) || (given.has('--accept') && !refresh) || (full && !refresh) || accept.includes('') || !Number.isFinite(lockWait) || lockWait < 0) {
+  const check = given.get('--check')?.split(',').map((id) => id.trim()) ?? []
+  if (hub === undefined || (check.length > 0 && (!refresh || full)) || check.includes('') || (given.has('--lock-wait') && !refresh) || (given.has('--accept') && !refresh) || (full && !refresh) || accept.includes('') || !Number.isFinite(lockWait) || lockWait < 0) {
     process.stderr.write(BASELINE_USAGE)
     return 2
   }
@@ -1033,6 +1046,7 @@ async function baselineMain(args: string[]): Promise<number> {
         pid: process.pid,
         accept,
         full,
+        check,
         capture: captureCommand,
         now: () => new Date(),
         drawer: correcting('baseline'),

@@ -25,8 +25,9 @@
 //  The gate reads a PR's change from where it left main (`prSince`), not from the baseline's commit:
 //  main may have moved on since its baseline was recorded, and what it changed there is not the PR's.
 //  A new package.json script merged on main once had every PR captured whole (owner, 2026-12-15).
-//  `whyFull` says why a change's reach is not enough: git cannot compare, reach cannot decide, or the
-//  change reaches every story.
+//  The gate and the refresh read the change by name (reach-names.ts), then go step by step: the changed
+//  files' own states first (steps.ts). `whyFull` says why that is not enough: git cannot compare, reach
+//  cannot decide, or the own states are every story.
 
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -35,7 +36,7 @@ import { declaredStates } from '../declared.ts'
 import { loadTypeScript } from '../deps.ts'
 import { whyEvery, type FullWhy } from '../full.ts'
 import type { HubApp } from '../hub.ts'
-import { recaptureSelection, renderingUnreached, someFiles, type DeclaredState, type ReachCatalog, type RecaptureSelection } from '../reach.ts'
+import { buildImportGraph, recaptureSelection, renderingUnreached, someFiles, type DeclaredState, type ImportGraph, type ReachCatalog, type RecaptureSelection } from '../reach.ts'
 import { showingFiles } from '../reach-names.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
 import { changesSince, isAncestor, mergeBase, textAt, type FileChange } from './repo.ts'
@@ -43,9 +44,12 @@ import { changesSince, isAncestor, mergeBase, textAt, type FileChange } from './
 /** What the change reaches: the states to capture again (the selection); or that reach cannot decide, and why. */
 export type AgainstBaseline =
   /** `declared`: the states the code at HEAD declares, each a story or a route's (a web app's pages are routes'). `accepted`: the files reach could not decide that `accept` named. */
-  | { mode: 'recapture'; files: string[]; selection: RecaptureSelection; declared: DeclaredState[]; accepted: string[] }
+  | { mode: 'recapture'; files: string[]; selection: RecaptureSelection; declared: DeclaredState[]; accepted: string[]; read: ChangeRead }
   /** `files` and `selection` are null when git cannot compare with the baseline's commit (and `declared` is then empty); `unaccounted` names the files reach cannot decide. */
-  | { mode: 'undecided'; files: string[] | null; selection: RecaptureSelection | null; unaccounted: string[]; declared: DeclaredState[]; accepted: string[] }
+  | { mode: 'undecided'; files: string[] | null; selection: RecaptureSelection | null; unaccounted: string[]; declared: DeclaredState[]; accepted: string[]; read: ChangeRead | null }
+
+/** What the change was read with, for its steps (steps.ts): the import graph, and the changed files that existed before it. */
+export type ChangeRead = { graph: ImportGraph; existed: Set<string> }
 
 /** The source files whose imports the graph reads (reach.ts). */
 const IMPORTABLE = /\.(tsx?|jsx?|mjs|cjs)$/
@@ -95,14 +99,14 @@ const pathBefore = (change: FileChange): string | null => (change.status === 'A'
 /**
  * What the app's code at HEAD changes against its baseline, recorded at `commit` with `manifest` and
  * `catalog.json` in `dir`. `byName`: only the states whose code shows what changed (reach-names.ts),
- * as an update captures them; the gate and the refresh take every state a changed file reaches.
+ * as the gate, the refresh and an update read it; a full capture's record takes every state reached.
  * `since`: the commit the change is read from, the baseline's by default; the gate's is where the PR
  * left main (`prSince`). `accept`: files read and found to draw nothing (see the header).
  */
 export async function selectAgainstBaseline(app: HubApp, hubDir: string, baseline: { dir: string; commit: string; manifest: Manifest }, options: { byName?: boolean; since?: string; accept?: readonly string[] } = {}): Promise<AgainstBaseline> {
   const since = options.since ?? baseline.commit
   const changes = changesSince(app.root, since)
-  if (changes === null) return { mode: 'undecided', files: null, selection: null, unaccounted: [], declared: [], accepted: [] }
+  if (changes === null) return { mode: 'undecided', files: null, selection: null, unaccounted: [], declared: [], accepted: [], read: null }
   const files = [...new Set(changes.flatMap((change) => (change.from === undefined || change.status !== 'R' ? [change.file] : [change.from, change.file])))].sort(byCodePoint)
   const before = new Map<string, string>()
   for (const change of changes) {
@@ -111,26 +115,30 @@ export async function selectAgainstBaseline(app: HubApp, hubDir: string, baselin
   }
   const declared = await declaredStates(app, hubDir)
   if (options.byName === true) await loadTypeScript()
+  const layout = readBuildConfig(app.buildConfig)
+  const graph = buildImportGraph(app.root, { importAlias: layout.importAlias === '' ? null : layout.importAlias, skipAtRoot: layout.skipAtRoot, before })
   const selection = recaptureSelection({
     root: app.root,
-    layout: readBuildConfig(app.buildConfig),
+    layout,
+    graph,
     catalog: JSON.parse(readFileSync(path.join(baseline.dir, 'catalog.json'), 'utf8')) as ReachCatalog,
     manifest: baseline.manifest,
     changed: files,
     before,
     current: { declared, platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
-    ...(options.byName === true ? { showing: (graph) => showingFiles(app.root, graph, files, before) } : {}),
+    ...(options.byName === true ? { showing: () => showingFiles(app.root, graph, files, before) } : {}),
   })
   const acceptable = new Set(options.accept ?? [])
   const mayRender = renderingUnreached(selection.unreached)
   const accepted = mayRender.filter((file) => acceptable.has(file))
   const unaccounted = mayRender.filter((file) => !acceptable.has(file))
-  return unaccounted.length === 0 ? { mode: 'recapture', files, selection, declared, accepted } : { mode: 'undecided', files, selection, unaccounted, declared, accepted }
+  const read: ChangeRead = { graph, existed: new Set(before.keys()) }
+  return unaccounted.length === 0 ? { mode: 'recapture', files, selection, declared, accepted, read } : { mode: 'undecided', files, selection, unaccounted, declared, accepted, read }
 }
 
-/** Why capturing what the change reaches is not enough, or would be a full capture (full.ts); null when it is enough. `max`: the hub's preview cap. */
-export function whyFull(against: AgainstBaseline, baseline: { commit: string; manifest: Manifest }, max: number): FullWhy | null {
+/** Why capturing the states `first` of a change is not enough, or would be a full capture (full.ts); null when it is enough. `max`: the hub's preview cap. */
+export function whyFull(against: AgainstBaseline, first: RecaptureSelection['states'], baseline: { commit: string; manifest: Manifest }, max: number): FullWhy | null {
   if (against.selection === null) return { kind: 'git', commit: baseline.commit }
   if (against.mode === 'undecided') return { kind: 'files', files: against.unaccounted }
-  return whyEvery(against.selection, baseline.manifest, max)
+  return whyEvery({ ...against.selection, states: first }, baseline.manifest, max) === null ? null : { kind: 'own' }
 }

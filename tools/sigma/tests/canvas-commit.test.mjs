@@ -8,11 +8,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
-import { failingCapture, fakeGh, git, hubOver, readJson } from './gate-support.mjs'
+import { changeCode, failingCapture, fakeGh, git, hubOver, readJson, rounderPill } from './gate-support.mjs'
 import { AT, DRAWN_HOME, TREES, bytesUnder, briefIn, drawAll, init, initApp, initCapture, redraw } from './canvas-support.mjs'
 
 const HOME = 'app/home.tsx'
@@ -30,7 +30,7 @@ WARMER['screens-home--default'].children[2].children[0].text = 'home 13'
 
 /** The home screen's change, committed on the branch the app repo is on. */
 function warmHome(app, message = 'warmer home') {
-  appendFileSync(path.join(app, HOME), '\n// warmer\n')
+  changeCode(app, HOME, '<Pill label="home', '<Pill label="home, warm')
   git(app, 'add', '-A')
   git(app, 'commit', '-qm', message)
 }
@@ -434,7 +434,7 @@ test('`sigma baseline --refresh` prints the canvas it drew again, the pictures i
 test('sigma canvas --pr counts screens and components apart', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir } = await canvasHub()
   git(app, 'checkout', '-qb', 'pill-red')
-  appendFileSync(path.join(app, 'components/atoms/pill/pill.tsx'), '\n// red\n')
+  rounderPill(app)
   warmHome(app)
   // The pill turns red on its own story; the home screen's pill reads `home 13`.
   const trees = structuredClone(WARMER)
@@ -443,4 +443,32 @@ test('sigma canvas --pr counts screens and components apart', { skip: NEEDS_DEPS
   await gated({ app, hub, dir }, trees, ['atoms-pill--xp'])
   const head = git(app, 'rev-parse', 'HEAD').slice(0, 7)
   assert.deepEqual(canvasCli(hub, '--pr', 'pill-red'), [0, `mobile: pill-red at ${head}, as the gate captured it: the canvas changes on 1 screen and 1 component: atoms-pill--time, screens-home--default\n`, ''])
+})
+
+test('while a state at risk was not looked at, the canvas keeps standing for the commit it did: sigma update still finds what it does not show', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, out, design } = await canvasHub()
+  const main = git(app, 'rev-parse', 'HEAD')
+  const standsFor = () => readJson(path.join(design, 'sigma.json')).upTo ?? readJson(path.join(design, 'sigma.json')).commit
+  const pillOnly = structuredClone(TREES)
+  pillOnly['atoms-pill--time'].children[0].style = { ...pillOnly['atoms-pill--time'].children[0].style, borderRadius: 8 }
+  git(app, 'checkout', '-qb', 'rounder')
+  rounderPill(app)
+  git(app, 'commit', '-qam', 'a rounder pill')
+  const allowFailed = ['atoms-pill--xp']
+  const options = { allowFailed, capture: captureAtHead(dir, app, pillOnly), gh: fakeGh([]), exec: async () => ({ code: 0, stdout: '', stderr: '' }) }
+  // The home screen holds the pill: at risk, and not picked.
+  const listed = await sigma.runGate({ hub, ...refreshOptions(options) })
+  assert.equal(listed.status, 'choose', listed.message)
+  const gatedPr = await sigma.runGate({ hub, ...refreshOptions({ ...options, check: { states: [], why: 'a radius moves nothing' } }) })
+  assert.equal(gatedPr.status, 'stamped', gatedPr.message)
+  const [status, stdout] = canvasCli(hub, '--pr', 'rounder', '--write')
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /the canvas changes on 1 component: atoms-pill--time\n/)
+  assert.equal(standsFor(), main)
+
+  git(app, 'checkout', '-q', 'main')
+  git(app, 'merge', '-q', '--ff-only', 'rounder')
+  const refresh = (overrides) => sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: captureAtHead(dir, app, pillOnly), ...overrides }) })
+  assert.equal((await refresh({})).status, 'done')
+  assert.deepEqual([readJson(path.join(out, 'baseline', 'mobile', 'not-checked.json')), standsFor()], [{ 'ios/screens-home--default': main }, main])
 })
