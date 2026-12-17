@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mjs'
 import { appRepo, git, versionKeyOf } from './gate-support.mjs'
-import { AT, CDN, CDN_A, FONT, TITLES, TREES, WINDOW, bytesUnder, captureArgs, cdnFetch, filesUnder, init, json, initApp, initCapture, initHub, node, redraw, DRAWN_HOME, DRAWN_PILL, briefIn, drawAll, drawFrameIn, renderValsOf, sha256, text, treeHash } from './canvas-support.mjs'
+import { AT, CDN, CDN_A, FONT, TITLES, TREES, WINDOW, bytesUnder, captureArgs, cdnFetch, filesUnder, fullArgs, init, json, initApp, initCapture, initHub, node, redraw, DRAWN_HOME, DRAWN_PILL, briefIn, drawAll, drawFrameIn, renderValsOf, sha256, text, treeHash } from './canvas-support.mjs'
 
 
 const EXPECTED = path.join(FIXTURES, 'init-expected')
@@ -22,7 +22,7 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
   const { hub, dir } = initHub(app)
   const calls = []
   const { report, logs, text } = await init(hub, initCapture(dir, app, calls))
-  assert.deepEqual(calls, [captureArgs(hub, app)])
+  assert.deepEqual(calls, [fullArgs(hub, app)])
   assert.deepEqual(logs, ['mobile: capturing it whole'])
   const commit = git(app, 'rev-parse', 'HEAD')
   const design = path.join(hub, 'sigma', 'design', 'mobile')
@@ -505,8 +505,8 @@ test('sigma init --only captures just the states it names: the capture is asked 
   assert.deepEqual(JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).states.map((state) => state.id), ['atoms-pill--time', 'screens-home--default'])
 
   const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8' })
-  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
-  for (const args of [['--only'], ['--only', ''], ['--only', 'screens-home--default', '--cleanup']]) assert.deepEqual([run(...args).status, run(...args).stderr], [2, usage], args.join(' '))
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] (--full | --only <state>[,<state>…]) [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
+  for (const args of [['--only'], ['--only', ''], ['--only', 'screens-home--default', '--cleanup'], ['--only', 'screens-home--default', '--full'], ['--cleanup', '--full']]) assert.deepEqual([run(...args).status, run(...args).stderr], [2, usage], args.join(' '))
   const dry = run('--dry-run', '--only', 'screens-home--default,atoms-pill--time')
   assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture only screens-home--default and atoms-pill--time, keeping every other state the canvas holds, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
 })
@@ -517,14 +517,14 @@ test('sigma init --platform ios captures a React Native app on that platform alo
   const calls = []
   const { report, logs } = await init(hub, initCapture(dir, app, calls), { platform: 'ios' })
   assert.equal(report.status, 'done')
-  assert.deepEqual(calls, [[...captureArgs(hub, app), '--platform', 'ios']])
+  assert.deepEqual(calls, [[...fullArgs(hub, app), '--platform', 'ios']])
   assert.deepEqual(logs, ['mobile: capturing it whole, on ios'])
   assert.equal(JSON.parse(readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'sigma.json'), 'utf8')).platform, 'ios')
 
   const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8' })
   const dry = run('--dry-run', '--platform', 'android')
-  assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture it whole, on android, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
-  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
+  assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture it whole, on android (8 stories on android, about a minute: a full capture, which needs --full, and only a person can ask for it), then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] (--full | --only <state>[,<state>…]) [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
   for (const args of [['--platform', 'web'], ['--platform', 'both'], ['--platform'], ['--cleanup', '--platform', 'ios']]) assert.deepEqual([run(...args).status, run(...args).stderr], [2, usage], args.join(' '))
 })
 
@@ -580,7 +580,7 @@ test('sigma init --only on code no capture took: every other state of the canvas
   const refusedCalls = []
   const refused = await init(hub, onlyCapture(dir, app, refusedCalls, trees), { only: ['screens-home--default'] })
   assert.deepEqual([refused.report.status, refusedCalls], ['failed', []])
-  assert.equal(refused.report.message, 'mobile: --only would drop atoms-pill--time from the canvas: the capture folder holds no captured tree of it to carry through. Capture it too (--only screens-home--default,atoms-pill--time), or run sigma init whole: nothing written')
+  assert.equal(refused.report.message, 'mobile: --only would drop atoms-pill--time from the canvas: the capture folder holds no captured tree of it to carry through. Capture it too (--only screens-home--default,atoms-pill--time), or run sigma init --full, which only a person can ask for: nothing written')
   assert.deepEqual(readFileSync(path.join(design, 'system/project/components/Pill/preview.html')), preview)
 
   // A capture on another platform than the canvas's carries none of its states: refused, never dropped.
@@ -597,7 +597,7 @@ test('sigma init --only on code no capture took: every other state of the canvas
   }
   const other = await init(hub, android, { only: ['screens-home--default'] })
   assert.equal(other.report.status, 'failed')
-  assert.equal(other.report.message, 'mobile: the canvas was drawn from ios, and this capture took android: --only cannot carry atoms-pill--time through. Capture on ios, or run sigma init whole: nothing written')
+  assert.equal(other.report.message, 'mobile: the canvas was drawn from ios, and this capture took android: --only cannot carry atoms-pill--time through. Capture on ios, or run sigma init --full, which only a person can ask for: nothing written')
   assert.deepEqual(readFileSync(path.join(design, 'system/project/components/Pill/preview.html')), preview)
 })
 
@@ -606,7 +606,7 @@ test('--dry-run prints the plan and writes, captures and locks nothing; an app n
   const { hub } = initHub(app)
   const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: path.join(hub, '.gate-lock') } })
   const dry = run('--dry-run')
-  assert.deepEqual([dry.status, dry.stderr, dry.stdout], [0, '', "mobile: would capture it whole, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
+  assert.deepEqual([dry.status, dry.stderr, dry.stdout], [0, '', "mobile: would capture it whole (8 stories on ios and android, about a minute: a full capture, which needs --full, and only a person can ask for it), then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
   assert.deepEqual(readdirSync(hub).sort(), ['grimoire.config.json', 'sigma'])
   assert.deepEqual(readdirSync(path.join(hub, 'sigma')), ['mobile'])
   writeFileSync(path.join(app, 'app', 'home.tsx'), '// changed\n', { flag: 'a' })
@@ -616,7 +616,7 @@ test('--dry-run prints the plan and writes, captures and locks nothing; an app n
   const branch = run('--dry-run')
   assert.deepEqual([branch.status, branch.stdout], [1, 'mobile: skipped: its repo is on feature, not main: check out main, then run sigma init\n'])
   const bad = run('--dry-run', '--lock-wait')
-  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] (--full | --only <state>[,<state>…]) [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
   assert.deepEqual([bad.status, bad.stderr], [2, usage])
   const mixed = run('--cleanup', '--resume')
   assert.deepEqual([mixed.status, mixed.stderr], [2, usage])
@@ -630,14 +630,14 @@ test('a capture that stops is resumed once; one that stops again writes nothing 
   mkdirSync(path.join(dir, 'images'), { recursive: true })
   writeFileSync(path.join(dir, 'images', 'taken.png'), testPng(4, 4, () => [0, 255, 0, 255]))
   const stopped = await init(hub, capture)
-  assert.deepEqual(calls, [captureArgs(hub, app), [...captureArgs(hub, app), '--resume']])
+  assert.deepEqual(calls, [fullArgs(hub, app), [...fullArgs(hub, app), '--resume']])
   assert.equal(stopped.report.status, 'failed')
-  assert.equal(stopped.text, 'mobile: the capture failed (exit 1): nothing written; its pictures are kept for sigma init --resume\n')
+  assert.equal(stopped.text, 'mobile: the capture failed (exit 1): nothing written; its pictures are kept for sigma init --full --resume\n')
   assert.equal(existsSync(path.join(hub, 'sigma', 'design')), false)
   assert.equal(existsSync(path.join(dir, 'images', 'taken.png')), true)
   assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
   const resumed = await init(hub, capture, { resume: true })
-  assert.deepEqual(calls.slice(2), [[...captureArgs(hub, app), '--resume']])
+  assert.deepEqual(calls.slice(2), [[...fullArgs(hub, app), '--resume']])
   assert.deepEqual(resumed.logs, ['mobile: capturing it whole, resuming the capture of this code that stopped'])
   assert.equal(resumed.report.status, 'done')
   assert.equal(existsSync(path.join(hub, 'sigma', 'design', 'mobile', 'sigma.json')), true)

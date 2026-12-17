@@ -36,7 +36,7 @@ type Story = { id: string; platform: string; status: string; image: { hash: stri
 /** The stories of an app's capture manifest, or why there are none. */
 function storiesOf(captureDir: string): Story[] | string {
   const file = join(captureDir, 'manifest.json')
-  if (!existsSync(file)) return `no capture at ${captureDir}: run sigma capture, or sigma recapture --preview --states <its states>, first`
+  if (!existsSync(file)) return `no capture at ${captureDir}: run sigma recapture --preview --states <its states>, or sigma capture --only <its states>, first`
   let raw: unknown
   try {
     raw = JSON.parse(readFileSync(file, 'utf8'))

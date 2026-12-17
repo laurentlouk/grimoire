@@ -7439,7 +7439,7 @@ async function inVariantScreens(v, variant, ctx) {
     const board = readJsonObject(boardFile)
     const from = shownPath(boardFile, ctx.root)
     if (board === null) {
-      note('no-screens', `${app.name}: no screens`, { missing: `no board at ${from}: run sigma capture in the worktree first` })
+      note('no-screens', `${app.name}: no screens`, { missing: `no board at ${from}: run sigma recapture --preview in the worktree first` })
       continue
     }
     const stories = (Array.isArray(board.stories) ? board.stories : []).map(sigmaObject).filter((s) => s !== null)
@@ -9981,4 +9981,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 efafa453e777405ce6332c470312faba6d3b6e3393290d0a0efaa88b4545b906 · body d46c72da2af090ffb70074dbacb8dc919b3f6e9cdcff21d04fa8328a1408e3f5 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 383ab0f9c9933e3c7f19bf50f9290ebcf59554eb6d04bd84e934920d84b475a5 · body 19c17671f70089bea6a00977eaaafadba61a4bd29c35af5b382bed84ace406e4 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

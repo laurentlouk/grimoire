@@ -19,12 +19,13 @@
 //        <out>/index.html (one tab per app) and <out>/board.json (components keyed by app and file).
 //
 //  node tools/sigma/sigma.mjs capture --hub <dir> --app <app root> --config <capture config>
-//                                     [--platform ios|android|both] [--resume] [--again] [--only <regex>] [--out <dir>]
-//      → every Storybook story of a React Native app captured on the pinned simulator and emulator:
-//        Metro started on the app's own config plus Sigma's runtime, the app sent the project's
+//                                     (--only <regex> | --full) [--platform ios|android|both] [--resume] [--again] [--out <dir>]
+//      → the Storybook stories of a React Native app that `--only` matches captured on the pinned
+//        simulator and emulator; every story with `--full`, which only a person asks for (full.ts):
+//        with neither, it stops, saying how many stories, about how long, and the command. Metro started on the app's own config plus Sigma's runtime, the app sent the project's
 //        values, each story settled, its tree read, its clip recorded when it moves, all journalled
-//        into a capture folder (`<out>/manifest.json`). Exit 0 when done, 1 when the run failed or
-//        the app looked stuck, 2 on a bad call.
+//        into a capture folder (`<out>/manifest.json`). Exit 0 when done, 1 when it stopped for want
+//        of --full, the run failed or the app looked stuck, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs assets --hub <dir> --config <capture config>
 //      → the asset bucket the capture config names, listed read-only with the user's own `aws` CLI
@@ -55,17 +56,18 @@
 //        for (after the source's redact rules) and blocks the write until accepted. Exit 0 when
 //        written, 1 when nothing was, 2 on a bad call or a refusal.
 //
-//  node tools/sigma/sigma.mjs recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]
+//  node tools/sigma/sigma.mjs recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--full] [--dry-run]
 //      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
 //        the states their imports reach, captured again alone (`capture --only`), each before and
 //        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt. A changed
 //        file that reaches no state yet may still change what renders (package.json, a config):
 //        it is warned about on stderr, and the states not captured again keep their old capture.
+//        A change that reaches every story stops it, unless a person asked for them all: `--full`.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
-//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]
-//      → after setup, per app on main with a clean tree (a web app needs Chromium): one whole capture
-//        under the gate's lock, then the app's Design System and screens canvas written as Claude Design files
+//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] (--full | --only <state>[,<state>…]) [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]
+//      → after setup, per app on main with a clean tree (a web app needs Chromium): one full capture
+//        under the gate's lock, which only a person asks for (`--full`), then the app's Design System and screens canvas written as Claude Design files
 //        in <design>/<app>/ (system/, screens/, sigma.json; the sigma block's `design`, default
 //        sigma/design), whole or not at all, and the size report: the files and bytes written against
 //        the pictures no longer kept, which are deleted. Each frame (a screen's artboard, a
@@ -91,7 +93,8 @@
 //        drawing whose colour, text, image or place changed is corrected in place and checked against
 //        its screenshot; only a drawing no correction fits is left to the model pass. Every other file
 //        stays as it was, to the byte. It never captures an app whole: a changed file that no state is
-//        tied to stops it, named, until --accept says it changes no drawing. --dry-run prints the
+//        tied to stops it, named, until --accept says it changes no drawing; so does a change every
+//        story shows. --dry-run prints the
 //        states and writes nothing. Exit 0, 1 when an app was skipped, stopped or failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs to-draw --hub <dir> [--app <name> [--file <artboard>]] [--by-file] [--json]
@@ -154,7 +157,7 @@ import { alignmentLines, alignmentReport } from './capture/align.ts'
 import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
 import { createClipRecording } from './capture/clip.ts'
 import { readGitInfo } from './capture/git.ts'
-import { StateFailedError, TreeTimeoutError, captureAll, levelOf } from './capture/loop.ts'
+import { StateFailedError, TreeTimeoutError, captureAll, levelOf, resumePlan } from './capture/loop.ts'
 import { buildManifest, clipReport, failedStates, repeatedImageRuns } from './capture/manifest.ts'
 import { MAX_MOTION_SECONDS, parseMotion } from './capture/motion.ts'
 import { loadQuarantine } from './capture/quarantine.ts'
@@ -189,6 +192,7 @@ import { litDisplayOf, treesInView, viewCaptureOf, viewTargetOf } from './driver
 import { boardHtml, boardIndex, writeBoard } from './generator/board.ts'
 import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeSite } from './generator/site.ts'
 import { buildStoryIndex } from './generator/story-index.ts'
+import { aboutTime, captureStop, everyState, fullSize, reachesEveryStory, sigmaCommand } from './full.ts'
 import { flattenTree } from './inspect.ts'
 import { componentNamesOf, devicesOf, discoverApp, discoverHub, discoverPages, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig, withPaths } from './setup/discover.ts'
 import { designIgnoredBy, draftBuildConfig, draftCaptureConfig, draftWebCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
@@ -196,7 +200,7 @@ import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
 import { findDeclarations } from './sources.ts'
-import { buildImportGraph, dependentsOf, narrowToPlatform, onlyPattern, previewSelection, recaptureSelection, renderingUnreached } from './reach.ts'
+import { buildImportGraph, dependentsOf, namesEachId, narrowToPlatform, onlyPattern, previewSelection, recaptureSelection, renderingUnreached } from './reach.ts'
 import { PLATFORMS, type Platform, type RunTiming } from './types.ts'
 import { hubApp, readHub } from './hub.ts'
 import { formatInitCleanup, formatInitReport, framesToDraw, runInit, runInitCleanup } from './canvas/init.ts'
@@ -382,6 +386,7 @@ export {
   removeLeftScratch,
   renderingUnreached,
   repeatedImageRuns,
+  resumePlan,
   resolveAnswers,
   resolveElementPath,
   reverseCommands,
@@ -470,6 +475,8 @@ export { clearOtherPictures, featureOf, runCanvasPr, useFeaturePictures }
 export { capturedAt, captureView, formatViews, heldOnView, litDisplayOf, rewriteCanvas, treesInView, viewBasesOf, viewCaptureOf, viewsOf, viewStateOf, viewTargetOf, viewWorkOf, writeViewBases, writeViews }
 // An update is atomic (spec 2026-12-12-sigma-atomic-update): the trees kept, a drawing corrected, a change reached by name.
 export { artboardDrawer, correctedFrames, decodeKeptTree, encodeKeptTree, formatUpdate, healTokens, keptCapture, keptIndexIn, keptTreeFile, marksFirstRead, onlyVersionChanged, patchFrame, runUpdate, sameTreeHash, showingFiles, tokensOfCss }
+// A full capture, only when a person asks for it (owner, 2026-12-17).
+export { aboutTime, captureStop, everyState, fullSize, namesEachId, reachesEveryStory, sigmaCommand }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, processStartOf, takeGateLock, uiGlobsOf }
 export { clearFolderLock, folderLockOf, procStatStart, procStatState, takeFolderLock }
 
@@ -555,6 +562,12 @@ async function buildMain(args: string[]): Promise<number> {
 /** Sigma's React Native runtime, beside this built file: what the generated Metro config resolves the app's hook to. */
 const RUNTIME_DIR = fileURLToPath(new URL('./app', import.meta.url))
 
+/** `sigma capture` stopped before it started (full.ts): why, on stderr. */
+const refusedCapture = (stop: string): number => {
+  process.stderr.write(`sigma capture: ${stop}\n`)
+  return 1
+}
+
 /** `sigma capture` on a web capture config (it says `"platform": "web"`): every page of the app in Chromium. */
 async function webCaptureMain(args: string[], configFile: string, hub: string): Promise<number> {
   let parsed: ReturnType<typeof parseWebCaptureArgs>
@@ -565,6 +578,8 @@ async function webCaptureMain(args: string[], configFile: string, hub: string): 
     return 2
   }
   try {
+    const stop = await captureStop({ hub: resolve(hub), config: configFile, args, only: parsed.only, full: parsed.full, scope: {} })
+    if (stop !== null) return refusedCapture(stop)
     const config = readWebCaptureConfig(configFile, resolve(hub))
     // The owner's data decisions: the hub's sigma block entry whose capture config this is.
     const found = appDataForCapture(resolve(hub), configFile)
@@ -599,6 +614,8 @@ async function captureMain(args: string[]): Promise<number> {
     return 2
   }
   try {
+    const stop = await captureStop({ hub: resolve(parsed.hub), config: parsed.config, args, only: parsed.only, full: parsed.full, scope: { platforms: parsed.platforms, source: parsed.source } })
+    if (stop !== null) return refusedCapture(stop)
     const pinned = readCaptureConfig(parsed.config, resolve(parsed.hub))
     // A device view is captured as the config says but on its device, into its own folder; its screen
     // is checked before anything starts (drivers/rn/view.ts).
@@ -793,7 +810,7 @@ async function installBrowserMain(args: string[]): Promise<number> {
   }
 }
 
-const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]\n'
+const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>] | --full] [--baseline <hub>] [--dry-run]\n'
 const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]\n'
 
 /** `sigma recapture`, and `sigma states`: its selection alone, printed as JSON. `--preview`: what shows the change first, capped, on one platform (spec D12). */
@@ -803,6 +820,7 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
   const given = new Map<string, string>()
   let dryRun = statesOnly
   let preview = false
+  let full = false
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] ?? ''
     const value = args[at + 1]
@@ -811,6 +829,7 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       at++
     } else if (arg === '--dry-run' && !statesOnly) dryRun = true
     else if (arg === '--preview') preview = true
+    else if (arg === '--full' && !statesOnly) full = true
     else {
       process.stderr.write(usage)
       return 2
@@ -818,7 +837,7 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
   }
   const hub = given.get('--hub')
   const platform = given.get('--platform')
-  if (hub === undefined || (platform !== undefined && !PLATFORMS.includes(platform as Platform)) || (given.has('--states') && !preview)) {
+  if (hub === undefined || (platform !== undefined && !PLATFORMS.includes(platform as Platform)) || (given.has('--states') && !preview) || (full && preview)) {
     process.stderr.write(usage)
     return 2
   }
@@ -831,6 +850,7 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       files: list(given.get('--files')),
       dryRun,
       preview: preview ? { named: list(given.get('--states')) ?? [] } : null,
+      full,
       platform: (platform as Platform | undefined) ?? null,
       baseline: given.get('--baseline') ?? null,
       // The capture runs as its own command, its output shown as it goes.
@@ -856,10 +876,11 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       process.stdout.write(`${app.name}: ${reached}${outcome}\n`)
       for (const state of app.selection?.states ?? []) process.stdout.write(`  ${state.id} [${state.platforms.join(', ')}] via ${state.via.join(', ')}\n`)
       const left = (app.selection as { left?: { id: string }[] } | null)?.left ?? []
+      if (app.stopped !== undefined) process.stderr.write(`sigma recapture: ${app.name}: ${app.stopped}\n`)
       if (left.length > 0) process.stdout.write(`  reached, not shown (checked at the gate): ${left.map((state) => state.id).join(', ')}\n`)
     }
     if (report.board !== null) process.stdout.write(`${report.board}\n`)
-    return report.apps.some((app) => app.exit !== undefined && app.exit !== 0) ? 1 : 0
+    return report.apps.some((app) => app.stopped !== undefined || (app.exit !== undefined && app.exit !== 0)) ? 1 : 0
   } catch (error) {
     process.stderr.write(`sigma ${statesOnly ? 'states' : 'recapture'}: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -894,15 +915,21 @@ const captureCommand = (captureArgs: string[]): Promise<number> =>
 /** The browser each changed drawing is corrected in (canvas/atomic.ts), opened only when one is. */
 const correcting = (command: string) => (): ArtboardDrawer => artboardDrawer((line) => process.stderr.write(`sigma ${command}: ${line}\n`))
 
-const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]]\n'
+const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]] [--full]\n'
 
 /** `sigma gate`: the PR's board captured, published and stamped (spec D12). */
 async function gateMain(args: string[]): Promise<number> {
   const given = new Map<string, string>()
   const allowFailed: string[] = []
   const accept: string[] = []
+  let full = false
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at] ?? ''
+    if (flag === '--full') {
+      full = true
+      at -= 1
+      continue
+    }
     const value = args[at + 1]
     if (!['--hub', '--app', '--lock-wait', '--allow-failed', '--accept'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(GATE_USAGE)
@@ -928,6 +955,7 @@ async function gateMain(args: string[]): Promise<number> {
       pid: process.pid,
       allowFailed,
       accept,
+      full,
       capture: captureCommand,
       gh: realGh,
       exec: realExec,
@@ -950,7 +978,7 @@ async function gateMain(args: string[]): Promise<number> {
   return 0
 }
 
-const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]]]\n'
+const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]] [--full]]\n'
 
 /** What `sigma baseline --refresh` says of one app. */
 const refreshLine = (app: RefreshReport['apps'][number], ref: string): string => {
@@ -970,10 +998,12 @@ const refreshLine = (app: RefreshReport['apps'][number], ref: string): string =>
 async function baselineMain(args: string[]): Promise<number> {
   const given = new Map<string, string>()
   let refresh = false
+  let full = false
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at] ?? ''
-    if (flag === '--refresh') {
-      refresh = true
+    if (flag === '--refresh' || flag === '--full') {
+      if (flag === '--refresh') refresh = true
+      else full = true
       at -= 1
       continue
     }
@@ -987,7 +1017,7 @@ async function baselineMain(args: string[]): Promise<number> {
   const hub = given.get('--hub')
   const lockWait = Number(given.get('--lock-wait') ?? '0')
   const accept = given.get('--accept')?.split(',').map((file) => file.trim()) ?? []
-  if (hub === undefined || (given.has('--lock-wait') && !refresh) || (given.has('--accept') && !refresh) || accept.includes('') || !Number.isFinite(lockWait) || lockWait < 0) {
+  if (hub === undefined || (given.has('--lock-wait') && !refresh) || (given.has('--accept') && !refresh) || (full && !refresh) || accept.includes('') || !Number.isFinite(lockWait) || lockWait < 0) {
     process.stderr.write(BASELINE_USAGE)
     return 2
   }
@@ -1002,6 +1032,7 @@ async function baselineMain(args: string[]): Promise<number> {
         lockDir: gateLockDir(process.env),
         pid: process.pid,
         accept,
+        full,
         capture: captureCommand,
         now: () => new Date(),
         drawer: correcting('baseline'),
@@ -1105,7 +1136,7 @@ async function canvasMain(args: string[]): Promise<number> {
   }
 }
 
-const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] (--full | --only <state>[,<state>…]) [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n'
 
 /** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
 async function initMain(args: string[]): Promise<number> {
@@ -1115,7 +1146,7 @@ async function initMain(args: string[]): Promise<number> {
   const only: string[] = []
   for (let at = 0; at < args.length; at++) {
     const flag = args[at] ?? ''
-    if (flag === '--resume' || flag === '--dry-run' || flag === '--cleanup' || flag === '--force' || flag === '--status' || flag === '--json') {
+    if (flag === '--resume' || flag === '--dry-run' || flag === '--full' || flag === '--cleanup' || flag === '--force' || flag === '--status' || flag === '--json') {
       switches.add(flag)
       continue
     }
@@ -1140,7 +1171,7 @@ async function initMain(args: string[]): Promise<number> {
     process.stderr.write(INIT_USAGE)
     return 2
   }
-  if ((switches.has('--force') && !switches.has('--cleanup')) || (switches.has('--json') && !switches.has('--status'))) {
+  if ((switches.has('--full') && only.length > 0) || (switches.has('--force') && !switches.has('--cleanup')) || (switches.has('--json') && !switches.has('--status'))) {
     process.stderr.write(INIT_USAGE)
     return 2
   }
@@ -1179,6 +1210,7 @@ async function initMain(args: string[]): Promise<number> {
       resume: switches.has('--resume'),
       dryRun: switches.has('--dry-run'),
       only: only.length === 0 ? null : only,
+      full: switches.has('--full'),
       platform: given.get('--platform') === 'ios' ? 'ios' : given.get('--platform') === 'android' ? 'android' : null,
       lockWait,
       lockDir: gateLockDir(process.env),
@@ -1246,7 +1278,7 @@ async function updateMain(args: string[]): Promise<number> {
       log: (line) => process.stderr.write(`sigma update: ${line}\n`),
     })
     for (const note of report.notes) process.stderr.write(`sigma update: note: ${note}\n`)
-    process.stdout.write(formatUpdate(report))
+    process.stdout.write(formatUpdate(report, resolve(hub)))
     if (report.status === 'blocked') process.stderr.write(`sigma update: ${report.message}\n`)
     return report.status !== 'done' || report.apps.some((app) => 'skipped' in app || 'stopped' in app || 'failed' in app) ? 1 : 0
   } catch (error) {
@@ -1434,7 +1466,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  publish          each app's Design System and screens canvas planned for Claude Design, and each publish recorded\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n  twins            each screen story's drawing copied from its component's preview into its screen\n  update           each canvas brought to the app's code on main: only what changed captured, and corrected in place\n  views            each screen captured and drawn at the app's device views: what is left, one captured, the captured written\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          the stories of a React Native app on its devices, or the pages of a web app in Chromium: those --only matches, or all with --full\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one full capture a person asks for\n  install-browser  Playwright's Chromium, downloaded after a yes\n  publish          each app's Design System and screens canvas planned for Claude Design, and each publish recorded\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n  twins            each screen story's drawing copied from its component's preview into its screen\n  update           each canvas brought to the app's code on main: only what changed captured, and corrected in place\n  views            each screen captured and drawn at the app's device views: what is left, one captured, the captured written\n`,
   )
   return 2
 }

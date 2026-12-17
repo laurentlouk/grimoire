@@ -6,8 +6,9 @@
 //  cleared only when what it depends on changed), relaunches the dev client on it, sends the app
 //  the project's values, pins the status bar and the animations, captures each story until N
 //  screenshots in a row match, and writes `<out>/manifest.json`. The iPhone simulator must be
-//  booted and the Android emulator running. `resume` skips stories already captured from this
-//  code; `again` captures again and marks any story whose image changed as unstable.
+//  booted and the Android emulator running. `resume` keeps the stories already taken from this code,
+//  and leaves the device of a platform with none left alone (capture/loop.ts `resumePlan`); `again`
+//  captures again and marks any story whose image changed as unstable.
 
 import { RESTORE_ON_INTERRUPT_MS, createInterrupt } from './interrupt.ts'
 import { execFile } from 'node:child_process'
@@ -18,7 +19,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { createClipRecording, type ScreenRecorder } from '../../capture/clip.ts'
 import { readGitInfo } from '../../capture/git.ts'
-import { captureAll, isRenderTimeout } from '../../capture/loop.ts'
+import { captureAll, isRenderTimeout, resumePlan } from '../../capture/loop.ts'
 import { buildManifest, clipReport, repeatedImageRuns } from '../../capture/manifest.ts'
 import { loadQuarantine } from '../../capture/quarantine.ts'
 import { settleLimitMs } from '../../capture/settle.ts'
@@ -26,7 +27,7 @@ import { createFsStore } from '../../capture/store.ts'
 import { transcodeClip } from '../../capture/transcode.ts'
 import type { ControlClient, DeviceDriver, RunFn, ScratchFile } from '../../capture/types.ts'
 import type { SigmaCaptureConfig } from '../../config.ts'
-import { BOTH_NATIVE, type NativePlatform, type RunTiming } from '../../types.ts'
+import { BOTH_NATIVE, type NativePlatform, type Platform, type RunTiming } from '../../types.ts'
 import { createHttpControl } from './control.ts'
 import { createAndroidDevice, createIosDevice } from './devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './discover.ts'
@@ -41,7 +42,7 @@ import { type AppChannel, createWsTreeSource, type WebSocketCtor } from './tree-
 import { treesInView, type ViewTarget } from './view.ts'
 
 export const CAPTURE_USAGE =
-  'usage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--view <name>] [--source stories|routes|all] [--resume] [--again] [--only <regex>] [--out <dir>]\n'
+  'usage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--view <name>] [--source stories|routes|all] (--only <regex> | --full) [--resume] [--again] [--out <dir>]\n'
 
 export type CaptureArgs = {
   hub: string
@@ -52,6 +53,8 @@ export type CaptureArgs = {
   again: boolean
   /** A regular expression on story ids: only those are captured. */
   only: string | null
+  /** Every story captured: a person asked for it, in those words (full.ts). */
+  full: boolean
   /** Where captures land, instead of the config's `outDir`. */
   out: string | null
   /** What is captured: the Storybook stories, the app's own routes (the config's `routes`), or both (routes only when the config has them). */
@@ -73,6 +76,7 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
       source: { type: 'string', default: 'all' },
       out: { type: 'string' },
       only: { type: 'string' },
+      full: { type: 'boolean', default: false },
       view: { type: 'string' },
       resume: { type: 'boolean', default: false },
       again: { type: 'boolean', default: false },
@@ -90,6 +94,7 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
     view !== undefined && values.platform === 'both' ? ['ios'] : values.platform === 'both' ? [...BOTH_NATIVE] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
   if (platforms === null) throw new Error('--platform must be ios, android or both')
   const only = values.only ?? null
+  if (only !== null && values.full) throw new Error('--full captures every story: it takes no --only')
   if (only !== null) {
     try {
       new RegExp(only)
@@ -99,7 +104,7 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
   }
   const source = values.source
   if (source !== 'stories' && source !== 'routes' && source !== 'all') throw new Error('--source must be stories, routes or all')
-  return { hub, app, config, platforms, resume: values.resume, again: values.again, only, out: values.out ?? null, source, ...(view === undefined ? {} : { view }) }
+  return { hub, app, config, platforms, resume: values.resume, again: values.again, only, full: values.full, out: values.out ?? null, source, ...(view === undefined ? {} : { view }) }
 }
 
 /** The quarantine file as git names it in the app's repository (relative to the app), or null when the app does not hold it. */
@@ -291,6 +296,15 @@ export const resolveTarget = async (platform: NativePlatform, metroPort: number,
   }
 }
 
+/** Whether a resumed run has nothing left to take on a platform: each of its stories was taken, or is held. */
+export const completeOnResume = (input: Parameters<typeof resumePlan>[0]): boolean => input.resume && input.stories.length > 0 && resumePlan(input).left === 0
+
+/** What a resumed run says of a platform it has nothing left to take on. */
+export const completeLine = (platform: Platform, total: number): string => `${platform}: complete: its ${total} stories were all taken from this code before the capture stopped`
+
+/** What a resumed run says, once, of the stories it keeps. */
+export const keptLine = (platform: Platform, kept: number, left: number): string => `${platform}: ${kept} ${kept === 1 ? 'story' : 'stories'} kept from the capture of this code that stopped, ${left} left to take`
+
 /** Milliseconds as seconds, to a tenth. */
 const tenths = (ms: number): number => Math.round(ms / 100) / 10
 
@@ -340,6 +354,11 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
     log(`${stories.length} stories, code version ${git.versionKey}`)
 
     for (const platform of args.platforms) {
+      // Complete already: its device is not touched, however many times the run is resumed.
+      if (completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again })) {
+        log(completeLine(platform, stories.length))
+        continue
+      }
       const target = await resolveTarget(platform, metroPort, config, runIn, onView)
       const [terminate] = target.commands
       // Registered before the device changes, so a signal during the preparation still undoes it.
@@ -390,6 +409,7 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
           resume: args.resume,
           again: args.again,
           onNote: (line) => warn(`${platform}: ${line}`),
+          onKept: (kept, left) => log(keptLine(platform, kept, left)),
           onProgress: (result, at, total) =>
             log(
               `[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`,

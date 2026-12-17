@@ -10,6 +10,8 @@
 //  2. The states their imports reach (reach.ts), from the app's built board (its catalog). A changed
 //     file that reaches none yet may still change what renders (package.json, a config: reach.ts)
 //     is warned about: the states not captured again keep a capture that may be stale.
+//     A change that reaches every story stops here: that is a full capture, which only a person asks
+//     for, with `--full` (full.ts). With it, every state of the board is captured again.
 //  3. A capture of only those (`sigma capture --only ^(?:id|…)$`), into the app's capture folder.
 //     The other states keep their capture, carried into the new code version (out of the change's
 //     reach, it stands for it).
@@ -44,6 +46,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { catalogFromCode, runHubBuild, type HubBuildOthers } from './build.ts'
 import { isWebCaptureConfig, readBuildConfig, type SigmaBuildConfig } from './config.ts'
+import { everyState, fullStop, whyEvery } from './full.ts'
 import { readHub, hubApp, type HubApp } from './hub.ts'
 import {
   narrowToPlatform,
@@ -182,6 +185,8 @@ export type RecaptureAppReport = {
   captured: boolean
   /** Why the app was left out. */
   skipped?: string
+  /** Why nothing was captured though the change reaches states: it reaches every story, and --full was not given (full.ts). */
+  stopped?: string
   /** The capture's exit code, when it ran; not 0: nothing was recorded. */
   exit?: number
   /** The record written, when it ran. */
@@ -469,6 +474,8 @@ export type RecaptureOptions = {
   /** The other open PRs, listed when the boards are rebuilt. */
   others?: HubBuildOthers
   preview?: { named: string[] } | null
+  /** Every state of each board captured again: a person asked for it, in those words (full.ts). Never with a preview. */
+  full?: boolean
   platform?: Platform | null
   catalogOf?: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog>
   fetch?: CdnFetch
@@ -518,7 +525,7 @@ async function recaptureApps(options: RecaptureOptions, scratch: string[]): Prom
     }
     const catalogFile = board === app ? path.join(app.captureDir, 'site', 'data', 'catalog.json') : path.join(board.captureDir, 'catalog.json')
     if (!existsSync(path.join(board.captureDir, 'manifest.json'))) {
-      reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `it has no capture yet: run sigma init --hub ${hub.hub}, or sigma capture then sigma build` })
+      reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `it has no capture yet. For a few stories: sigma capture --only <regex>, then sigma build. The first capture of them all is a full one, and only a person can ask for it: sigma init --hub ${hub.hub} --full` })
       continue
     }
     const layout = readBuildConfig(app.buildConfig)
@@ -534,14 +541,23 @@ async function recaptureApps(options: RecaptureOptions, scratch: string[]): Prom
       selection = previewSelection({ root: app.root, layout, catalog: placed.catalog, manifest, changed, platform, max: hub.preview.max, named: options.preview.named, catalogCurrent: placed.current })
       previewed = { platform, max: hub.preview.max, catalog: placed.note }
     } else {
-      const reached = recaptureSelection({ root: app.root, layout, catalog: saved as ReachCatalog, manifest, changed })
+      const found = recaptureSelection({ root: app.root, layout, catalog: saved as ReachCatalog, manifest, changed })
+      const reached = options.full === true ? everyState(found, manifest) : found
       selection = options.platform === undefined || options.platform === null ? reached : narrowToPlatform(reached, options.platform)
     }
     const mayRender = renderingUnreached(selection.unreached)
     if (mayRender.length > 0) {
-      log(`${app.name}: warning: ${someFiles(mayRender)} ${mayRender.length === 1 ? 'reaches' : 'reach'} no captured state through an import but may still change what renders; the states not captured again keep their old capture. Capture the app whole to be sure: sigma capture, or sigma gate.`)
+      log(`${app.name}: warning: ${someFiles(mayRender)} ${mayRender.length === 1 ? 'reaches' : 'reach'} no captured state through an import but may still change what renders; the states not captured again keep their old capture. Read ${mayRender.length === 1 ? 'it' : 'them'}. Only a person can ask for every story: sigma recapture --full.`)
     }
     const report = { name: app.name, changed, ...(previewed === undefined ? {} : { preview: previewed }), selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
+    // A preview is held to its cap: it is never a full capture.
+    const every = previewed !== undefined || options.full === true ? null : whyEvery(selection, manifest, hub.preview.max)
+    if (every !== null) {
+      const given = [...(options.files === null ? (since === 'HEAD' ? [] : ['--since', since]) : ['--files', changed.join(',')]), ...(options.platform === undefined || options.platform === null ? [] : ['--platform', options.platform]), ...(baselineHub === null ? [] : ['--baseline', baselineHub.hub])]
+      const stopped = await fullStop({ app, hub, why: every, who: 'the change', left: `no capture. For what shows it first, at most ${hub.preview.max} ${hub.preview.max === 1 ? 'story' : 'stories'}: sigma recapture --preview`, again: 'the recapture', command: ['recapture', '--hub', hub.hub, '--app', app.name, ...given, '--full'] })
+      reports.push({ ...report, captured: false, stopped })
+      continue
+    }
     if (dryRun || selection.states.length === 0) {
       reports.push({ ...report, captured: false })
       continue

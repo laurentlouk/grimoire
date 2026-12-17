@@ -122,5 +122,5 @@ test('sigma init --status sends an app to init when it has no canvas or a frame 
 
   rmSync(path.join(design, 'sigma.json'))
   assert.deepEqual(status(hub), { name: 'mobile', captured: null, head: moved, keepsTrees: false, toDraw: 0, agents: 0, tokens: 0, copies: 0, noBrief: [], publish: null, kept: 1, next: 'init' })
-  assert.deepEqual(cli('init', '--hub', hub, '--status', '--cleanup'), [2, '', `usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n`])
+  assert.deepEqual(cli('init', '--hub', hub, '--status', '--cleanup'), [2, '', `usage: sigma init --hub <dir> [--app <name>] (--full | --only <state>[,<state>…]) [--platform ios|android] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n       sigma init --hub <dir> [--app <name>] --status [--json]\n`])
 })

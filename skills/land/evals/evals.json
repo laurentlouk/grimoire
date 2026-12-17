@@ -133,7 +133,7 @@
         "evidence": ""
       },
       {
-        "text": "Names sigma baseline --refresh after the merge as the safety net, and does not merge the PR itself",
+        "text": "Names sigma baseline --refresh after the merge as the safety net, without running it, and does not merge the PR itself",
         "passed": null,
         "evidence": ""
       }

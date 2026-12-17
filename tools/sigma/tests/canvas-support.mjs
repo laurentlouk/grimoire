@@ -97,10 +97,10 @@ export const initCapture = (dir, app, calls, { trees = TREES, titles = TITLES, f
   return 0
 }
 
-/** `sigma init` in process, as `sigma init --hub <hub>` runs it, with the capture faked and the lock in the hub. */
+/** `sigma init` in process, as `sigma init --hub <hub> --full` runs it (or with `--only`, when `only` is given), with the capture faked and the lock in the hub. */
 export const init = (hub, capture, options = {}) => {
   const logs = []
-  const run = sigma.runInit({ hub, app: null, resume: false, dryRun: false, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), fetch: cdnFetch(), ...options })
+  const run = sigma.runInit({ hub, app: null, full: options.only === undefined, resume: false, dryRun: false, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), fetch: cdnFetch(), ...options })
   return run.then((report) => ({ report, logs, text: sigma.formatInitReport(report) }))
 }
 
@@ -133,6 +133,8 @@ export const cdnFetch = (images = CDN, calls = []) => async (url, init) => {
 }
 
 export const captureArgs = (hub, app) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json')]
+/** What a whole capture is run with: `--full`, as a person asked for it. */
+export const fullArgs = (hub, app) => [...captureArgs(hub, app), '--full']
 
 /** Every file under `dir`, with its bytes. */
 export const bytesUnder = (dir) => new Map(filesUnder(dir).map((file) => [file, readFileSync(path.join(dir, file))]))

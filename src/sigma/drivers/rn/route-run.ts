@@ -29,7 +29,7 @@ import { freePort, metroOverrideHonoured, type Metro, startMetro, writeMetroOver
 import { type RouteChannel, startRouteChannel } from './route-channel.ts'
 import { createRouteSession } from './route-session.ts'
 import { ROUTE_STATE_PREFIX, routePlanOf } from './route-states.ts'
-import { type CaptureArgs, commandRunner, pause, quarantineExclusion, resolveTarget } from './run.ts'
+import { type CaptureArgs, commandRunner, completeLine, completeOnResume, keptLine, pause, quarantineExclusion, resolveTarget } from './run.ts'
 import { treesInView, type ViewTarget } from './view.ts'
 
 /** Who quarantines a route that is not captured, as the manifest says. */
@@ -132,6 +132,10 @@ export const runRouteCapture = async (options: {
     const stories = [...states.map(toStory), ...journalled.map(toStory)]
     const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.filter((route) => route.journal).map((route) => route.id)]
     for (const platform of args.platforms) {
+      if (completeOnResume({ stories, quarantine, store, platform, versionKey: git.versionKey, resume: args.resume, again: args.again })) {
+        log(completeLine(platform, stories.length))
+        continue
+      }
       const target = await resolveTarget(platform, metroPort, config, runIn, onView)
       const [terminate] = target.commands
       // Registered before the device changes, so a signal during the preparation still undoes it.
@@ -178,6 +182,7 @@ export const runRouteCapture = async (options: {
           now: () => Date.now(),
           resume: args.resume,
           again: args.again,
+          onKept: (kept, left) => log(keptLine(platform, kept, left)),
           onProgress: (result, at, total) =>
             log(`[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`),
         })

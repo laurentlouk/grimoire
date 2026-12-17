@@ -228,7 +228,7 @@ Before writing an artboard, read the type's own rules: `list_types` finds the De
    - `--changed` starts the changed artboard as a second copy of today. Name the first one `Main.dc.html`. For a second state, name its copy after the screen.
    - The copy keeps each element's `data-sigma-ref`. Those references name the app's main capture, so they still resolve with `sigma_resolve` to the code as it is today.
    - Never edit a `today` artboard by hand. When `check --hub` says it is stale, run `today` again.
-   - When `today` says to run `sigma init`, the app has no canvas yet. Run it as the sigma skill says, or draw no `today` artboard and say why in a note on the canvas.
+   - When `today` says to run `sigma init`, the app has no canvas yet. Its first capture is a full one, which only the owner can ask for (the sigma skill, "A full capture"). Tell them. Until then, draw no `today` artboard and say why in a note on the canvas.
    - When `today` says a state is still to draw, `sigma init` wrote its frame and no model drew it yet. Run the model pass on it, as the sigma skill says, then `today` again. It copies no empty box.
    - With no Sigma in the project, there is no `today` artboard. A note on the canvas says why.
 2. **New and changed.** Edit each `changed` copy into the change. Draw each `new` artboard with the app's installed system: the same `ds/<folder>/` links as today's artboard, and its components mounted with `<x-import>`. A phone screen is 390×844.

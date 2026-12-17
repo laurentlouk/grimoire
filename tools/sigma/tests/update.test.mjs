@@ -115,7 +115,7 @@ const noCapture = async () => assert.fail('nothing was to capture')
 async function update(hub, capture = noCapture, options = {}) {
   const logs = []
   const report = await sigma.runUpdate({ hub, app: null, dryRun: false, resume: false, accept: [], lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), fetch: cdnFetch(), ...options })
-  return { report, logs, text: sigma.formatUpdate(report), app: report.apps[0] }
+  return { report, logs, text: sigma.formatUpdate(report, hub), app: report.apps[0] }
 }
 /** The design folder's files whose bytes differ from `was`. */
 const differing = (design, was) => {
@@ -212,7 +212,8 @@ test('a file no state is tied to stops the update before any capture, until it i
   const stopped = await update(hub)
   assert.deepEqual(stopped.report.apps, [{ name: 'mobile', stopped: ['babel.config.js'], from, to }])
   assert.deepEqual(differing(design, was), [])
-  assert.match(stopped.text, /which no state is tied to and which may change what renders\. Read it: if no drawing changes, run again with --accept babel\.config\.js; else sigma init takes the app whole\n$/)
+  const full = `only a person can ask for a full capture: node ${SIGMA} init --hub ${hub} --app mobile --full`
+  assert.equal(stopped.text, `mobile: stopped before capturing: main changed babel.config.js since ${from.slice(0, 7)}, which no state is tied to and which may change what renders. Read it: if no drawing changes, run again with --accept babel.config.js; else ${full}\n`)
   const accepted = await update(hub, noCapture, { accept: ['babel.config.js'] })
   assert.deepEqual([accepted.report.status, recordIn(design).upTo], ['done', to])
 
@@ -224,6 +225,20 @@ test('a file no state is tied to stops the update before any capture, until it i
   assert.match(release.report.notes.join('\n'), /^mobile: only the app's version changed in package\.json: no state is captured for it\./)
   const dependency = commit(app, { 'package.json': '{ "name": "app", "version": "1.1.0", "dependencies": { "left-pad": "1" } }\n' })
   assert.deepEqual((await update(hub)).report.apps, [{ name: 'mobile', stopped: ['package.json'], from: bumped, to: dependency }])
+})
+
+test("a change every story of the canvas shows stops the update before any capture, past the hub's preview cap: only a person can ask for the app whole", { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, design, was, from } = await drawnHub()
+  const file = path.join(hub, 'grimoire.config.json')
+  const config = JSON.parse(readFileSync(file, 'utf8'))
+  json(file, { ...config, sigma: { ...config.sigma, preview: { max: 2 } } })
+  const to = recolour(app)
+  for (const options of [{}, { dryRun: true }]) {
+    const { report, text } = await update(hub, noCapture, options)
+    assert.deepEqual(report.apps, [{ name: 'mobile', every: [PILL_FILE], from, to }])
+    assert.equal(text, `mobile: stopped before capturing: every story shows what main changed since ${from.slice(0, 7)}, through ${PILL_FILE}: only a person can ask for a full capture: node ${SIGMA} init --hub ${hub} --app mobile --full\n`)
+  }
+  assert.deepEqual(differing(design, was), [])
 })
 
 test('a capture that stops leaves the canvas as it was; the next update goes on from the states it took', { skip: NEEDS_DEPS }, async () => {
@@ -241,7 +256,7 @@ test('a capture that stops leaves the canvas as it was; the next update goes on 
   assert.deepEqual([done.app.canvas.changed, recordIn(design).upTo], [[PILL, HOME], to])
 })
 
-test('a canvas written before the trees were kept keeps them first, from the capture folder that drew it; with none, it says to run init once', { skip: NEEDS_DEPS }, async () => {
+test('a canvas written before the trees were kept keeps them first, from the capture folder that drew it; with none, it says init is needed once, a full capture only a person can ask for', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, design, was, from } = await drawnHub()
   const forget = () => {
     rmSync(path.join(design, 'trees'), { recursive: true })
@@ -258,7 +273,7 @@ test('a canvas written before the trees were kept keeps them first, from the cap
   forget()
   rmSync(dir, { recursive: true, force: true })
   const lost = await update(hub)
-  assert.match(lost.app.skipped, /^its canvas was written before Sigma kept the trees beside it, and its capture folder holds none\. Run sigma init --app mobile once:/)
+  assert.match(lost.app.skipped, /^its canvas was written before Sigma kept the trees beside it, and its capture folder holds none\. It needs sigma init --app mobile --full once, a full capture only a person can ask for:/)
 })
 
 test('a dry run says what an update would capture, and captures and writes nothing', { skip: NEEDS_DEPS }, async () => {

@@ -19,6 +19,7 @@
 
 import { existsSync, rmSync } from 'node:fs'
 import path from 'node:path'
+import { keptOnResume } from '../capture/loop.ts'
 import { createFsStore } from '../capture/store.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { repoState } from '../gate/repo.ts'
@@ -181,7 +182,7 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
     const bases = recorded ?? new Map<string, string>()
     for (const state of states) {
       const result = store.read('ios', state)
-      if (options.only === null && !bases.has(state) && result?.versionKey === versionKey && result.status === 'captured') continue
+      if (options.only === null && !bases.has(state) && keptOnResume(result, versionKey)) continue
       bases.delete(state)
       rmSync(path.join(view.dir, 'results', 'ios', `${state}.json`), { force: true })
       rmSync(path.join(view.dir, 'trees', 'ios', `${state}.json`), { force: true })

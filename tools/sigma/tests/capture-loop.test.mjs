@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { sigma, testPng } from './support.mjs'
 
-const { AssetImageError, StateFailedError, TreeTimeoutError, captureAll, imageHash } = sigma
+const { AssetImageError, StateFailedError, TreeTimeoutError, captureAll, imageHash, resumePlan } = sigma
 const encodePng = testPng
 
 const story = (id, title, name) => ({
@@ -247,10 +247,14 @@ const run = async (setup = {}) => {
     resume: setup.resume ?? false,
     again: setup.again ?? false,
     onNote: (line) => notes.push(line),
+    onKept: (kept, left) => keptLines.push([kept, left]),
+    onProgress: (result, index, total) => progress.push(`[${index + 1}/${total}] ${result.id} ${result.status}`),
   }
   const notes = []
+  const keptLines = []
+  const progress = []
   const results = await captureAll(deps)
-  return { results, calls, store, notes }
+  return { results, calls, store, notes, kept: keptLines, progress }
 }
 
 let flip = 0
@@ -468,6 +472,72 @@ describe('captureAll', () => {
       ['organisms-feed--slow', 'captured'],
       ['templates-auth--primary', 'captured'],
     ])
+  })
+
+  // Issue #305: each resume opened every self-quarantined story again, so a run stopped a few times looked endless.
+  const MOVING = { 'organisms-feed--slow': { skip: 'motion: a loop' }, 'templates-auth--primary': { skip: 'a GIF from the network' } }
+  const ANIMATED = STORIES.filter((entry) => entry.id !== 'organisms-feed--never-renders')
+
+  it('resumes: a story that quarantined itself is kept like a captured one, and none is opened again, however many times the run resumes', async () => {
+    const first = await run({ stories: ANIMATED, parameters: MOVING })
+    assert.deepEqual(first.results.map((r) => [r.id, r.status]), [
+      ['atoms-pill--time', 'captured'],
+      ['molecules-button--primary', 'captured'],
+      ['organisms-feed--slow', 'quarantined'],
+      ['templates-auth--primary', 'quarantined'],
+    ])
+    for (const again of ['first', 'second']) {
+      const resumed = await run({ stories: ANIMATED, parameters: MOVING, store: first.store, resume: true })
+      assert.deepEqual([resumed.calls, resumed.results], [[], first.results], `${again} resume`)
+    }
+  })
+
+  it('resumes: how many stories were kept is said once, with how many are left, and each one kept is not listed', async () => {
+    const first = await run({ stories: ANIMATED.slice(0, 3), parameters: MOVING })
+    const resumed = await run({ stories: ANIMATED, parameters: MOVING, store: first.store, resume: true })
+    assert.deepEqual([resumed.kept, resumed.progress], [[[3, 1]], ['[4/4] templates-auth--primary quarantined']])
+    // A run that starts over keeps nothing, and says nothing of it.
+    const fresh = await run({ stories: ANIMATED, parameters: MOVING })
+    assert.deepEqual([fresh.kept, fresh.progress.length], [[], 4])
+  })
+
+  it('--again takes a story that quarantined itself again, resumed or not', async () => {
+    const first = await run({ stories: ANIMATED, parameters: MOVING })
+    const { calls } = await run({ stories: ANIMATED, parameters: MOVING, store: first.store, resume: true, again: true })
+    assert.deepEqual(calls.filter((call) => call.startsWith('select:')), ANIMATED.map((entry) => `select:${entry.id}`))
+  })
+
+  it('resumes: a story that only the quarantine file held, and holds no more, is captured: the file is no part of the code version', async () => {
+    const held = [{ id: 'atoms-pill--time', reason: 'renders a native map', date: '2026-12-01', owner: 'app-engineer' }]
+    const first = await run({ stories: ANIMATED, quarantine: held })
+    const resumed = await run({ stories: ANIMATED, store: first.store, resume: true })
+    assert.deepEqual([resumed.calls, resumed.results[0].status], [['select:atoms-pill--time', 'tree:atoms-pill--time'], 'captured'])
+  })
+
+  it('resumes: stories kept between two that get no answer do not hide that the app stopped answering: the run stops at the third, not at its end', async () => {
+    const many = Array.from({ length: 7 }, (_, at) => story(`atoms-row--r${at}`, `Atoms/Row${at}`, 'R'))
+    const first = await run({ stories: [many[1], many[3], many[5]] })
+    await assert.rejects(run({ stories: many, store: first.store, resume: true, silent: [many[0], many[2], many[4]].map((entry) => entry.id) }), {
+      message: "The app is not answering: 3 stories in a row returned no tree (last: 'atoms-row--r4'). Results so far are saved; run again with --resume.",
+    })
+    assert.equal(first.store.read('ios', 'atoms-row--r6'), null, 'the story after the third was never asked')
+  })
+
+  it('resumePlan: nothing is left on a platform whose stories were all taken or held, and a failed one is left to take', async () => {
+    const held = [{ id: 'atoms-pill--time', reason: 'renders a native map', date: '2026-12-01', owner: 'app-engineer' }]
+    const { store } = await run({ stories: ANIMATED, parameters: MOVING, quarantine: held })
+    const plan = (overrides = {}) => {
+      const { kept, left } = resumePlan({ stories: ANIMATED, quarantine: held, store, platform: 'ios', versionKey: 'tree-abc', resume: true, again: false, ...overrides })
+      return [[...kept], left]
+    }
+    const kept = ['molecules-button--primary', 'organisms-feed--slow', 'templates-auth--primary']
+    assert.deepEqual(plan(), [kept, 0])
+    assert.deepEqual(plan({ platform: 'android' }), [[], 4], 'the other platform was not walked')
+    assert.deepEqual(plan({ versionKey: 'tree-new' }), [[], 4], 'another code version')
+    assert.deepEqual(plan({ resume: false }), [[], 4])
+    assert.deepEqual(plan({ again: true }), [[], 4])
+    store.write({ ...store.read('ios', 'molecules-button--primary'), status: 'failed', failure: { class: 'timeout', reason: 'r' } })
+    assert.deepEqual(plan(), [kept.slice(1), 1])
   })
 
   it('a code version change invalidates earlier results', async () => {

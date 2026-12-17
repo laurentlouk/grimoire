@@ -17,8 +17,11 @@
 //     added, deleted and renamed included, new states captured as new, gone ones dropped. When
 //     nothing is reached, nothing is
 //     captured: the board's states are stamped with the code version a capture of the ref's HEAD
-//     would record (capture/git.ts), so the board is the HEAD's. When reach cannot decide (a changed
-//     package.json, a Babel config), the app is captured whole, with a note saying why. A state
+//     would record (capture/git.ts), so the board is the HEAD's. The refresh never captures every
+//     story by itself (full.ts; owner, 2026-12-17): when reach cannot decide (a changed package.json, a
+//     Babel config), the change reaches every story or git cannot compare, the app is skipped, its
+//     baseline left where it is, with what to do. `--full`, which only a person asks for, captures it
+//     whole, its baseline already at the ref's HEAD or not. A state
 //     the change reaches that the capture does not find is left off the board, with a note; so is a
 //     state the baseline never captured, and one no file is tied to keeps its capture, with a note
 //     (against.ts, selectionNotes). A capture of this code that stopped is resumed, and one that
@@ -34,7 +37,7 @@
 //     folder changed, naming each app's commit and the ref (canvas/commit.ts); none when nothing did.
 //  What the refresh never sees: a change outside the app's code, such as the hub's capture config or
 //  quarantine file, or a file of its repo outside the app's root (the capture's code version leaves
-//  it out too). After one, capture the app whole on main and record the baseline again.
+//  it out too). After one, main needs a full capture: `--refresh --full`, on the owner's word.
 
 import { readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
@@ -46,17 +49,18 @@ import { designDirOf, readCanvasRecord } from '../canvas/record.ts'
 import { canvasChanges, takeDesignFolder, type CanvasRewrite } from '../canvas/rewrite.ts'
 import { failedStates } from '../capture/manifest.ts'
 import { clearOtherPictures } from '../capture/pictures.ts'
-import { hubApp, readHub, type HubApp } from '../hub.ts'
+import { fullStop } from '../full.ts'
+import { hubApp, readHub, type Hub, type HubApp } from '../hub.ts'
 import { someFiles } from '../reach.ts'
 import type { Manifest } from '../types.ts'
 import { captureResumingOnce, captureSelection, recaptureRecordFile, restampCapture, untaken } from '../recapture.ts'
-import { selectAgainstBaseline, selectionNotes } from './against.ts'
+import { selectAgainstBaseline, selectionNotes, whyFull, type AgainstBaseline } from './against.ts'
 import { readBaseline, recordBaseline } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { repoState } from './repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
 
-/** An app whose baseline was refreshed from `from` to `to`: captured again where the change reaches (those states, and the gone ones dropped), or whole. */
+/** An app whose baseline was refreshed from `from` to `to`: captured again where the change reaches (those states, and the gone ones dropped), or whole, with --full. */
 export type RefreshedApp = { name: string; refreshed: string; from: string; to: string } & ({ mode: 'recapture'; captured: string[]; gone: string[] } | { mode: 'whole' })
 
 export type RefreshReport = {
@@ -65,7 +69,7 @@ export type RefreshReport = {
   message: string
   /** `current`: the baseline, already at the ref's HEAD `commit`. `failed`: why its refresh failed; each app after it is skipped, the run having stopped. */
   apps: (RefreshedApp | { name: string; current: string; commit: string } | { name: string; skipped: string } | { name: string; failed: string })[]
-  /** Why an app was captured whole; why the pictures' cleanup deleted nothing. */
+  /** That an app was captured whole, as --full asked; why the pictures' cleanup deleted nothing. */
   notes: string[]
   /** Each app refreshed or current whose canvas `sigma init` wrote: what drawing it again from the ref did. */
   canvas: ({ name: string } & CanvasRewrite)[]
@@ -94,8 +98,10 @@ export type RefreshOptions = {
   folderWait?: number
   /** The browser each drawing main changed is corrected in (canvas/atomic.ts); none: each is left to draw. */
   drawer?: () => ArtboardDrawer
-  /** Changed files no state reaches, read and found to draw nothing: they never capture an app whole (against.ts). */
+  /** Changed files no state reaches, read and found to draw nothing: they stop nothing (against.ts). */
   accept?: readonly string[]
+  /** Every story of each app captured: a person asked for it, in those words (full.ts). */
+  full?: boolean
 }
 
 type Baseline = NonNullable<ReturnType<typeof readBaseline>>
@@ -112,19 +118,28 @@ const endedFailed = (app: string, manifest: Manifest, keys?: ReadonlySet<string>
 function checkApp(app: HubApp, out: string, hubDir: string, ref: string): { skipped: string } | { baseline: Baseline; head: string } {
   if (app.captureConfig === null) return { skipped: 'it has no capture config in the sigma block: nothing captures it' }
   const baseline = readBaseline(out, app.name)
-  if (baseline === null) return { skipped: `no baseline to refresh: capture ${ref} whole, build its board and record it with sigma baseline --hub ${hubDir} first` }
+  if (baseline === null) return { skipped: `no baseline to refresh. The first one needs a full capture of ${ref}, and only a person can ask for it: sigma capture --full, sigma build, then sigma baseline --hub ${hubDir}` }
   const repo = repoState(app.root)
   if (repo.branch !== ref) return { skipped: `its repo is on ${repo.branch ?? `a detached HEAD (${repo.commit.slice(0, 7)})`}, not ${ref}: check out ${ref}, then refresh` }
   if (repo.dirty.length > 0) return { skipped: `its repo has uncommitted changes: the baseline is ${ref}'s committed code, so commit them or set them aside first` }
   return { baseline, head: repo.commit }
 }
 
-/** Refreshes one app's baseline; the entry, else why it failed. */
-async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hub: string; out: string }, options: RefreshOptions, notes: string[]): Promise<RefreshedApp | string> {
+/** What the ref changed in an app since its baseline, and why its refresh stops rather than capture it whole (null: it goes on, always with `full`). */
+async function planRefresh(app: HubApp, baseline: Baseline, hub: Hub, options: RefreshOptions): Promise<{ against: AgainstBaseline; stop: string | null }> {
+  const commit = baseline.info.commit
+  const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit, manifest: baseline.manifest }, { accept: options.accept ?? [] })
+  const why = options.full === true ? null : whyFull(against, { commit, manifest: baseline.manifest }, hub.preview.max)
+  if (why === null) return { against, stop: null }
+  const command = ['baseline', '--hub', hub.hub, '--app', app.name, ...(options.ref === 'main' ? [] : ['--ref', options.ref]), '--refresh', '--full']
+  return { against, stop: await fullStop({ app, hub, why, who: options.ref, left: `no capture, and the baseline stays at ${commit.slice(0, 7)}`, again: 'the refresh', command }) }
+}
+
+/** Refreshes one app's baseline, as `against` says what the ref changed; the entry, else why it failed. */
+async function refreshApp(app: HubApp, baseline: Baseline, against: AgainstBaseline, to: string, hub: { hub: string; out: string }, options: RefreshOptions, notes: string[]): Promise<RefreshedApp | string> {
   const { ref, capture, log, now } = options
   const from = baseline.info.commit
-  const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: from, manifest: baseline.manifest }, { accept: options.accept ?? [] })
-  if (against.accepted.length > 0) notes.push(`${app.name}: ${ref} changed ${someFiles(against.accepted)} since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which --accept says draws nothing: not captured for ${against.accepted.length === 1 ? 'it' : 'them'}`)
+  if (options.full !== true && against.accepted.length > 0) notes.push(`${app.name}: ${ref} changed ${someFiles(against.accepted)} since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which --accept says draws nothing: not captured for ${against.accepted.length === 1 ? 'it' : 'them'}`)
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const version = await codeVersionOf(app, hub.hub)
   const resume = resumes(app, version.versionKey)
@@ -133,7 +148,8 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
   rmSync(recaptureRecordFile(app.captureDir), { force: true })
   rmSync(path.join(app.captureDir, 'others.json'), { force: true })
   let entry: RefreshedApp
-  if (against.mode === 'recapture') {
+  if (options.full !== true) {
+    if (against.mode !== 'recapture') throw new Error(`${app.name}: the refresh has no selection to capture, and no --full`)
     log(`${app.name}: from the baseline at ${from.slice(0, 7)} to ${ref}'s ${to.slice(0, 7)}: capturing again what ${ref} changed`)
     const kept = resetForSelection(app, baseline.dir, against.selection, version.versionKey, resume)
     if (resume) log(`${app.name}: resuming the capture of this code that stopped: ${kept} of its states already taken`)
@@ -157,15 +173,11 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
       gone: against.selection.gone.map((state) => state.id),
     }
   } else {
-    notes.push(
-      against.files === null
-        ? `${app.name}: git cannot compare with the baseline's commit ${from.slice(0, 7)}: captured whole`
-        : `${app.name}: ${ref} changed ${someFiles(against.unaccounted)} since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which may still change what renders: captured whole`,
-    )
+    notes.push(`${app.name}: captured whole, as --full asked`)
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
     prepareWholeCapture(app, version.versionKey, resume)
     markCapture(app, version.versionKey, at)
-    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
+    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--full'], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
     endCapture(app)
     notes.push(...endedFailed(app.name, JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest))
@@ -224,7 +236,7 @@ export async function runBaselineRefresh(options: RefreshOptions): Promise<Refre
   const triage = (app: HubApp): { entry: RefreshReport['apps'][number] } | { baseline: Baseline; head: string } => {
     const checked = checkApp(app, hub.out, hub.hub, ref)
     if ('skipped' in checked) return { entry: { name: app.name, skipped: checked.skipped } }
-    if (checked.baseline.info.commit === checked.head) return { entry: { name: app.name, current: checked.baseline.dir, commit: checked.head } }
+    if (checked.baseline.info.commit === checked.head && options.full !== true) return { entry: { name: app.name, current: checked.baseline.dir, commit: checked.head } }
     return checked
   }
   for (const app of apps) {
@@ -266,9 +278,14 @@ export async function runBaselineRefresh(options: RefreshOptions): Promise<Refre
         if ('current' in triaged.entry) clearPictures(app, settled)
         continue
       }
+      const planned = await planRefresh(app, triaged.baseline, hub, options)
+      if (planned.stop !== null) {
+        entries[at] = { name: app.name, skipped: planned.stop }
+        continue
+      }
       // On the ref, under the lock: every other feature's pictures go before its capture would.
       clearPictures(app, settled)
-      const refreshed = await refreshApp(app, triaged.baseline, triaged.head, hub, options, notes)
+      const refreshed = await refreshApp(app, triaged.baseline, planned.against, triaged.head, hub, options, notes)
       if (typeof refreshed === 'string') {
         entries[at] = { name: app.name, failed: refreshed }
         return end('failed', refreshed, entries)

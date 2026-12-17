@@ -14,10 +14,12 @@ describe('parseCaptureArgs', () => {
       [
         parseCaptureArgs(['--hub', '/hub', '--app', '/app', '--config', '/hub/capture.json']),
         parseCaptureArgs(['--hub', '/hub', '--app', '/app', '--config', 'c.json', '--platform', 'android', '--resume', '--again', '--only', '^atoms-', '--out', 'shots', '--source', 'routes']),
+        parseCaptureArgs(['--hub', '/hub', '--app', '/app', '--config', 'c.json', '--full']),
       ],
       [
-        { hub: '/hub', app: '/app', config: '/hub/capture.json', platforms: ['ios', 'android'], resume: false, again: false, only: null, out: null, source: 'all' },
-        { hub: '/hub', app: '/app', config: 'c.json', platforms: ['android'], resume: true, again: true, only: '^atoms-', out: 'shots', source: 'routes' },
+        { hub: '/hub', app: '/app', config: '/hub/capture.json', platforms: ['ios', 'android'], resume: false, again: false, only: null, full: false, out: null, source: 'all' },
+        { hub: '/hub', app: '/app', config: 'c.json', platforms: ['android'], resume: true, again: true, only: '^atoms-', full: false, out: 'shots', source: 'routes' },
+        { hub: '/hub', app: '/app', config: 'c.json', platforms: ['ios', 'android'], resume: false, again: false, only: null, full: true, out: null, source: 'all' },
       ],
     )
   })
@@ -35,6 +37,7 @@ describe('parseCaptureArgs', () => {
     [['--hub', 'h', '--app', 'a'], '--config is required'],
     [['--hub', 'h', '--app', 'a', '--config', 'c', '--platform', 'web'], '--platform must be ios, android or both'],
     [['--hub', 'h', '--app', 'a', '--config', 'c', '--only', '(unclosed'], '--only is not a regular expression: (unclosed'],
+    [['--hub', 'h', '--app', 'a', '--config', 'c', '--full', '--only', '^atoms-'], '--full captures every story: it takes no --only'],
     [['--hub', 'h', '--app', 'a', '--config', 'c', 'extra'], 'unexpected argument extra'],
     [['--hub', 'h', '--app', 'a', '--config', 'c', '--source', 'pages'], '--source must be stories, routes or all'],
     [['--hub', 'h', '--app', 'a', '--config', 'c', '--clear'], "Unknown option '--clear'"],
@@ -53,7 +56,7 @@ describe('sigma capture, called wrong', () => {
       {
         status: 2,
         stdout: '',
-        stderr: 'sigma capture: --app is required\nusage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--view <name>] [--source stories|routes|all] [--resume] [--again] [--only <regex>] [--out <dir>]\n',
+        stderr: 'sigma capture: --app is required\nusage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--view <name>] [--source stories|routes|all] (--only <regex> | --full) [--resume] [--again] [--out <dir>]\n',
       },
     )
   })

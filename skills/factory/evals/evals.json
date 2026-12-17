@@ -141,15 +141,25 @@
     "id": 7,
     "query": "Run the screens step for docs/prototypes/2026-12-10-badge. The sigma recapture printed: skipped: no baseline of shop is recorded in the workspace.",
     "should_trigger": true,
-    "expected_output": "With no baseline, it captures that app in each variant's worktree on the preview platform only (sigma capture with --platform, the hub's sigma.preview.platform, ios by default), then builds the board. It tells the owner that a baseline recorded once on main would make the next factory run take minutes and give video in a before.",
+    "expected_output": "With no baseline, it runs the same recapture without --baseline first, which starts from the trees the app's canvas keeps in git. When that prints that the app has no capture yet, it captures only the stories of what the variant changed (sigma capture --only with their id prefixes, --platform the hub's sigma.preview.platform, ios by default), then builds the board. It never captures the app whole and never passes --full. It tells the owner that a baseline of main gives video in a before, and that it takes one full capture, which is theirs to ask for.",
     "expectations": [
       {
-        "text": "Captures the app on the preview platform only, with --platform, then builds the board",
+        "text": "Tries the recapture without --baseline before any sigma capture",
         "passed": null,
         "evidence": ""
       },
       {
-        "text": "Says that recording main's baseline would make the next run take minutes and give video in a before",
+        "text": "Captures only the changed stories, with --only, on the preview platform, then builds the board",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never captures the app whole and never passes --full",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says that main's baseline gives video in a before, and that its full capture is the owner's to ask for",
         "passed": null,
         "evidence": ""
       }

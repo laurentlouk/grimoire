@@ -4,8 +4,9 @@
 //
 //  A capture of hundreds of states can stop part way: on a loaded machine the app stops answering,
 //  and the capture ends with what it took so far. Its journal (capture/store.ts) holds each state it
-//  took, with the code version it took it from, and `sigma capture --resume` skips the ones of the
-//  same version. So the gate and `sigma baseline --refresh`:
+//  took, with the code version it took it from, and `sigma capture --resume` keeps the ones of the
+//  same version: captured, or quarantined by the story itself (capture/loop.ts `keptOnResume`). So the
+//  gate and `sigma baseline --refresh`:
 //   • mark the capture they start in an app's capture folder (`capture-run.json`): the code version,
 //     the capture config's hash. Marking it also puts the feature's pictures in place (the app
 //     repo's branch, capture/pictures.ts): a stopped capture's pictures and clips sit in its
@@ -27,6 +28,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { readGitInfo, type GitInfo } from '../capture/git.ts'
+import { keptOnResume } from '../capture/loop.ts'
 import { useFeaturePictures } from '../capture/pictures.ts'
 import type { RunFn, StoryResult } from '../capture/types.ts'
 import { readAnyCaptureConfig } from '../config.ts'
@@ -119,8 +121,7 @@ export function resetForSelection(app: HubApp, baselineDir: string, selection: R
   if (resume) {
     for (const key of new Set(selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))) {
       const resultFile = path.join(app.captureDir, 'results', `${key}.json`)
-      const result = readResult(resultFile)
-      if (result === null || result.versionKey !== versionKey || result.status !== 'captured') continue
+      if (!keptOnResume(readResult(resultFile), versionKey)) continue
       const text = readFileSync(resultFile, 'utf8')
       const treeFile = path.join(app.captureDir, 'trees', `${key}.json`)
       kept.push({ key, result: text, tree: existsSync(treeFile) ? readFileSync(treeFile, 'utf8') : null })

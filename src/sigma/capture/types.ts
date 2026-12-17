@@ -110,7 +110,7 @@ export type CaptureDeps = {
   settle: Pick<SettleOptions, 'intervalMs' | 'timeoutMs' | 'identical'>
   sleep: (ms: number) => Promise<void>
   now: () => number
-  /** Skip stories already captured from this code version. */
+  /** Keep the stories already taken from this code version (loop.ts `keptOnResume`). */
   resume: boolean
   /** Compare with the previous capture of this code version: differing is `unstable`. */
   again: boolean
@@ -122,7 +122,10 @@ export type CaptureDeps = {
   restartEvery?: number
   /** Relaunch the app after every recorded clip (a slow device: the emulator). */
   relaunchAfterClip?: boolean
+  /** Each story the run takes, or holds in quarantine; never one it keeps from a run that stopped. */
   onProgress?: (result: StoryResult, index: number, total: number) => void
+  /** Once, before the first story, when a resumed run keeps some: how many, and how many it has left to take. */
+  onKept?: (kept: number, left: number) => void
   /** A line about the run as a whole, for the person who reads its log. */
   onNote?: (line: string) => void
 }

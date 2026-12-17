@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma, stateTreeHash } from './support.mjs'
@@ -23,7 +23,7 @@ const TABS = 'components/molecules/toggle-tabs/toggle-tabs.tsx'
  * fixture's board (writeCapture) holds neither the Pill's other story nor the home screen, which
  * renders the Pill and the feed made of the tabs.
  */
-const neverCaptured = (ids) => `mobile: main reaches ${ids}, which the baseline never captured: not captured, and not on it. To add ${ids.includes(',') ? 'them' : 'it'}, capture main whole and record its baseline.`
+const neverCaptured = (ids) => `mobile: main reaches ${ids}, which the baseline never captured: not captured, and not on it. To add ${ids.includes(',') ? 'them' : 'it'}, main needs a full capture, and only a person can ask for one: sigma baseline --refresh --full.`
 
 async function builtOnMain() {
   const app = appRepo()
@@ -85,7 +85,7 @@ test('`sigma baseline --hub` prints where each baseline went; a bad call prints 
   assert.deepEqual([bad.status, bad.stderr], [2, USAGE])
 })
 
-const USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]]]\n'
+const USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]] [--full]]\n'
 
 /** main captured, built and baselined, then `change` committed on main (a merge, as the refresh sees it). */
 async function mergedOnMain(change) {
@@ -112,7 +112,9 @@ const refreshOptions = (overrides) => ({
   ...overrides,
 })
 
-const captureArgs = (hub, app, only = null) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), ...(only === null ? [] : ['--only', only, '--platform', 'ios'])]
+const captureArgs = (hub, app, only = null) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), ...(only === null ? ['--full'] : ['--only', only, '--platform', 'ios'])]
+/** What a stop ends with: what a full capture takes, that only a person asks for it, and the command (full.ts). */
+const askForFull = (hub) => `nly a person can ask for a full capture: 8 stories on ios and android, about a minute. The command:\n  node ${SIGMA} baseline --hub ${hub} --app mobile --refresh --full`
 /** The pictures of the states on `platform`: a whole capture takes iOS and Android. */
 const imagesOf = (dir, platform = 'ios') => readJson(path.join(dir, 'manifest.json')).stories.filter((story) => story.platform === platform).map((story) => [story.id, story.image.hash])
 const versionKeysOf = (dir) => readdirSync(path.join(dir, 'results', 'ios')).sort().map((file) => [file, readJson(path.join(dir, 'results', 'ios', file)).versionKey])
@@ -211,12 +213,12 @@ test('--refresh whose capture leaves a state main changed failed records the bas
   assert.deepEqual(Object.keys(readJson(path.join(base, 'tree-hashes.json'))), ['ios/atoms-pill--time'])
 })
 
-test('--refresh that captures the app whole notes each state that ended failed', { skip: NEEDS_DEPS }, async () => {
-  const { app, hub, dir, from } = await mergedOnMain((root) => writeFileSync(path.join(root, 'package.json'), '{ "name": "app" }\n'))
-  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: failingCapture(dir, fakeCapture(dir, app, [], 'main2'), { 'atoms-pill--time': 'the app did not answer' }) }) })
+test('--refresh --full notes each state that ended failed', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await mergedOnMain((root) => writeFileSync(path.join(root, 'package.json'), '{ "name": "app" }\n'))
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ full: true, capture: failingCapture(dir, fakeCapture(dir, app, [], 'main2'), { 'atoms-pill--time': 'the app did not answer' }) }) })
   assert.equal(report.status, 'done', report.message)
   assert.deepEqual(report.notes, [
-    `mobile: main changed package.json since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which may still change what renders: captured whole`,
+    'mobile: captured whole, as --full asked',
     endedFailed('ios/atoms-pill--time', 'the app did not answer'),
     endedFailed('android/atoms-pill--time', 'the app did not answer'),
   ])
@@ -315,19 +317,37 @@ test('--refresh that waits on the lock while its holder brings the baseline to m
   assert.equal(readJson(path.join(base, 'baseline.json')).commit, to)
 })
 
-test('--refresh after a merge reach cannot decide (package.json) captures the app whole, saying why', { skip: NEEDS_DEPS }, async () => {
+test('--refresh after a merge it cannot tie to a story (package.json) captures nothing and leaves the baseline where it is, saying what to do; --full, which a person asks for, captures the app whole', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, base, from, to } = await mergedOnMain((root) => writeFileSync(path.join(root, 'package.json'), '{ "name": "app" }\n'))
+  const recorded = readJson(path.join(base, 'baseline.json'))
+  // A feature's pictures, which a refresh that captures would delete.
+  mkdirSync(path.join(dir, 'images'), { recursive: true })
+  writeFileSync(path.join(dir, 'pictures.json'), JSON.stringify({ version: 2, feature: 'a-feature' }))
+  const pictures = readdirSync(path.join(dir, 'images'))
   const calls = []
-  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: fakeCapture(dir, app, calls, 'main2') }) })
-  assert.deepEqual(report, {
+  const refresh = (options = {}) => sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: fakeCapture(dir, app, calls, 'main2'), ...options }) })
+  assert.deepEqual(await refresh(), {
     status: 'done',
     message: '',
-    apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'whole' }],
-    notes: [`mobile: main changed package.json since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which may still change what renders: captured whole`],
+    apps: [
+      {
+        name: 'mobile',
+        skipped: [
+          `main changes 1 file that Sigma cannot tie to a story, and that may change what is drawn: no capture, and the baseline stays at ${from.slice(0, 7)}.`,
+          '  package.json',
+          'Read it. If it draws nothing, run the refresh again with --accept package.json.',
+          `If it may change every story: o${askForFull(hub)}`,
+        ].join('\n'),
+      },
+    ],
+    notes: [],
     canvas: [],
     pictures: [],
     commit: null,
   })
+  assert.deepEqual([calls, readJson(path.join(base, 'baseline.json')), readdirSync(path.join(dir, 'images'))], [[], recorded, pictures])
+  const report = await refresh({ full: true })
+  assert.deepEqual([report.status, report.apps, report.notes], ['done', [{ name: 'mobile', refreshed: base, from, to, mode: 'whole' }], ['mobile: captured whole, as --full asked']])
   assert.deepEqual(calls, [captureArgs(hub, app)])
   for (const platform of ['ios', 'android'])
     assert.deepEqual(imagesOf(base, platform), [
@@ -335,6 +355,25 @@ test('--refresh after a merge reach cannot decide (package.json) captures the ap
       ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main2'],
     ])
   assert.equal(readJson(path.join(base, 'baseline.json')).commit, to)
+})
+
+test("--refresh after a merge that reaches every story captures nothing, past the hub's preview cap", { skip: NEEDS_DEPS }, async () => {
+  const PILL = 'components/atoms/pill/pill.tsx'
+  const { hub, from } = await mergedOnMain((root) => appendFileSync(path.join(root, PILL), '\n// pill, rounder\n'))
+  const file = path.join(hub, 'grimoire.config.json')
+  const config = readJson(file)
+  writeFileSync(file, JSON.stringify({ ...config, sigma: { ...config.sigma, preview: { max: 1 } } }))
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({}) })
+  assert.deepEqual(report.apps, [{ name: 'mobile', skipped: `main reaches every story, through ${PILL}: no capture, and the baseline stays at ${from.slice(0, 7)}.\nO${askForFull(hub)}` }])
+})
+
+test("--refresh --full captures a baseline already at main's HEAD whole again: after a change to the hub's capture config, which no reach sees", { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, out } = await builtOnMain()
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+  const head = git(app, 'rev-parse', 'HEAD')
+  const calls = []
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ full: true, capture: fakeCapture(dir, app, calls, 'main2') }) })
+  assert.deepEqual([report.status, report.apps, calls], ['done', [{ name: 'mobile', refreshed: path.join(out, 'baseline', 'mobile'), from: head, to: head, mode: 'whole' }], [captureArgs(hub, app)]])
 })
 
 test('--refresh after a merge whose file reach cannot decide is one --accept names (read, and found to draw nothing) captures again only what main changed, saying so', { skip: NEEDS_DEPS }, async () => {
@@ -362,7 +401,7 @@ test('--refresh with the baseline already at main\'s HEAD does nothing; one with
   assert.deepEqual(await sigma.runBaselineRefresh({ hub, ...refreshOptions({}) }), {
     status: 'done',
     message: '',
-    apps: [{ name: 'mobile', skipped: `no baseline to refresh: capture main whole, build its board and record it with sigma baseline --hub ${hub} first` }],
+    apps: [{ name: 'mobile', skipped: `no baseline to refresh. The first one needs a full capture of main, and only a person can ask for it: sigma capture --full, sigma build, then sigma baseline --hub ${hub}` }],
     notes: [],
     canvas: [],
     pictures: [],
@@ -412,4 +451,7 @@ test('`sigma baseline --hub --refresh` says what it did per app; --lock-wait wit
   // --accept is a refresh's alone: it says what a change to main draws.
   const acceptAlone = spawnSync(process.execPath, [SIGMA, 'baseline', '--hub', hub, '--accept', 'package.json'], { encoding: 'utf8', env })
   assert.deepEqual([acceptAlone.status, acceptAlone.stderr], [2, USAGE])
+  // So is --full: recording a baseline captures nothing.
+  const fullAlone = spawnSync(process.execPath, [SIGMA, 'baseline', '--hub', hub, '--full'], { encoding: 'utf8', env })
+  assert.deepEqual([fullAlone.status, fullAlone.stderr], [2, USAGE])
 })

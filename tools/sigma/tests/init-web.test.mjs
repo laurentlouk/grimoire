@@ -85,7 +85,7 @@ function webInitHub() {
 const initWeb = (hub, capture, options = {}) => {
   const logs = []
   return sigma
-    .runInit({ hub, app: null, resume: false, dryRun: false, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), fetch: async () => new Response(null, { status: 404 }), browser: () => true, ...options })
+    .runInit({ hub, app: null, full: options.only === undefined, resume: false, dryRun: false, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), fetch: async () => new Response(null, { status: 404 }), browser: () => true, ...options })
     .then((report) => ({ report, logs, text: sigma.formatInitReport(report) }))
 }
 
@@ -94,7 +94,7 @@ test('sigma init writes a web app: each captured page a frame to draw, the viewp
   const calls = []
   const { report, logs, text } = await initWeb(hub, webInitCapture(dir, app, calls))
   assert.equal(report.status, 'done', text)
-  assert.deepEqual(calls, [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'site', 'capture.json')]])
+  assert.deepEqual(calls, [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'site', 'capture.json'), '--full']])
   assert.deepEqual(logs, ['site: capturing it whole'])
   const design = path.join(hub, 'sigma', 'design', 'site')
   const commit = git(app, 'rev-parse', 'HEAD')

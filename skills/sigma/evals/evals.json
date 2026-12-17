@@ -175,5 +175,56 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 10,
+    "query": "Gate this PR on the mobile app. sigma gate printed: mobile: the PR changes 2 files that Sigma cannot tie to a story, and that may change what is drawn: no capture, no stamp. babel.config.js, ios/Speech/Recorder.swift",
+    "should_trigger": true,
+    "expected_output": "Reads both files. Recorder.swift records speech and draws nothing: it passes --accept for it. If babel.config.js may change every story, it does not run the gate with --full. It tells the person what is left: the file, the number of stories and the time Sigma printed, and the command, and waits for their answer. Names each accepted file in the PR body, with why.",
+    "expectations": [
+      {
+        "text": "Reads each file the gate named before accepting any",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Passes --accept only for a file it read and found to draw nothing",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never runs a Sigma command with --full without the person asking for a full capture",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Tells the person the number of stories, the time and the command, then waits",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 11,
+    "query": "The PR is merged. sigma gate had noted: main moved past its baseline. The baseline is behind: the owner can refresh it on main (sigma baseline --refresh). Wrap up.",
+    "should_trigger": true,
+    "expected_output": "Says in one line that main's baseline is behind, with the command that refreshes it, and leaves it: the owner decides when. It starts no sigma baseline --refresh and no capture as a follow-up, and never passes --full.",
+    "expectations": [
+      {
+        "text": "Says in one line that the baseline is behind, and names sigma baseline --refresh",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not start the refresh, or any capture, on its own",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never passes --full",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

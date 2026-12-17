@@ -37,7 +37,7 @@ Everything between runs without a question. The pick is the go.
 
 Skip this step when the workspace's `grimoire.config.json` has no `sigma` block. Video in then says that no hub was given.
 
-Sigma takes a preview here, as the `sigma` skill says: what shows the variant's change first, at most a dozen states on one device. With main's baseline, it never captures an app whole.
+Sigma takes a preview here, as the `sigma` skill says: what shows the variant's change first, at most a dozen states on one device. It never captures an app whole: only a person can ask for that (the `sigma` skill, "A full capture").
 
 For each variant that built something:
 
@@ -53,16 +53,18 @@ For each variant that built something:
    - A state main changed after the baseline's commit keeps the baseline's tree. Compare the record's `baseline.commit` (`<capture>/recaptures/latest.json`) with the prototype base, and say so when they differ.
    - Run one capture at a time on the machine: React Native captures share the simulators.
    - An app of kind `none` has no capture. Video in says why.
-3. **No baseline.** The recapture then prints `skipped: no baseline of <app> is recorded`. Capture that app on the preview platform only, then build the board:
+3. **No baseline.** The recapture then prints `skipped: no baseline of <app> is recorded`. Take the first of these that works:
+   1. Run the same command without `--baseline`. With no capture folder, it starts from the trees the app's canvas keeps in git.
+   2. It prints `it has no capture yet`. Capture only the stories of what the variant changed, a dozen at most, then build the board:
 
-   ```
-   node <plugin root>/tools/sigma/sigma.mjs capture --hub <variant hub> --app <app root> --config <capture config> --platform <preview platform>
-   node <plugin root>/tools/sigma/sigma.mjs build --hub <variant hub>
-   ```
+      ```
+      node <plugin root>/tools/sigma/sigma.mjs capture --hub <variant hub> --app <app root> --config <capture config> --only '^(<story id prefix>|<story id prefix>)--' --platform <preview platform>
+      node <plugin root>/tools/sigma/sigma.mjs build --hub <variant hub>
+      ```
 
+   - A story id prefix is the story file's title as words: `Atoms/Button` is `atoms-button`.
    - The preview platform is the hub's `sigma.preview.platform`, `ios` by default. A web app's capture takes no `--platform`.
-   - A preview needs a board to start from, so this first capture is whole on one platform.
-   - Tell the owner: a baseline recorded once on main (the `sigma` skill's gate section) makes the next factory run take minutes, and gives video in a before.
+   - Tell the owner: a baseline of main (the `sigma` skill's gate section) gives video in a before. It takes one full capture, which is theirs to ask for.
 4. Report each variant's Sigma minutes: the recapture record's `timing.runSeconds` (`<capture>/recaptures/latest.json`), or the manifest's after a capture.
 5. Record the hubs in `prototype.json`, then check the folder again with `node <plugin root>/scripts/prototype.mjs check docs/prototypes/<id>`:
 
