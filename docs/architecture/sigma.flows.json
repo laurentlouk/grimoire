@@ -266,10 +266,11 @@
       "from": "set-up",
       "to": "captured",
       "by": "user",
-      "label": "you capture the app, or run `sigma init`, which captures it whole first",
+      "label": "you ask for a full capture of the app: `sigma capture --full`, or `sigma init --full`, which captures it whole first",
       "sources": [
-        "src/sigma/cli.ts:533-570",
-        "src/sigma/canvas/init.ts:258-263"
+        "src/sigma/cli.ts:603-645",
+        "src/sigma/canvas/init.ts:286-313",
+        "src/sigma/full.ts:1-19"
       ]
     },
     {

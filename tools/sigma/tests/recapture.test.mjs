@@ -207,7 +207,7 @@ test('a recapture warns when a changed file no state reaches may still change wh
   const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files, dryRun: true, capture: async () => 0, now: () => AT, log: (line) => lines.push(line) })
   assert.deepEqual(report.apps.map((app) => [app.selection.unreached, app.mayRender]), [[['README.md', 'package.json'], ['package.json']]])
   assert.deepEqual(lines, [
-    'mobile: warning: package.json reaches no captured state through an import but may still change what renders; the states not captured again keep their old capture. Capture the app whole to be sure: sigma capture, or sigma gate.',
+    'mobile: warning: package.json reaches no captured state through an import but may still change what renders; the states not captured again keep their old capture. Read it. Only a person can ask for every story: sigma recapture --full.',
   ])
   const docsOnly = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['README.md'], dryRun: true, capture: async () => 0, now: () => AT })
   assert.deepEqual(docsOnly.apps.map((app) => app.mayRender), [undefined])
@@ -268,7 +268,7 @@ test('an app never captured, with no canvas either, is skipped with why', { skip
   const { hub, dir } = writeHub()
   rmSync(path.join(dir, 'manifest.json'))
   const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['components/atoms/pill/pill.tsx'], dryRun: true, capture: async () => 0, now: () => AT })
-  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['components/atoms/pill/pill.tsx'], selection: null, captured: false, skipped: `it has no capture yet: run sigma init --hub ${hub}, or sigma capture then sigma build` }])
+  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['components/atoms/pill/pill.tsx'], selection: null, captured: false, skipped: `it has no capture yet. For a few stories: sigma capture --only <regex>, then sigma build. The first capture of them all is a full one, and only a person can ask for it: sigma init --hub ${hub} --full` }])
 })
 
 test('an app captured and with no board built, as sigma init leaves it, is selected from its code’s own catalog', { skip: NEEDS_DEPS }, async () => {
@@ -304,7 +304,7 @@ test('sigma states prints the selection as JSON; sigma recapture without --hub p
       ],
     },
   })
-  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]\n'
+  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>] | --full] [--baseline <hub>] [--dry-run]\n'
   assert.deepEqual([run(['recapture']).status, run(['recapture']).stderr], [2, usage])
   assert.deepEqual([run(['states', '--app']).status, run(['states', '--app']).stderr], [2, 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]\n'])
 })
@@ -505,7 +505,7 @@ test('--baseline <hub> in a dry run (sigma states) selects from the baseline and
   assert.equal(none.status, 0, none.stderr)
   assert.deepEqual(JSON.parse(none.stdout), { mobile: { changed: [PILL], skipped: `no baseline of mobile is recorded in ${bare.hub}: record main's with sigma baseline --hub ${bare.hub}` } })
   assert.equal(existsSync(variant.dir), false)
-  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]\n'
+  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>] | --full] [--baseline <hub>] [--dry-run]\n'
   assert.deepEqual([run(['recapture', '--hub', variant.hub, '--baseline']).status, run(['recapture', '--hub', variant.hub, '--baseline']).stderr], [2, usage])
 })
 

@@ -69,7 +69,7 @@ test('a view is captured as the config says but on its device, into its own fold
 
 test('sigma capture --view takes the view on iOS alone', () => {
   const args = ['--hub', 'h', '--app', 'a', '--config', 'c', '--view', 'duo-open']
-  assert.deepEqual(sigma.parseCaptureArgs(args), { hub: 'h', app: 'a', config: 'c', platforms: ['ios'], resume: false, again: false, only: null, out: null, source: 'all', view: 'duo-open' })
+  assert.deepEqual(sigma.parseCaptureArgs(args), { hub: 'h', app: 'a', config: 'c', platforms: ['ios'], resume: false, again: false, only: null, full: false, out: null, source: 'all', view: 'duo-open' })
   assert.deepEqual(sigma.parseCaptureArgs([...args, '--platform', 'ios']).platforms, ['ios'])
   assert.throws(() => sigma.parseCaptureArgs([...args, '--platform', 'android']), { message: '--view is captured on iOS: --platform cannot be android' })
 })

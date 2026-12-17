@@ -2157,6 +2157,12 @@ const someFiles = (files) => `${files.slice(0, 3).join(', ')}${files.length > 3 
 /** A regular expression matching exactly these ids, for a capture's `--only`. */
 const onlyPattern = (ids) => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`
 
+/** Whether a `--only` pattern names its ids one by one, as `onlyPattern` writes it: `^(?:a|b)$`, with no wildcard in it. */
+const namesEachId = (pattern) => {
+  const ids = /^\^\(\?:(.+)\)\$$/.exec(pattern)?.[1]
+  return ids !== undefined && !/[.*+?^${}()[\]\\]/.test(ids.replace(/\\[.*+?^${}()|[\]\\]/g, ''))
+}
+
 // ── src/sigma/refs.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · element references: what each element of the app's canvas carries
@@ -2767,4 +2773,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 3512409a1294c1a6544baa601ae612556265b0d7e264f456b41d98486e22fb61 · body 9e8c0dd56cabf4b5c601e7f9bf6f00346ac4fd09e361c97f2ba236c6ecc53ff9 · from src/sigma/capture/store.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 178a453c278e904f08ec74682243016d0f59921da6a05a5af49f280546e112e3 · body 754ea3181c35d2c8d7beed59c662261033a43ec736c3aea761dc6d3720b11352 · from src/sigma/capture/store.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

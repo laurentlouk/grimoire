@@ -2042,7 +2042,7 @@ const NO_RENDER = { kind: 'no-chrome', text: 'not rendered: run design.mjs rende
 /** The stories of an app's capture manifest, or why there are none. */
 function storiesOf(captureDir) {
   const file = join(captureDir, 'manifest.json')
-  if (!existsSync(file)) return `no capture at ${captureDir}: run sigma capture, or sigma recapture --preview --states <its states>, first`
+  if (!existsSync(file)) return `no capture at ${captureDir}: run sigma recapture --preview --states <its states>, or sigma capture --only <its states>, first`
   let raw
   try {
     raw = JSON.parse(readFileSync(file, 'utf8'))
@@ -2525,4 +2525,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exitCode = 2
     })
 }
-// grimoire build · sha256 918dd46eced5a1412c659f4c7734c0e1e6749a5875910a1fe4ae25d639ca3934 · body baab66205a6e839dc41ac2d802ef296500e0c6741442760dca931dbbbc2edb3e · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 d1caef1c371d9e4645cf9894c80688d105da4efa58d5acc3a9bba35267246fff · body 843a511e45a0943078cc81dc12096364135c96a346e6a98bf24af8b9a81e9721 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build

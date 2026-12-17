@@ -4,11 +4,11 @@
 
 import { AssetImageError } from '../asset-cdn.ts'
 import { readPngSize } from '../png.ts'
-import { byCodePoint, type CollectedTree, type FailureClass, type TreeNode } from '../types.ts'
+import { byCodePoint, type CollectedTree, type FailureClass, type Platform, type TreeNode } from '../types.ts'
 import { hasVisibleContent } from '../visible-content.ts'
 import { type MotionSpec, parseMotion } from './motion.ts'
 import { SettleTimeoutError, imageHash, settle } from './settle.ts'
-import type { CaptureDeps, CaptureStory, Collected, DeclaredParameters, StoryResult } from './types.ts'
+import type { CaptureDeps, CaptureStory, Collected, DeclaredParameters, QuarantineEntry, StoryResult } from './types.ts'
 
 /** The app did not answer a request in time. */
 export class TreeTimeoutError extends Error {
@@ -102,7 +102,39 @@ const FRUITLESS_RELAUNCHES = 3
  */
 const RELAUNCH_AGAIN_AFTER = 5
 
-const baseResult = (entry: CaptureStory, deps: CaptureDeps): Omit<StoryResult, 'status' | 'durationMs'> => ({
+/** Who quarantines a story that declares it is no still (`parameters.designCanvas.skip`): the story itself. */
+const SELF_QUARANTINED = 'story parameter designCanvas.skip'
+
+/**
+ * Whether a resumed run keeps a journalled result rather than take its story again: it is of the code
+ * `versionKey`, and either captured, or quarantined by the story itself, which says so in that same
+ * code (issue #305). One the quarantine file or a plan held is not kept for it: neither is part of
+ * the code version, so a story held no more is taken.
+ */
+export const keptOnResume = (result: StoryResult | null, versionKey: string): boolean =>
+  result !== null && result.versionKey === versionKey && (result.status === 'captured' || (result.status === 'quarantined' && result.quarantine?.owner === SELF_QUARANTINED))
+
+/**
+ * What a run has to do on a platform: the stories it keeps from the journal (`keptOnResume`, only when
+ * it resumes), and how many it leaves to take. A story held in quarantine (`quarantine`) is neither:
+ * it is journalled, never opened. With none left, the platform is complete.
+ */
+export const resumePlan = (input: Pick<CaptureDeps, 'stories' | 'versionKey' | 'resume' | 'again'> & { platform: Platform; quarantine: readonly Pick<QuarantineEntry, 'id'>[]; store: Pick<CaptureDeps['store'], 'read'> }): { kept: Set<string>; left: number } => {
+  const held = new Set(input.quarantine.map((entry) => entry.id))
+  const kept = new Set<string>()
+  let left = 0
+  for (const { id } of input.stories) {
+    if (held.has(id)) continue
+    if (input.resume && !input.again && keptOnResume(input.store.read(input.platform, id), input.versionKey)) kept.add(id)
+    else left += 1
+  }
+  return { kept, left }
+}
+
+/** Which platform and code a result is of. */
+type ResultOf = { versionKey: string; device: Pick<CaptureDeps['device'], 'platform'> }
+
+const baseResult = (entry: CaptureStory, deps: ResultOf): Omit<StoryResult, 'status' | 'durationMs'> => ({
   id: entry.id,
   title: entry.title,
   name: entry.name,
@@ -115,6 +147,20 @@ const baseResult = (entry: CaptureStory, deps: CaptureDeps): Omit<StoryResult, '
   failure: null,
   quarantine: null,
 })
+
+/** The result of a story the quarantine holds: never opened. */
+const heldResult = (entry: CaptureStory, hold: QuarantineEntry, deps: ResultOf): StoryResult => ({ ...baseResult(entry, deps), status: 'quarantined', durationMs: 0, quarantine: { reason: hold.reason, date: hold.date, owner: hold.owner } })
+
+/**
+ * Journals the stories the quarantine holds on a platform a resumed run has nothing left to take on
+ * (resumePlan): the run leaves its device alone, and its manifest still says what is held and why.
+ */
+export const journalHeld = (input: Pick<CaptureDeps, 'stories' | 'quarantine' | 'versionKey'> & { platform: Platform; store: Pick<CaptureDeps['store'], 'write'> }): void => {
+  for (const hold of input.quarantine) {
+    const entry = input.stories.find((story) => story.id === hold.id)
+    if (entry !== undefined) input.store.write(heldResult(entry, hold, { versionKey: input.versionKey, device: { platform: input.platform } }))
+  }
+}
 
 const failed = (entry: CaptureStory, deps: CaptureDeps, durationMs: number, failureClass: FailureClass, reason: string): StoryResult => ({
   ...baseResult(entry, deps),
@@ -184,7 +230,7 @@ const captureStory = async (entry: CaptureStory, deps: CaptureDeps, previous: St
         ...baseResult(entry, deps),
         status: 'quarantined',
         durationMs: 0,
-        quarantine: { reason, date: new Date(deps.now()).toISOString().slice(0, 10), owner: 'story parameter designCanvas.skip' },
+        quarantine: { reason, date: new Date(deps.now()).toISOString().slice(0, 10), owner: SELF_QUARANTINED },
       },
       motion,
     )
@@ -268,7 +314,7 @@ const MAX_FAILED_RETRIES_IN_A_ROW = 5
 
 /**
  * Captures every story on one device, in id order, journalling each result as it is made so a
- * stopped run resumes where it left off.
+ * stopped run resumes where it left off: the stories it took are kept (resumePlan), never opened again.
  *
  * A story that never renders can leave the app hung, so every story after it would time out too.
  * Once HUNG_AFTER stories in a row do not render, the app is relaunched and the last one captured
@@ -288,6 +334,9 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
   }
   const quarantined = new Map(deps.quarantine.map((held) => [held.id, held]))
   const stories = [...deps.stories].sort((a, b) => byCodePoint(a.id, b.id))
+  const plan = resumePlan({ ...deps, platform: deps.device.platform })
+  // Said once: a run of hundreds of stories that lists each one kept reads as a new capture.
+  if (plan.kept.size > 0) deps.onKept?.(plan.kept.size, plan.left)
 
   const results: StoryResult[] = []
   let silent = 0
@@ -346,12 +395,15 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
     const sameVersion = previous?.versionKey === deps.versionKey ? previous : null
     before.set(entry.id, sameVersion)
     const hold = quarantined.get(entry.id)
+    // Kept from the run that stopped: the story is not opened, so it says nothing of the app.
+    if (sameVersion !== null && plan.kept.has(entry.id)) {
+      results.push(sameVersion)
+      continue
+    }
 
     let result: StoryResult
     if (hold) {
-      result = { ...baseResult(entry, deps), status: 'quarantined', durationMs: 0, quarantine: { reason: hold.reason, date: hold.date, owner: hold.owner } }
-    } else if (deps.resume && !deps.again && sameVersion?.status === 'captured') {
-      result = sameVersion
+      result = heldResult(entry, hold, deps)
     } else {
       if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await relaunch(deps.recover)
       result = await captureStory(entry, deps, sameVersion)

@@ -49,7 +49,7 @@ Work in this order. Every `gh` call names its repository (`-R <owner>/<repo>`).
 
    4. **Commit it:** run the same command with `--write --commit`, and report its commit line. Pushing the hub is the owner's: never push it.
    5. **Not now:** write nothing. The refresh after the merge draws the canvas from main.
-   6. With the merge command, name the safety net: `sigma baseline --hub <hub> --refresh` on main after the merge.
+   6. With the merge command, name the safety net in one line: `sigma baseline --hub <hub> --refresh` on main after the merge. The owner runs it when they want. Never start it yourself, and never pass a Sigma command `--full`: only a person asks for a full capture.
 8. **After the merge,** the next step is `crystallize`, while the review threads are fresh.
 
 ## A stack of pull requests

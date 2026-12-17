@@ -474,3 +474,9 @@ export const someFiles = (files: readonly string[]): string => `${files.slice(0,
 
 /** A regular expression matching exactly these ids, for a capture's `--only`. */
 export const onlyPattern = (ids: readonly string[]): string => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`
+
+/** Whether a `--only` pattern names its ids one by one, as `onlyPattern` writes it: `^(?:a|b)$`, with no wildcard in it. */
+export const namesEachId = (pattern: string): boolean => {
+  const ids = /^\^\(\?:(.+)\)\$$/.exec(pattern)?.[1]
+  return ids !== undefined && !/[.*+?^${}()[\]\\]/.test(ids.replace(/\\[.*+?^${}()|[\]\\]/g, ''))
+}

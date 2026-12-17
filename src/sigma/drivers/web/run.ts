@@ -41,7 +41,7 @@ import { startDevServer } from './server.ts'
 import { type WebState, webPlanOf } from './states.ts'
 import { webTreeNode } from './tree.ts'
 
-export const WEB_CAPTURE_USAGE = 'usage: sigma capture --hub <dir> --app <app root> --config <web capture config> [--resume] [--again] [--only <regex>] [--out <dir>] [--yes]\n'
+export const WEB_CAPTURE_USAGE = 'usage: sigma capture --hub <dir> --app <app root> --config <web capture config> (--only <regex> | --full) [--resume] [--again] [--out <dir>] [--yes]\n'
 
 export type WebCaptureArgs = {
   app: string
@@ -49,6 +49,8 @@ export type WebCaptureArgs = {
   out: string | null
   /** A regular expression on state ids: only those are captured. */
   only: string | null
+  /** Every page captured: a person asked for it, in those words (full.ts). */
+  full: boolean
   resume: boolean
   again: boolean
   /** The owner's yes to download Chromium when it is missing. */
@@ -66,6 +68,7 @@ export const parseWebCaptureArgs = (argv: string[]): WebCaptureArgs & { hub: str
       config: { type: 'string' },
       out: { type: 'string' },
       only: { type: 'string' },
+      full: { type: 'boolean', default: false },
       resume: { type: 'boolean', default: false },
       again: { type: 'boolean', default: false },
       yes: { type: 'boolean', default: false },
@@ -78,6 +81,7 @@ export const parseWebCaptureArgs = (argv: string[]): WebCaptureArgs & { hub: str
   if (app === undefined) throw new Error('--app is required')
   if (config === undefined) throw new Error('--config is required')
   const only = values.only ?? null
+  if (only !== null && values.full) throw new Error('--full captures every page: it takes no --only')
   if (only !== null) {
     try {
       new RegExp(only)
@@ -85,7 +89,7 @@ export const parseWebCaptureArgs = (argv: string[]): WebCaptureArgs & { hub: str
       throw new Error(`--only is not a regular expression: ${only}`)
     }
   }
-  return { hub, app, config, out: values.out ?? null, only, resume: values.resume, again: values.again, yes: values.yes }
+  return { hub, app, config, out: values.out ?? null, only, full: values.full, resume: values.resume, again: values.again, yes: values.yes }
 }
 
 /** Who quarantines a page that is not captured, as the manifest says. */
@@ -226,6 +230,10 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
           now: () => Date.now(),
           resume: args.resume,
           again: args.again,
+          onKept: (kept, left) => {
+            done += kept
+            log(`web: ${kept} ${kept === 1 ? 'state' : 'states'} at ${viewport.width}x${viewport.height} kept from the capture of this code that stopped, ${left} left to take`)
+          },
           onProgress: (result) => {
             done += 1
             log(`[${done}/${total}] web ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`)

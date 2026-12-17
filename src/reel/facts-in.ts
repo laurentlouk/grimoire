@@ -358,7 +358,7 @@ async function inVariantScreens(v: InV, variant: InVariant, ctx: { hub: string |
     const board = readJsonObject(boardFile)
     const from = shownPath(boardFile, ctx.root)
     if (board === null) {
-      note('no-screens', `${app.name}: no screens`, { missing: `no board at ${from}: run sigma capture in the worktree first` })
+      note('no-screens', `${app.name}: no screens`, { missing: `no board at ${from}: run sigma recapture --preview in the worktree first` })
       continue
     }
     const stories = (Array.isArray(board.stories) ? board.stories : []).map(sigmaObject).filter((s): s is Json => s !== null)

@@ -13,8 +13,9 @@
 //     whose code shows nothing of it (reach-names.ts): new states are captured, and those the code no
 //     longer declares leave.
 //  3. Those states alone are captured, on the platform the canvas is drawn from. An update never
-//     captures an app whole by itself: a changed file nothing ties to a state (a Babel config, say)
-//     stops it, named, until `--accept` says it changes no drawing, or `sigma init` takes the app whole.
+//     captures an app whole (full.ts): a changed file nothing ties to a state (a Babel config, say)
+//     stops it, named, until `--accept` says it changes no drawing; so does a change every story shows.
+//     Past those, only a person can ask for the app whole, with `sigma init --full`.
 //     A file where only the app's version changed is noted, and stops nothing.
 //  4. The canvas is drawn again (rewrite.ts): a state whose tree did not change keeps its drawing to the
 //     byte; one whose colour, text, image or place changed is corrected with no model, and checked
@@ -33,7 +34,8 @@ import { selectAgainstBaseline, selectionNotes } from '../gate/against.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { changesSince, repoState, textAt } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, resetForSelection, resumes } from '../gate/resume.ts'
-import { hubApp, readHub, type HubApp } from '../hub.ts'
+import { sigmaCommand, whyEvery } from '../full.ts'
+import { hubApp, readHub, type Hub, type HubApp } from '../hub.ts'
 import { someFiles, type RecaptureSelection } from '../reach.ts'
 import { captureSelection, recaptureRecordFile, restampCapture, untaken } from '../recapture.ts'
 import { byCodePoint } from '../types.ts'
@@ -56,6 +58,8 @@ export type UpdatedApp =
   | { name: string; current: string }
   /** Files that may change what renders and that no state is tied to: nothing was captured. */
   | { name: string; stopped: string[]; from: string; to: string }
+  /** Every story of the canvas shows the change, made in the files `every` names: nothing was captured. */
+  | { name: string; every: string[]; from: string; to: string }
   | ({ name: string; planned: true; from: string; to: string; keepsTrees?: true } & UpdateStates)
   | ({ name: string; from: string; to: string; canvas: Exclude<CanvasRewrite, { skipped: string }> } & UpdateStates)
 
@@ -138,7 +142,7 @@ const folderWaitOf = (options: UpdateOptions): { wait?: number } => (options.fol
  * capture folder, when it still holds them: why it cannot, or null once they are kept. A dry run writes nothing.
  */
 async function keepTrees(app: HubApp, design: string, options: UpdateOptions): Promise<string | null> {
-  const again = `Run sigma init --app ${app.name} once: it captures the app whole, keeps every drawing whose tree did not change, and every update after it starts from there`
+  const again = `It needs sigma init --app ${app.name} --full once, a full capture only a person can ask for: it keeps every drawing whose tree did not change, and every update after it starts from there`
   let held: CanvasRewrite
   try {
     held = (await canvasChanges(app, design, { fetch: updateFetch(options), write: false })).rewrite
@@ -165,7 +169,7 @@ function bringAssets(from: string, captureDir: string): void {
 }
 
 /** Updates one app: what the code changed since its canvas is captured, and its canvas drawn again there. */
-async function updateApp(app: HubApp, hub: { hub: string; design: string }, checked: { record: CanvasRecord; head: string }, options: UpdateOptions, notes: string[]): Promise<UpdatedApp> {
+async function updateApp(app: HubApp, hub: Hub, checked: { record: CanvasRecord; head: string }, options: UpdateOptions, notes: string[]): Promise<UpdatedApp> {
   const { log } = options
   const { record, head: to } = checked
   const dir = designDirOf(hub.design, app.name)
@@ -188,7 +192,7 @@ async function updateApp(app: HubApp, hub: { hub: string; design: string }, chec
     const against = await selectAgainstBaseline(app, hub.hub, { dir: base, commit: from, manifest }, { byName: true })
     if (against.selection === null) return { name: app.name, skipped: `git cannot compare ${app.name} with ${from.slice(0, 7)}, which its canvas stands for` }
     const accepted = new Set(options.accept)
-    const unaccounted = (against.mode === 'whole' ? against.unaccounted : []).filter((file) => !accepted.has(file))
+    const unaccounted = (against.mode === 'undecided' ? against.unaccounted : []).filter((file) => !accepted.has(file))
     const versions = unaccounted.filter((file) => onlyVersionChanged(file, textAt(app.root, from, file), existsSync(path.join(app.root, file)) ? readFileSync(path.join(app.root, file), 'utf8') : null))
     if (versions.length > 0) notes.push(`${app.name}: only the app's version changed in ${someFiles(versions)}: no state is captured for it. One that shows the version keeps the old one until its own code changes, or sigma init --only <state>`)
     const stopped = unaccounted.filter((file) => !versions.includes(file))
@@ -202,6 +206,8 @@ async function updateApp(app: HubApp, hub: { hub: string; design: string }, chec
       gone: [...against.selection.gone, ...orphans.map((id) => ({ id, platforms: [record.platform], via: [] }))].sort((a, b) => byCodePoint(a.id, b.id)),
       unmapped: against.selection.unmapped.filter((id) => declared.has(id)),
     }
+    const every = whyEvery(selection, manifest, hub.preview.max)
+    if (every?.kind === 'every') return { name: app.name, every: every.via, from, to }
     const states: UpdateStates = {
       captured: selection.states.filter((state) => state.added !== true).map((state) => state.id),
       added: selection.states.filter((state) => state.added === true).map((state) => state.id),
@@ -286,8 +292,9 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateReport> {
   return { status: 'done', message: '', apps: entries, notes }
 }
 
-/** What `sigma update` prints: per app, what it captured, what it corrected, and what is left to draw. */
-export function formatUpdate(report: UpdateReport): string {
+/** What `sigma update` prints: per app, what it captured, what it corrected, and what is left to draw. `hub`: for the command a stop names. */
+export function formatUpdate(report: UpdateReport, hub: string): string {
+  const whole = (app: string): string => `only a person can ask for a full capture: ${sigmaCommand(['init', '--hub', hub, '--app', app, '--full'])}`
   const counted = (n: number, what: string): string[] => (n === 0 ? [] : [`${n} ${what}`])
   const statesLine = (app: UpdateStates, again: string): string => {
     const parts = [...counted(app.captured.length, again), ...counted(app.added.length, 'new'), ...counted(app.gone.length, 'gone')]
@@ -298,7 +305,8 @@ export function formatUpdate(report: UpdateReport): string {
       if ('skipped' in app) return [`${app.name}: skipped: ${app.skipped}`]
       if ('failed' in app) return [app.failed]
       if ('current' in app) return [`${app.name}: its canvas stands for main's ${app.current.slice(0, 7)} already: nothing to update`]
-      if ('stopped' in app) return [`${app.name}: stopped before capturing: main changed ${app.stopped.join(', ')} since ${app.from.slice(0, 7)}, which no state is tied to and which may change what renders. Read ${app.stopped.length === 1 ? 'it' : 'them'}: if no drawing changes, run again with --accept ${app.stopped.join(',')}; else sigma init takes the app whole`]
+      if ('stopped' in app) return [`${app.name}: stopped before capturing: main changed ${app.stopped.join(', ')} since ${app.from.slice(0, 7)}, which no state is tied to and which may change what renders. Read ${app.stopped.length === 1 ? 'it' : 'them'}: if no drawing changes, run again with --accept ${app.stopped.join(',')}; else ${whole(app.name)}`]
+      if ('every' in app) return [`${app.name}: stopped before capturing: every story shows what main changed since ${app.from.slice(0, 7)}${app.every.length === 0 ? '' : `, through ${app.every.join(', ')}`}: ${whole(app.name)}`]
       const span = `${app.from.slice(0, 7)} to ${app.to.slice(0, 7)}`
       if ('planned' in app) return [app.keepsTrees === true ? `${app.name}: would keep the trees its canvas was drawn from beside it, then update it from ${span}` : `${app.name}: would update from ${span}: ${statesLine(app, 'to capture again')}`, ...([['again', app.captured], ['new', app.added], ['gone', app.gone]] as const).flatMap(([what, ids]) => (ids.length === 0 ? [] : [`  ${what}: ${ids.join(', ')}`]))]
       return [`${app.name}: updated from ${span}: ${statesLine(app, 'captured again')}`, `${app.name}: canvas: ${app.canvas.changed.length === 0 ? 'no drawing changed' : `changed: ${app.canvas.changed.join(', ')}`}; ${rewriteLine(app.canvas)}`]

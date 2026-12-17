@@ -21,6 +21,17 @@ What it does, each in a section below:
 
 The plan is `docs/plans/2026-12-04-sigma-plan.md`. The plugin root is the directory two levels above this `SKILL.md`.
 
+## A full capture: only when a person asks for it
+
+A full capture takes every story of an app. On a large app it takes an hour per platform, holds the simulators and slows the machine. The owner's rule (2026-12-17): Sigma never does it by itself.
+
+- **Never pass `--full` on your own.** Not to get a stamp, not to bring a stale baseline up to date, not as a follow-up. Pass it only when a person asked for a full capture, in those words.
+- **Without `--full`, a command that would take every story stops.** It captures nothing. It says how many stories, about how long, and the command to type. `capture`, `init`, `gate`, `baseline --refresh`, `recapture` and `views --capture` do this. `update` never takes every story.
+- **A list of every story is a full capture too.** Never get round the stop with an `--only` that names or matches them all.
+- **When a command stops, do first what needs no full capture.** Read the files it names, and pass `--accept` for those that draw nothing. Then tell the person what is left: the count, the time and the command. Wait for their answer.
+- **A change that reaches every story counts as a full capture:** a token file, Storybook's preview. A board of at most `sigma.preview.max` stories (12 by default) does not.
+- **Say a stale baseline in one line, and leave it.** The person decides when to run `sigma baseline --refresh`.
+
 ## Set up, and update
 
 ```sh
@@ -39,7 +50,7 @@ node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] --status [--json]   # where each app stands, and its next step; nothing is written
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> --dry-run    # the capture's plan; nothing is captured or written
-node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--only <state>[,<state>…]] [--platform ios|android] [--resume] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] (--full | --only <state>[,<state>…]) [--platform ios|android] [--resume] [--lock-wait <seconds>]
 ```
 
 Run it after setup, once per hub. Its specs are `docs/specs/2026-12-10-sigma-canvas-design.md` and `docs/specs/2026-12-11-sigma-init-to-the-end-design.md` in the plugin.
@@ -51,7 +62,7 @@ When the owner asks for init, the session runs every step, in this order, until 
 1. **Read the status:** `sigma init --status --json`. Each app names its `next` step, and its numbers: the frames to draw, the agents and the tokens they cost, the copies, each document's publish state, the pictures kept.
 2. **Show the owner the estimate** before the first draw: the frames, the agents and the tokens, per app. Go on at their word.
 3. **Run the app's next step,** then read the status again:
-   - `init`: `sigma init --app <name>`. With no canvas yet, it captures the app whole. When frames left to draw have no brief, `--only <those states>` captures them alone.
+   - `init`: with no canvas yet, the app needs one full capture. Run `sigma init --app <name>`: it prints how many stories and about how long, and captures nothing. Show that to the owner. Add `--full` only once they ask for the full capture. When frames left to draw have no brief, `--only <those states>` captures them alone.
    - `update`: the app's code moved on since the commit the canvas stands for. `sigma update --app <name>` captures only what changed and corrects it in place (see "Update", below).
    - `draw`: the draw workflow (below).
    - `twins`: `sigma twins --app <name>`.
@@ -112,12 +123,12 @@ node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> --app <name> --reco
 6. **Read every file you did not write before you send it,** as the publish tools ask. Pictures and fonts go as files, never as uploads: the previews link them by path.
 
 - **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state the canvas holds is carried through as it was drawn, from the tree the capture folder's journal keeps of it, whatever code that capture was taken from.
-  - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`, or run init whole.
+  - A state of the canvas the journal holds no captured tree of cannot be carried through. Init then refuses before it captures, and names those states: add them to `--only`. Else it takes a full init, which only the owner can ask for.
   - On a web app, name pages: a component's variant is drawn from its page, never captured itself, and is carried with the pages.
 - **`--platform ios|android`** captures a React Native app on that platform alone. The canvas is drawn from one platform: without it, init captures both and draws from the first that captured a state, iOS before Android. Use it when the app's two platforms draw the same design. A web app is captured in Chromium whatever it says.
 
 - **It needs main with a clean tree.** An app on another branch, or with uncommitted changes, is skipped with why.
-- **It captures each app whole once,** under the gate's lock: a React Native app on its devices, a web app in Chromium.
+- **With `--full`, it captures each app whole,** once, under the gate's lock: a React Native app on its devices, a web app in Chromium.
   - A web app with no Chromium is skipped, naming `sigma install-browser`. Ask the owner before that download (see "Capture a web app").
 - **It writes `<design>/<app>/`** in the hub: the `design` folder of the `sigma` block, `sigma/design` by default.
   - `system/project/`: the Design System. Tokens from the app's look, one component per catalog component, its stories as variants, grouped by level then folder. It is synced from code: its page is read-only.
@@ -158,7 +169,7 @@ node <plugin root>/tools/sigma/sigma.mjs publish --hub <hub> --app <name> --reco
 - **Each image the app loads from its asset CDN is copied into the system,** once per content, as `assets/cdn/<hash>.<ext>`: a canvas loads no image from another host. Init fetches only the CDN host the capture config names. An image it cannot copy (another host, a failed fetch, past 8 MB) is a picture slot: the brief says why, and it is listed in the report and under `missingImages` in `sigma.json`.
 - **Past 40 pages or 512 files,** folders merge into their parent, then a page shares one artboard. The report says which.
 - **It prints the size report:** the files and bytes written, against the pictures the capture took. Then it deletes those pictures, but the screenshots the briefs name. Those wait for the model pass, until `sigma init --cleanup`: they are listed in `draw/pictures.json`, with the screenshots a recapture, `sigma canvas --pr` or a refresh brings.
-- **Files are written whole or not at all.** A capture that stops keeps its pictures: run init again with `--resume`.
+- **Files are written whole or not at all.** A capture that stops keeps its pictures: run the same command again with `--resume`.
 - **Commit the design folder.** Setup stops when git ignores it, naming the rule: remove the rule, or set another `design` folder.
 
 ### Update: only what changed, corrected in place
@@ -179,12 +190,13 @@ It brings each app's canvas to its code on main. Its spec is `docs/specs/2026-12
 5. **It records the commit the canvas stands for,** changed or not. Then read the status: `draw` when a frame is left, else `publish`, which sends only the files that changed.
 
 - **It needs main with a clean tree,** as init does. For work in progress, use `sigma recapture`.
-- **It never captures an app whole by itself.** It stops before any capture when main changed a file tied to no state that may still change what renders (`babel.config.js`, a dependency in `package.json`), and names it. Read the file:
+- **It never captures an app whole.** It stops before any capture when main changed a file tied to no state that may still change what renders (`babel.config.js`, a dependency in `package.json`), and names it. Read the file:
   - it changes no drawing: run again with `--accept <file>`;
-  - it may change any: tell the owner, then run `sigma init` on the app.
+  - it may change any: tell the owner. Only they can ask for `sigma init --full`.
+  - It also stops when every story shows the change. That too is the owner's to ask for.
   - A version bump alone stops nothing: a note says so.
 - **A capture that stops changes nothing on the canvas.** Run the update again: it goes on from the states it took.
-- **A canvas written before 0.126.0 keeps no trees.** Its first update writes them, when the capture folder still holds those it was drawn from. Else it says to run `sigma init` once; drawings whose tree did not change are kept.
+- **A canvas written before 0.126.0 keeps no trees.** Its first update writes them, when the capture folder still holds those it was drawn from. Else it says the app needs `sigma init --full` once, on the owner's word; drawings whose tree did not change are kept.
 - **It commits nothing.** Commit the design folder when the chain says `done`.
 
 Exit codes: `0` when every app was updated or already current, `1` when one was skipped, stopped or failed, `2` on a bad call.
@@ -231,12 +243,13 @@ A canvas draws each screen at the pinned simulator's size. A **view** is one mor
 
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] [--json]                  # per view, the screens to capture, to write, and failed; nothing is written
-node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --capture <view> [--only <state>[,<state>…]] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --capture <view> [--only <state>[,<state>…] | --full] [--lock-wait <seconds>]
 node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --write                   # the captured ones written into the canvas, each beside its screen
 ```
 
 1. **Draw the screens first.** A view's brief starts from its screen's drawing (`seed.html`), so the sizes stay one design.
 2. **Set the posture, then capture that view.** No command of Xcode folds a simulator. Use the desktop app's simulator tool (`set_posture`) when the session has it. Else ask the owner to fold it in the Simulator. A capture whose lit screen is not the view's is refused before it starts, with both sizes.
+   - Every screen at once is a full capture of that view. It stops, and says how many screens and about how long: show that to the owner. Add `--full` only once they ask for it. What a capture that stopped left is taken with no flag.
 3. **Do the same for each other view,** one at a time: they share the simulator and Metro.
 4. **Write them:** `sigma views --write`. It refuses when the app's own screens would change too: run `sigma update` first.
 5. **Draw their frames** with the draw workflow, as any other.
@@ -283,10 +296,11 @@ node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --writ
 ## Capture a React Native app
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --config <capture config> [--platform ios|android|both] [--source stories|routes|all]
+node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --config <capture config> (--only <regex> | --full) [--platform ios|android|both] [--source stories|routes|all] [--resume] [--again]
 ```
 
-- **Every Storybook story** is captured on the pinned simulator and emulator, through Metro started with Sigma's runtime.
+- **The Storybook stories `--only` matches** are captured on the pinned simulator and emulator, through Metro started with Sigma's runtime. `--full` takes every story, and only a person asks for it (above). So does an `--only` that matches them all.
+- **`--resume` goes on from a capture that stopped.** It keeps each story taken from the same code: captured, or quarantined by its own `parameters.designCanvas.skip`. It says once how many it kept. A platform with none left is not touched. `--again` takes every story it is asked for again.
 - **The app's own routes** are captured too when the capture config has a `routes` block (`--source routes` for them alone). Metro runs the app's normal root, Storybook off, its data seams pointed at Sigma's fixture server. Each state is a cold app: prepared by the hub's project module (`routes.project`, its `prepare(values)`), then its route opened by deep link.
   - **A route is captured once per route scenario that names it** (`routes.scenarios`: the routes, their segments' values, the `prepare` values). Setup drafts one `default` scenario with the routes no story renders.
   - **A route that needs a session** needs a scenario whose `prepare` the project module turns into one. Without it the app goes to sign-in, and the state fails as `redirected`.
@@ -308,7 +322,7 @@ A web app's capture config says `"platform": "web"`. `sigma setup` drafts one fo
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs install-browser          # says what it would download, and where
 node <plugin root>/tools/sigma/sigma.mjs install-browser --yes    # only after the user said yes (~250 MB)
-node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --config <web capture config>
+node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --config <web capture config> (--only <regex> | --full)
 node <plugin root>/tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config>
 ```
 
@@ -385,16 +399,16 @@ For work in progress, on any branch, with before and after. To bring the canvas 
 
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs states --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]     # as JSON
-node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]
+node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>] | --full] [--baseline <hub>] [--dry-run]
 ```
 
 - **The changed files** differ from `--since` (default `HEAD`: the uncommitted ones), new files included. `--files a,b` names them instead.
 - **The states captured again** are those whose imports reach a changed file:
   - a story through its stories file and Storybook's preview;
   - a page through its page file and every layout above it;
-  - every state, for a token file (the Tailwind config, a theme stylesheet).
+  - every state, for a token file (the Tailwind config, a theme stylesheet). That is a full capture, so the recapture stops. Use `--preview` to show what changes first.
 - **The others keep their capture.** Out of the change's reach, they are carried into the new code version.
-- **A warning names a changed file that reaches no state but may still change what renders** (`package.json`, a config). The others' capture may then be stale: capture the app whole, or run the gate.
+- **A warning names a changed file that reaches no state but may still change what renders** (`package.json`, a config). The others' capture may then be stale. Read the file. If it may change every screen, tell the owner.
 - **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt. The changes canvas and the review video show before and after: the board does not.
 - **With no capture folder,** it starts from the trees the app's canvas keeps in git.
 - **Changed means the tree changed,** never the pixels. A state changed when its tree hash differs: the tree, plus the bytes of each bundled image, font and asset CDN image it names. So an image replaced under the same name counts.
@@ -412,7 +426,7 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
   - They never go into the baseline. What an older Sigma set aside under `features/` is deleted on the next capture or refresh.
 - **A failed capture records nothing.** Its exit code is the run's.
 - **A React Native recapture runs on the devices.** Never start one while another capture is running on the simulators.
-- **`--platform`** captures one platform only. What the change reached on the others is stale: it keeps its old capture, off the new board, until a whole capture or the gate takes it.
+- **`--platform`** captures one platform only. What the change reached on the others is stale: it keeps its old capture, off the new board, until the gate takes it.
 - **`--baseline <hub>`** starts each app's board from main's baseline, as that hub recorded it. This is for a worktree whose capture folder is empty, such as a prototype's.
   - Before is main's, and the record names the baseline.
   - `states` and `--dry-run` read the baseline where it is, and write nothing.
@@ -430,7 +444,7 @@ A recapture takes every state a change reaches, on both platforms: for a shared 
 - **The catalog is rebuilt from the code first,** without a device, so a new component is placed. If it cannot be rebuilt (a type error), the preview uses file reach, and says why.
 - **One platform:** `--platform`, else the hub's `sigma.preview.platform` (`ios` by default). A web app's is the web.
 - **The cap:** the hub's `sigma.preview.max` (12 by default). The JSON lists the rest under `left`, each with why: the gate checks it before merge.
-- **What it reached and did not capture** (past the cap, the other platform) is `stale`: off the new board, as with `--platform`. For a shared component that is most of the working board, until the gate or a whole capture. Main's baseline is untouched.
+- **What it reached and did not capture** (past the cap, the other platform) is `stale`: off the new board, as with `--platform`. For a shared component that is most of the working board, until the gate. Main's baseline is untouched.
 - **For** a design's pictures, the factory, the videos, and designed beside built. Never for the gate.
 
 ```json
@@ -446,17 +460,18 @@ A recapture takes every state a change reaches, on both platforms: for a shared 
 ## The gate: a UI PR's board against main
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs baseline --hub <hub> [--app <name>] [--ref main] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]]]
-node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]]
+node <plugin root>/tools/sigma/sigma.mjs baseline --hub <hub> [--app <name>] [--ref main] [--refresh [--lock-wait <seconds>] [--accept <file>[,<file>…]] [--full]]
+node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]... [--accept <file>[,<file>…]] [--full]
 ```
 
-1. **Record main's baseline once.** On main, capture and build each app, then run `baseline`. It refuses a repo not on main, and a board not captured from main's commit.
+1. **Record main's baseline once.** It takes one full capture of each app, on the owner's word. On main, capture with `--full`, build, then run `baseline`. It refuses a repo not on main, and a board not captured from main's commit.
    - The baseline keeps the trees and each state's tree hash (`tree-hashes.json`), read with main's bytes. It keeps no picture and no clip.
-   - **After each merge, refresh it** with `baseline --refresh`, on main with a clean tree. It captures again only what main changed since the baseline, then records main's HEAD. It takes the gate's lock, so pass `--lock-wait`.
+   - **A merge leaves the baseline behind main.** Say so in one line. The owner decides when to run `baseline --refresh`, on main with a clean tree: never start it as a follow-up of your own.
+   - **The refresh takes again only what main changed** since the baseline's commit. It reuses the rest, then records main's HEAD. It takes the gate's lock, so pass `--lock-wait`.
    - A baseline already at main's HEAD is left as it is. A merge that reaches no state captures nothing.
-   - It captures the app whole only when reach cannot decide, and says why, as the gate does. `--accept` takes the same files as the gate's, once merged.
+   - **It never captures the app whole by itself.** When it cannot tell what main's change reaches, or the change reaches every story, it captures nothing and leaves the baseline where it is. It says why, as the gate does. `--accept` takes the same files as the gate's, once merged.
    - A state it captured that ends failed is recorded failed, with a note naming it and why. The next gate has no before for it. The canvas drops its artboard and notes the failure in its place.
-   - After a change to the hub's capture config or quarantine file, capture main whole and record the baseline again: no reach sees those.
+   - No reach sees a change to the hub's capture config or quarantine file. Main then needs a full capture: tell the owner, whose command is `baseline --refresh --full`.
    - **It is the canvas's safety net** (see "Commit the canvas", below). It draws each app's canvas again from main's baseline, by tree hash, then commits what changed in the hub, once.
    - **It deletes the pictures of each done feature.** How "done" is decided:
      - **With gh (preferred):** a branch is done when its latest PR is merged or closed (`gh pr list --state all --head <branch>`, run in the app repo). A squash-merged branch you kept counts. An open PR, or a branch with no PR, is kept.
@@ -472,11 +487,16 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - With a baseline, only the states the PR reaches are captured again. The others stand as main's.
    - The PR's change is read from where its branch last left main, not from the baseline's commit. Main may have moved on since its baseline, or the branch may have left it before: what main changed in between is not the PR's. It keeps main's capture, and a note names the two commits: refresh the baseline on main, or merge main into the branch.
    - Added, deleted and renamed files count as modified ones do. A new story or route is captured as new. A state whose story or route the PR removes is dropped, and recorded removed with its before. A test or a doc reaches nothing and costs nothing.
-   - The PR is captured whole only when it changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count. The gate notes why.
-   - **Read each file it names before an hour per platform goes on it.** One that draws nothing, `--accept <file>[,<file>…]` names: the gate captures only what the PR reaches, and notes each file accepted. For example a route no state captures (a screen kept on its stories) and what only that route imports, or native code that draws nothing (a speech module's Swift and Kotlin, a Rust library): the capture runs the binary already installed, which holds none of it.
+   - **The gate never captures the PR whole by itself.** It stops before any capture, with no stamp, in four cases:
+     - the PR changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count;
+     - the PR reaches every story;
+     - git cannot compare with the baseline's commit: run `git fetch`, then the gate again;
+     - there is no baseline.
+   - **Read each file it names.** One that draws nothing, `--accept <file>[,<file>…]` names: the gate captures only what the PR reaches, and notes each file accepted. For example a route no state captures (a screen kept on its stories) and what only that route imports, or native code that draws nothing (a speech module's Swift and Kotlin, a Rust library): the capture runs the binary already installed, which holds none of it.
      - Never accept a root layout, a provider, a font, a config the bundler reads, a dependency, or a native view: each may change every state. Name an accepted file in the PR body, with why.
      - An `--accept` that no change needed is noted.
-   - Without a baseline the PR is captured whole, with no record of before and after.
+     - For a file that may change every state, tell the person. A full capture is theirs to ask for.
+   - With `--full`, which a person asked for, the PR is captured whole. Without a baseline it has no record of before and after.
    - A capture that stops (the app stopped answering on a loaded machine) is resumed once before the gate fails. A gate run again on the same code resumes it rather than starting over, unless the capture config changed. A story that timed out is captured once more at the end of the run, on its own.
    - **A state the gate captured that ends failed fails the gate,** after the end-of-run retry. It names each state and why, and writes no stamp: nobody could review that screen.
    - **A state the PR reaches that the capture does not find fails the gate the same way,** named `missing`. A new story the capture does not take counts too. The board shows it missing. A story is named "not in the capture's story index or not taken"; a state the code declares as a route's or a page, "not taken".
@@ -512,7 +532,7 @@ node <plugin root>/tools/sigma/sigma.mjs canvas --hub <hub> --pr <branch or comm
 - **`--write`** draws those states from the gate's capture and writes only the files whose bytes differ. No capture runs.
 - **`--commit`** makes one local commit in the hub: `sigma: canvas of <app> at <sha7> (<branch>)`. It stages only the apps' design folders. It refuses, writing nothing, when the hub has other staged changes. A hub in no git repository is written, not committed, and it says so.
 - **Pushing is the owner's.** Nothing here pushes.
-- **`sigma baseline --refresh` after a merge is the safety net.** It draws the canvas from main by tree hash. What main changed is corrected in place, or left to draw when it cannot be. A PR committed with a yes and then closed unmerged gets main's bytes back, what the model drew included, from the hub's history. One commit names each app's main commit, and none is made when nothing changed.
+- **`sigma baseline --refresh` after a merge is the safety net,** when the owner runs it. It draws the canvas from main by tree hash. What main changed is corrected in place, or left to draw when it cannot be. A PR committed with a yes and then closed unmerged gets main's bytes back, what the model drew included, from the hub's history. One commit names each app's main commit, and none is made when nothing changed.
 
 Exit codes of `canvas`: `0` when every app was measured, `1` when one was skipped, had no gate capture, or the commit was refused, `2` on a bad call.
 

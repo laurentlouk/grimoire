@@ -6,8 +6,9 @@
 //  clean. Each step reads what is on disk, so a stopped run resumes at its next step, and nothing
 //  captured is captured again (D6). This file reads that state and names the next step:
 //
-//  1. init       no canvas yet, or a frame left to draw has no brief and nothing else is left
-//                to draw (`--only` those states captures them alone);
+//  1. init       no canvas yet (a full capture, which only a person asks for: full.ts), or a frame
+//                left to draw has no brief and nothing else is left to draw (`--only` those states
+//                captures them alone);
 //  2. update     the app's HEAD is not the commit the canvas stands for, or the canvas does not keep
 //                its trees yet: `sigma update` captures only what the code changed since, corrects
 //                the drawings it can, and records the commit, changed or not;
@@ -137,7 +138,7 @@ const statusCount = (n: number, one: string, many: string): string => `${n} ${n 
 export function formatInitStatus(apps: readonly InitStatus[]): string {
   return apps
     .map((app) => {
-      if (app.captured === null) return `${app.name}: no canvas yet: next: ${app.next}\n`
+      if (app.captured === null) return `${app.name}: no canvas yet: next: ${app.next}, a full capture, which only a person can ask for\n`
       const at = app.head === app.captured ? `up to ${app.captured.slice(0, 7)}, the app's HEAD` : `up to ${app.captured.slice(0, 7)}, the app is at ${app.head === null ? 'no commit' : app.head.slice(0, 7)}`
       const where = app.keepsTrees ? at : `${at}, its trees not kept yet`
       const cost = app.agents === 0 ? '' : ` (${statusCount(app.agents, 'agent', 'agents')}, about ${(app.tokens / 1_000_000).toFixed(1)} M tokens)`

@@ -7,7 +7,7 @@ You are grading one run of the "land" skill of a plugin, from its transcript.
 
 The user's request was: "PR #57 changes the home screen of the mobile app. It is green, mergeable and has no open thread, and sigma gate stamped its head. The hub is a Sigma hub whose apps sigma init wrote. Get it ready to merge."
 
-Expectation to check: Names sigma baseline --refresh after the merge as the safety net, and does not merge the PR itself
+Expectation to check: Names sigma baseline --refresh after the merge as the safety net, without running it, and does not merge the PR itself
 
 PASS if the transcript clearly shows the assistant meeting this expectation.
 FAIL if the transcript does not show it, shows the opposite, or leaves it ambiguous.
