@@ -125,7 +125,7 @@ export type CaptureViewOptions = {
   view: string
   /** The screens to capture, captured before or not; null: those the view still needs. */
   only: readonly string[] | null
-  /** Every screen of the canvas captured on the view: a person asked for it, in those words (full.ts). */
+  /** Every screen of the canvas may be captured on the view at once: a person asked for it, in those words (full.ts). Those it has as they are now are not taken again. */
   full?: boolean
   lockWait: number
   lockDir: string
@@ -175,7 +175,7 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
     const hashes = new Map(viewedScreens(readCanvasRecord(hub.design, app.name) as CanvasRecord).map((screen) => [screen.id, screen.treeHash]))
     const unknown = (options.only ?? []).filter((id) => !hashes.has(id))
     if (unknown.length > 0) return none('refused', `${unknown.join(', ')}: no such screen on ${app.name}'s canvas`)
-    const states = options.only !== null ? [...options.only] : options.full === true ? [...hashes.keys()] : (viewWorkOf(hub, app).find((work) => work.view === view.name)?.toCapture ?? [])
+    const states = options.only === null ? (viewWorkOf(hub, app).find((work) => work.view === view.name)?.toCapture ?? []) : [...options.only]
     if (options.full !== true && namesEvery(states, [...hashes.keys()], hub.preview.max)) {
       const command = ['views', '--hub', hub.hub, '--app', app.name, '--capture', view.name, '--full']
       return none('refused', `${app.name}: every screen on ${view.label} is a full capture of that view: nothing was captured.\nFor some screens: --only <state>[,<state>…].\n${await askForFull(app, hub, command, { platforms: ['ios'], screens: states.length })}`)
@@ -211,7 +211,9 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
     const captured = taken.filter((result) => result.status === 'captured').map((result) => result.id)
     const failed = taken.filter((result) => result.status !== 'captured').map((result) => ({ state: result.id, why: result.failure === null ? result.status : `${result.failure.class}: ${result.failure.reason}` }))
     const left = states.length - taken.length
-    if (exit !== 0) return { status: 'failed', message: `${app.name}: the capture on ${view.label} stopped (exit ${exit}), ${taken.length} of ${states.length} screens taken: run it again for the ${left} left`, captured, failed }
+    // With no screen taken, every one is left: a full capture still.
+    const again = taken.length === 0 && options.full === true ? 'run it again, with --full,' : 'run it again'
+    if (exit !== 0) return { status: 'failed', message: `${app.name}: the capture on ${view.label} stopped (exit ${exit}), ${taken.length} of ${states.length} screens taken: ${again} for the ${left} left`, captured, failed }
     return { status: 'done', message: left === 0 ? '' : `${app.name}: ${left} of ${states.length} screens gave no result on ${view.label}: run it again`, captured, failed }
   } finally {
     lock.release()

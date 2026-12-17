@@ -116,8 +116,8 @@ async function statesIn(app: HubApp, hubDir: string, { source = 'all' }: FullSco
   }
 }
 
-/** The ids of every state an app's code declares; none when it cannot be read. */
-export const declaredIds = async (app: HubApp, hubDir: string): Promise<string[]> => ((await statesIn(app, hubDir, {})) ?? []).map((state) => state.id)
+/** The ids of every state an app's code declares, for a list to be held against before it is captured; none when the code cannot be read. */
+export const declaredIds = async (app: HubApp, hubDir: string): Promise<string[]> => ((await statesIn(app, hubDir, {}, true)) ?? []).map((state) => state.id)
 
 /** What a full capture of an app takes, in words: `1086 stories on ios and android, about 2 h`; with no count when its code cannot be read. */
 export async function fullSize(app: HubApp, hub: { hub: string; out: string }, scope: FullScope = {}): Promise<string> {

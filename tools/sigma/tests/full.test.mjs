@@ -3,8 +3,8 @@
 // it, saying how many stories, about how long, and the command. And a capture that is resumed touches
 // no device of a platform it finished (issue #305).
 //   Run:  node tools/sigma/tests/full.test.mjs
-// No device, no Metro: a capture that did start would fail on the fixture app, which has no Expo; the
-// resumed run has a Metro, an `xcrun` and an `adb` of its own, first in its PATH.
+// No device, no Metro: every command runs with an `xcrun`, an `adb` and an `npx` that fail, first in its
+// PATH, so one that went too far reaches nothing real. The resumed run has its own.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -21,10 +21,19 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..',
 const PILL = 'components/atoms/pill/pill.tsx'
 const AT = new Date('2026-12-17T18:06:00.000Z')
 
+const executable = (file, text) => {
+  writeFileSync(file, text)
+  chmodSync(file, 0o755)
+}
+
+/** A folder of the programs a capture starts, each failing at once: no simulator, no emulator, no Metro. */
+const NOTHING_REAL = mkdtempSync(path.join(tmpdir(), 'sigma-full-bin-'))
+for (const tool of ['xcrun', 'adb', 'npx']) executable(path.join(NOTHING_REAL, tool), `#!/bin/sh\necho "the test reached ${tool} $*" >&2\nexit 1\n`)
+
 /** Runs `sigma` with `args`: its exit code and what it printed. Not spawnSync: a fake server of the test's may have to answer. */
 const run = (args, env = {}) =>
   new Promise((resolve) => {
-    const child = spawn(process.execPath, [SIGMA, ...args], { env: { ...process.env, SIGMA_GATE_LOCK_DIR: path.join(mkdtempSync(path.join(tmpdir(), 'sigma-full-lock-')), 'lock'), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [SIGMA, ...args], { env: { ...process.env, PATH: `${NOTHING_REAL}:${process.env.PATH}`, SIGMA_GATE_LOCK_DIR: path.join(mkdtempSync(path.join(tmpdir(), 'sigma-full-lock-')), 'lock'), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (chunk) => (stdout += chunk))
@@ -173,20 +182,39 @@ const HOME = 'screens-home--default'
 const SHOP = 'screens-shop--default'
 
 test('`sigma views --capture` of every screen is a full capture of that view: it stops past the preview cap; what a stopped one left, or a list of some, is taken', { skip: NEEDS_DEPS }, async () => {
-  const { hub } = await twoScreens(1)
+  const { app, hub } = await twoScreens(1)
   const calls = []
   const capture = (options = {}) =>
     sigma.captureView({ hub, app: null, view: 'duo-open', only: null, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture: async (args) => (calls.push(args), 1), now: () => AT, log: () => {}, ...options })
   const why = `mobile: every screen on Duo · open is a full capture of that view: nothing was captured.\nFor some screens: --only <state>[,<state>…].\n${ask('2 screens on ios, about a minute', 'views', '--hub', hub, '--app', 'mobile', '--capture', 'duo-open', '--full')}`
   for (const only of [null, [HOME, SHOP]]) assert.deepEqual(await capture({ only }), { status: 'refused', message: why, captured: [], failed: [] })
   assert.deepEqual([calls, existsSync(path.join(hub, 'sigma', 'captures', 'mobile--duo-open'))], [[], false])
+  const command = await run(['views', '--hub', hub, '--capture', 'duo-open'])
+  assert.deepEqual([command.status, command.stdout, command.stderr], [1, '', `sigma views: ${why}\n`])
   const named = () => calls.splice(0).map((args) => args[args.indexOf('--only') + 1])
   await capture({ only: [HOME] })
   assert.deepEqual(named(), [`^(?:${HOME})$`, `^(?:${HOME})$`], 'one screen: captured, and resumed once as it stopped')
-  await capture({ full: true })
+  const stopped = await capture({ full: true })
   assert.deepEqual(named(), [`^(?:${HOME}|${SHOP})$`, `^(?:${HOME}|${SHOP})$`])
-  const command = await run(['views', '--hub', hub, '--capture', 'duo-open'])
-  assert.deepEqual([command.status, command.stdout, command.stderr], [1, '', `sigma views: ${why}\n`])
+  // Nothing taken: every screen is still to take, so the way on is the same word.
+  assert.equal(stopped.message, 'mobile: the capture on Duo · open stopped (exit 1), 0 of 2 screens taken: run it again, with --full, for the 2 left')
+  // One taken, then it stops: what is left is taken with no flag, and --full never takes the first again.
+  const takesHome = async (args) => {
+    calls.push(args)
+    const dir = path.join(hub, 'sigma', 'captures', 'mobile--duo-open')
+    const entry = story(HOME, 'Screens/Home', 'Default', 'ios', { status: 'captured', hash: 'home-open' })
+    for (const [file, value] of [[`results/ios/${HOME}.json`, { ...entry, versionKey: versionKeyOf(app) }], [entry.tree, { storyId: HOME, platform: 'ios', window: { width: 951, height: 669, scale: 3, fontScale: 1 }, root: TREES[HOME] }]]) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+      writeFileSync(path.join(dir, file), JSON.stringify(value))
+    }
+    return 1
+  }
+  assert.equal((await capture({ full: true, capture: takesHome })).message, 'mobile: the capture on Duo · open stopped (exit 1), 1 of 2 screens taken: run it again for the 1 left')
+  named()
+  for (const options of [{}, { full: true }]) {
+    await capture(options)
+    assert.deepEqual(named(), [`^(?:${SHOP})$`, `^(?:${SHOP})$`], JSON.stringify(options))
+  }
   assert.equal((await run(['views', '--hub', hub, '--full'])).status, 2)
   assert.equal((await run(['views', '--hub', hub, '--capture', 'duo-open', '--full', '--only', HOME])).status, 2)
 })
@@ -272,11 +300,6 @@ const freePort = () =>
       server.close(() => resolve(port))
     })
   })
-
-const executable = (file, text) => {
-  writeFileSync(file, text)
-  chmodSync(file, 0o755)
-}
 
 /**
  * An Expo app of two stories (`still`, and `moving`, which quarantines itself), its capture folder, and
