@@ -146,7 +146,7 @@ const namedIn = (manifest: Manifest, check: readonly string[] | undefined): stri
 async function planRefresh(app: HubApp, baseline: Baseline, hub: Hub, options: RefreshOptions): Promise<RefreshPlan & { stop: string | null }> {
   const commit = baseline.info.commit
   const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit, manifest: baseline.manifest }, { accept: options.accept ?? [], byName: options.full !== true })
-  const steps = options.full === true ? null : await planSteps(app, baseline.dir, against, (await codeVersionOf(app, hub.hub)).versionKey)
+  const steps = options.full === true ? null : await planSteps(app, baseline, against, (await codeVersionOf(app, hub.hub)).versionKey)
   const own = steps?.own ?? []
   const dropped = new Set(against.selection?.gone.map((state) => state.id) ?? [])
   const named = namedIn(baseline.manifest, options.check).filter((id) => !dropped.has(id) && !own.some((state) => state.id === id))

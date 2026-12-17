@@ -105,8 +105,8 @@ test('a component whose own story changed: the gate stops with no stamp and list
   ])
   assert.deepEqual(askedFor(calls), [only(PILL_ID), `took ${PILL_ID}`])
   assert.equal(existsSync(path.join(app, '.sigma-green')), false)
-  const { versionKey, config, ...choice } = readJson(list)
-  assert.deepEqual([typeof versionKey, typeof config], ['string', 'string'])
+  const { versionKey, config, baseline, ...choice } = readJson(list)
+  assert.deepEqual([typeof versionKey, typeof config, baseline], ['string', 'string', `${main} ${MAIN_AT.toISOString()}`])
   const tree = (folder) => path.join(folder, 'trees', 'ios', `${PILL_ID}.json`)
   assert.deepEqual(choice, {
     version: 1,
@@ -149,7 +149,7 @@ test('a choice is of one code: after a new commit the states at risk are listed 
   commit(app, 'rounder still')
   const calls = []
   const report = await gate(hub, stoppingCapture(dir, app, calls), pick([TABS_ID]))
-  assert.deepEqual([report.status, report.message.split('\n')[0]], ['choose', 'mobile: 1 state uses what changed, and none was captured again: choose which to check. No stamp yet. The choice given was made for other code.'])
+  assert.deepEqual([report.status, report.message.split('\n')[0]], ['choose', 'mobile: 1 state uses what changed, and none was captured again: choose which to check. No stamp yet. The choice given was made for another list.'])
   assert.deepEqual(askedFor(calls), [only(PILL_ID), `took ${PILL_ID}`])
 })
 
@@ -245,14 +245,18 @@ test('a choice given before any list, or that no app needed, is said as it is', 
   assert.deepEqual([report.status, notesOn(report)], ['stamped', ["mobile: the changed code's own state did not change, so the state that uses it was not captured", '--check was not needed: no state was at risk']])
 })
 
-test('a list is of one capture config too: with another, the own states are taken again and the states at risk listed again', { skip: NEEDS_DEPS }, async () => {
-  const { app, hub, dir } = await prWith(rounderPill)
+test('a list is of one capture config and one baseline too: with another, the states at risk are listed again', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, out } = await prWith(rounderPill)
   await gate(hub, stoppingCapture(dir, app, []))
   const file = path.join(hub, 'sigma', 'mobile', 'capture.json')
   writeFileSync(file, JSON.stringify({ ...readJson(file), devices: { ios: 'iPhone 19 Pro', android: 'example_api36' } }))
   const calls = []
   const report = await gate(hub, stoppingCapture(dir, app, calls), pick([TABS_ID]))
   assert.deepEqual([report.status, askedFor(calls)], ['choose', [only(PILL_ID), `took ${PILL_ID}`]])
+  // So is a baseline: one recorded since may hold other states.
+  const info = path.join(out, 'baseline', 'mobile', 'baseline.json')
+  writeFileSync(info, JSON.stringify({ ...readJson(info), at: AT.toISOString() }))
+  assert.equal((await gate(hub, stoppingCapture(dir, app, []), pick([TABS_ID]))).status, 'choose')
 })
 
 test('--full after a list is a whole capture: no state main’s board lent to this code is taken for one of its own', { skip: NEEDS_DEPS }, async () => {

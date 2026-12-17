@@ -57,4 +57,6 @@ It never goes one step further: a picked state that changed lists nothing more.
 
 ## What can be missed
 
+A look that no own state shows is not compared: a size, a prop or a theme with no story. The own states stay the same, and what uses that look is not listed. The gate's note says how many states use the code and were not captured. The skill tells the agent to add a story for the case it changes.
+
 A state at risk that the AI did not pick can break unseen. It is in the list of what was not checked, with why. The owner accepted this on 2026-12-17: the alternative is the capture of everything that uses the code.

@@ -21392,33 +21392,34 @@ const splitPart = (catalog) => ({
 /**
  * The catalog of the app's code as it is now, without a device. A web app's is the baseline's: its
  * components are found on its captured pages. So is one that cannot be built from the code, and `note`
- * then says why. The code `versionKey`'s is kept in the capture folder, and read back.
+ * then says why. The one built is kept in the capture folder, and read back for the same `key` (the code
+ * and the baseline).
  */
-async function stepsCatalog(app, layout, baselineDir, versionKey) {
+async function stepsCatalog(app, layout, baselineDir, key) {
   const saved = () => JSON.parse(readFileSync(path.join(baselineDir, 'catalog.json'), 'utf8'))
   if (app.kind === 'web-next' || app.kind === 'web-vite') return { catalog: saved(), note: null }
   const file = path.join(app.captureDir, CATALOG_FILE)
   try {
     const kept = JSON.parse(readFileSync(file, 'utf8'))
-    if (kept.versionKey === versionKey) return { catalog: kept.catalog, note: null }
+    if (kept.key === key) return { catalog: kept.catalog, note: null }
   } catch {
     // None kept.
   }
   try {
     const catalog = splitPart(await catalogFromCode({ ...app, captureDir: baselineDir }, layout))
     mkdirSync(app.captureDir, { recursive: true })
-    writeFileSync(file, `${JSON.stringify({ versionKey, catalog })}\n`)
+    writeFileSync(file, `${JSON.stringify({ key, catalog })}\n`)
     return { catalog, note: null }
   } catch (error) {
     return { catalog: saved(), note: `${app.name}: its components could not be read from the code (${error instanceof Error ? error.message : String(error)}): main's catalog says which states are a component's own` }
   }
 }
 
-/** The steps of an app's change against its baseline in `baselineDir`; null when reach could not decide what it shows in. */
-async function planSteps(app, baselineDir, against, versionKey) {
+/** The steps of an app's change against its baseline; null when reach could not decide what it shows in. `versionKey`: the code's. */
+async function planSteps(app, baseline, against, versionKey) {
   if (against.mode !== 'recapture') return null
   const { selection, files, declared, read } = against
-  const { catalog, note } = files.length === 0 ? { catalog: { components: [], screens: { screens: [] }, unmatchedStories: [] }, note: null } : await stepsCatalog(app, readBuildConfig(app.buildConfig), baselineDir, versionKey)
+  const { catalog, note } = files.length === 0 ? { catalog: { components: [], screens: { screens: [] }, unmatchedStories: [] }, note: null } : await stepsCatalog(app, readBuildConfig(app.buildConfig), baseline.dir, `${versionKey} ${madeOf(baseline.info)}`)
   return { ...stepsOf({ root: app.root, selection, files, existed: read.existed, graph: read.graph, catalog, declared }), catalog, read, note }
 }
 
@@ -21474,6 +21475,9 @@ function treeChanges(was, is) {
 
 // ── the list the AI picks from ──
 
+/** Which record of a baseline a list or a catalog was made with: its commit, and when. */
+const madeOf = (info) => `${info.commit} ${info.at}`
+
 const choiceFile = (captureDir) => path.join(captureDir, 'gate-check.json')
 
 /** Writes the list, and returns its path. */
@@ -21482,11 +21486,11 @@ function writeChoice(captureDir, choice) {
   return choiceFile(captureDir)
 }
 
-/** The list a gate of the code `versionKey` with the capture config `config` left; `other` when the one there is of other code or config, null when there is none. */
-function readChoice(captureDir, versionKey, config) {
+/** The list a gate of the code `versionKey`, with the capture config `config` and the baseline `baseline`, left; `other` when the one there is of another, null when there is none. */
+function readChoice(captureDir, versionKey, config, baseline) {
   try {
     const choice = JSON.parse(readFileSync(choiceFile(captureDir), 'utf8'))
-    return choice.versionKey === versionKey && choice.config === config ? choice : 'other'
+    return choice.versionKey === versionKey && choice.config === config && choice.baseline === baseline ? choice : 'other'
   } catch {
     return null
   }
@@ -22365,8 +22369,8 @@ async function planApp(app, hub, options) {
   const since = baseline === null ? mergeBase(app.root, 'main') : prSince(app.root, baseline.info.ref, baseline.info.commit)
   const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since, accept: options.accept ?? [], byName: options.full !== true })
   const version = await codeVersionOf(app, hub.hub)
-  const steps = baseline === null || against === null || options.full === true ? null : await planSteps(app, baseline.dir, against, version.versionKey)
-  const plan = { app, web, version, baseline, since, against, steps, choice: steps === null || app.captureConfig === null ? null : readChoice(app.captureDir, version.versionKey, configHash(app.captureConfig)) }
+  const steps = baseline === null || against === null || options.full === true ? null : await planSteps(app, baseline, against, version.versionKey)
+  const plan = { app, web, version, baseline, since, against, steps, choice: steps === null || baseline === null || app.captureConfig === null ? null : readChoice(app.captureDir, version.versionKey, configHash(app.captureConfig), madeOf(baseline.info)) }
   if (options.full === true) return { plan, stop: null }
   const why = baseline === null || against === null ? ({ kind: 'baseline' }) : whyFull(against, steps?.own ?? [], { commit: baseline.info.commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { plan, stop: null }
@@ -22443,11 +22447,11 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
     const risk = atRisk(steps, idsOf(changed), new Set([...isNew, ...idsOf(compared.filter(isBlind))]))
     const blocked = notTaken.length > 0 || unreviewed.some((state) => !allowed.ids.has(state.id))
     if (risk.states.length > 0 && chosen === null && !blocked) {
-      const choice = { version: 1, versionKey, config: configHash(captureConfig), max: hub.preview.max, changed: changed.map((state) => ownChange(app.captureDir, baseline.dir, state)), loose: risk.uncompared, atRisk: riskGroups({ graph: steps.read.graph, states: risk.states, files: risk.files, catalog: steps.catalog, declared: against.declared }) }
+      const choice = { version: 1, versionKey, config: configHash(captureConfig), baseline: madeOf(baseline.info), max: hub.preview.max, changed: changed.map((state) => ownChange(app.captureDir, baseline.dir, state)), loose: risk.uncompared, atRisk: riskGroups({ graph: steps.read.graph, states: risk.states, files: risk.files, catalog: steps.catalog, declared: against.declared }) }
       const file = writeChoice(app.captureDir, choice)
       writeRecaptureRecord(app.captureDir, record)
       markEnded(app)
-      const said = options.check === undefined || options.check === null ? '' : plan.choice === 'other' ? ' The choice given was made for other code.' : ' The choice given came before this list.'
+      const said = options.check === undefined || options.check === null ? '' : plan.choice === 'other' ? ' The choice given was made for another list.' : ' The choice given came before this list.'
       return { choose: choiceText({ app: app.name, command: gateAgain(app, hub, options), choice, file, owned: steps.own.length, said }) }
     }
     if (chosen !== null && offered.length > 0) {
@@ -22653,7 +22657,7 @@ const namedIn = (manifest, check) => (check ?? []).filter((id) => manifest.stori
 async function planRefresh(app, baseline, hub, options) {
   const commit = baseline.info.commit
   const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit, manifest: baseline.manifest }, { accept: options.accept ?? [], byName: options.full !== true })
-  const steps = options.full === true ? null : await planSteps(app, baseline.dir, against, (await codeVersionOf(app, hub.hub)).versionKey)
+  const steps = options.full === true ? null : await planSteps(app, baseline, against, (await codeVersionOf(app, hub.hub)).versionKey)
   const own = steps?.own ?? []
   const dropped = new Set(against.selection?.gone.map((state) => state.id) ?? [])
   const named = namedIn(baseline.manifest, options.check).filter((id) => !dropped.has(id) && !own.some((state) => state.id === id))
@@ -24613,4 +24617,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 aa0393d1aeb3933adea8f4f3c80a42c1a42691212334630ed94a12fb4c35671f · body 1fb43a49a71e3990bdf022c1304ba011b4fc5a4373ffa367909de9101c89e7ee · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 d646e4cffdca4834ed5183ec028e4c2e4cf22fcfd158079c91694ed82d663f01 · body e470b81cbc477d1979457246b9fae5f0a5703e008a210a887f22bbd3534cc534 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build

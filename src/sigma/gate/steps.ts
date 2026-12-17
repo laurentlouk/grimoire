@@ -26,6 +26,7 @@ import type { DeclaredState, ImportGraph, PreviewCatalog, RecaptureSelection, Se
 import { elementPaths } from '../refs.ts'
 import { byCodePoint, type CollectedTree, type Platform, type TreeNode } from '../types.ts'
 import type { AgainstBaseline, ChangeRead } from './against.ts'
+import type { BaselineInfo } from './baseline.ts'
 
 /** The states a change shows in, by step. */
 export type Steps = {
@@ -114,22 +115,23 @@ const splitPart = (catalog: PreviewCatalog): PreviewCatalog => ({
 /**
  * The catalog of the app's code as it is now, without a device. A web app's is the baseline's: its
  * components are found on its captured pages. So is one that cannot be built from the code, and `note`
- * then says why. The code `versionKey`'s is kept in the capture folder, and read back.
+ * then says why. The one built is kept in the capture folder, and read back for the same `key` (the code
+ * and the baseline).
  */
-async function stepsCatalog(app: HubApp, layout: SigmaBuildConfig, baselineDir: string, versionKey: string): Promise<{ catalog: PreviewCatalog; note: string | null }> {
+async function stepsCatalog(app: HubApp, layout: SigmaBuildConfig, baselineDir: string, key: string): Promise<{ catalog: PreviewCatalog; note: string | null }> {
   const saved = (): PreviewCatalog => JSON.parse(readFileSync(path.join(baselineDir, 'catalog.json'), 'utf8')) as PreviewCatalog
   if (app.kind === 'web-next' || app.kind === 'web-vite') return { catalog: saved(), note: null }
   const file = path.join(app.captureDir, CATALOG_FILE)
   try {
-    const kept = JSON.parse(readFileSync(file, 'utf8')) as { versionKey: string; catalog: PreviewCatalog }
-    if (kept.versionKey === versionKey) return { catalog: kept.catalog, note: null }
+    const kept = JSON.parse(readFileSync(file, 'utf8')) as { key: string; catalog: PreviewCatalog }
+    if (kept.key === key) return { catalog: kept.catalog, note: null }
   } catch {
     // None kept.
   }
   try {
     const catalog = splitPart(await catalogFromCode({ ...app, captureDir: baselineDir }, layout))
     mkdirSync(app.captureDir, { recursive: true })
-    writeFileSync(file, `${JSON.stringify({ versionKey, catalog })}\n`)
+    writeFileSync(file, `${JSON.stringify({ key, catalog })}\n`)
     return { catalog, note: null }
   } catch (error) {
     return { catalog: saved(), note: `${app.name}: its components could not be read from the code (${error instanceof Error ? error.message : String(error)}): main's catalog says which states are a component's own` }
@@ -139,11 +141,11 @@ async function stepsCatalog(app: HubApp, layout: SigmaBuildConfig, baselineDir: 
 /** A change's steps, with what they were read with. */
 export type PlannedSteps = Steps & { catalog: PreviewCatalog; read: ChangeRead; note: string | null }
 
-/** The steps of an app's change against its baseline in `baselineDir`; null when reach could not decide what it shows in. */
-export async function planSteps(app: HubApp, baselineDir: string, against: AgainstBaseline, versionKey: string): Promise<PlannedSteps | null> {
+/** The steps of an app's change against its baseline; null when reach could not decide what it shows in. `versionKey`: the code's. */
+export async function planSteps(app: HubApp, baseline: { dir: string; info: BaselineInfo }, against: AgainstBaseline, versionKey: string): Promise<PlannedSteps | null> {
   if (against.mode !== 'recapture') return null
   const { selection, files, declared, read } = against
-  const { catalog, note } = files.length === 0 ? { catalog: { components: [], screens: { screens: [] }, unmatchedStories: [] }, note: null } : await stepsCatalog(app, readBuildConfig(app.buildConfig), baselineDir, versionKey)
+  const { catalog, note } = files.length === 0 ? { catalog: { components: [], screens: { screens: [] }, unmatchedStories: [] }, note: null } : await stepsCatalog(app, readBuildConfig(app.buildConfig), baseline.dir, `${versionKey} ${madeOf(baseline.info)}`)
   return { ...stepsOf({ root: app.root, selection, files, existed: read.existed, graph: read.graph, catalog, declared }), catalog, read, note }
 }
 
@@ -205,8 +207,11 @@ export type OwnChange = { state: string; platform: Platform; changes: string[]; 
 /** The states at risk of one component, screen or story file, `steps` imports away from the change. */
 export type RiskGroup = { file: string; steps: number; states: string[]; uses: string[] }
 
-/** `<capture>/gate-check.json`: what the gate asks the AI to choose from, for one code version and one capture config (`config`, its hash). */
-export type Choice = { version: 1; versionKey: string; config: string; max: number; changed: OwnChange[]; loose: string[]; atRisk: RiskGroup[] }
+/** Which record of a baseline a list or a catalog was made with: its commit, and when. */
+export const madeOf = (info: BaselineInfo): string => `${info.commit} ${info.at}`
+
+/** `<capture>/gate-check.json`: what the gate asks the AI to choose from, for one code version, one capture config (`config`, its hash) and one baseline (`madeOf`). */
+export type Choice = { version: 1; versionKey: string; config: string; baseline: string; max: number; changed: OwnChange[]; loose: string[]; atRisk: RiskGroup[] }
 
 const choiceFile = (captureDir: string): string => path.join(captureDir, 'gate-check.json')
 
@@ -216,11 +221,11 @@ export function writeChoice(captureDir: string, choice: Choice): string {
   return choiceFile(captureDir)
 }
 
-/** The list a gate of the code `versionKey` with the capture config `config` left; `other` when the one there is of other code or config, null when there is none. */
-export function readChoice(captureDir: string, versionKey: string, config: string): Choice | 'other' | null {
+/** The list a gate of the code `versionKey`, with the capture config `config` and the baseline `baseline`, left; `other` when the one there is of another, null when there is none. */
+export function readChoice(captureDir: string, versionKey: string, config: string, baseline: string): Choice | 'other' | null {
   try {
     const choice = JSON.parse(readFileSync(choiceFile(captureDir), 'utf8')) as Choice
-    return choice.versionKey === versionKey && choice.config === config ? choice : 'other'
+    return choice.versionKey === versionKey && choice.config === config && choice.baseline === baseline ? choice : 'other'
   } catch {
     return null
   }

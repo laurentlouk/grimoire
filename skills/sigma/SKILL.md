@@ -517,7 +517,8 @@ The stamp is `.sigma-green` at the top of each app repo. The gate keeps it out o
 A change to shared code reaches most of an app, and shows in little of it. So the gate goes step by step, for any kind of change. Its spec is `docs/specs/2026-12-17-sigma-own-first-design.md` in the plugin.
 
 1. **It captures the changed code's own states:** a component's variants, a screen's states, a story file's stories. On the web, one page per look of the component. A comment or a type shows nowhere, and captures nothing.
-2. **None of them changed: it stops there,** and stamps. What uses the code is not captured.
+2. **None of them changed: it stops there,** and stamps. What uses the code is not captured, and a note says how many states that is.
+   - Only a look that a story shows is compared. When the PR changes a case with no story (a size, a prop, a theme), add the story first.
 3. **One changed, or a changed file has no state of its own** (a hook, a helper, a token file): the states that use it are at risk. The gate captures none of them. It lists them, the nearest first, writes no stamp and exits `1`.
 4. **You pick, then run the gate again** with `--check <state>,<state> --why "<one line>"`, or `--check none --why "<one line>"`. The own states are not captured again.
 5. **It stamps.** The stamp, a note and the record say what was checked, why, and how many nobody looked at.

@@ -61,7 +61,7 @@ import { publishBoard, type Exec } from './publish.ts'
 import { changesSince, excludeLocally, mergeBase, repoState, type RepoState } from './repo.ts'
 import { codeVersionOf, configHash, endCapture, endedForGate, markCapture, markEnded, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
 import { STAMP_FILE, formatStamp } from './stamp.ts'
-import { atRisk, choiceText, clearChoice, planSteps, readChoice, riskGroups, treeChanges, writeChoice, type Choice, type OwnChange, type PlannedSteps } from './steps.ts'
+import { atRisk, choiceText, clearChoice, madeOf, planSteps, readChoice, riskGroups, treeChanges, writeChoice, type Choice, type OwnChange, type PlannedSteps } from './steps.ts'
 
 export type GateReport = {
   /** `choose`: the changed code's own states were captured, and the AI has to pick which of those that use it to check (steps.ts). */
@@ -380,8 +380,8 @@ async function planApp(app: HubApp, hub: Hub, options: GateOptions): Promise<{ p
   const since = baseline === null ? mergeBase(app.root, 'main') : prSince(app.root, baseline.info.ref, baseline.info.commit)
   const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since, accept: options.accept ?? [], byName: options.full !== true })
   const version = await codeVersionOf(app, hub.hub)
-  const steps = baseline === null || against === null || options.full === true ? null : await planSteps(app, baseline.dir, against, version.versionKey)
-  const plan: AppPlan = { app, web, version, baseline, since, against, steps, choice: steps === null || app.captureConfig === null ? null : readChoice(app.captureDir, version.versionKey, configHash(app.captureConfig)) }
+  const steps = baseline === null || against === null || options.full === true ? null : await planSteps(app, baseline, against, version.versionKey)
+  const plan: AppPlan = { app, web, version, baseline, since, against, steps, choice: steps === null || baseline === null || app.captureConfig === null ? null : readChoice(app.captureDir, version.versionKey, configHash(app.captureConfig), madeOf(baseline.info)) }
   if (options.full === true) return { plan, stop: null }
   const why = baseline === null || against === null ? ({ kind: 'baseline' } as const) : whyFull(against, steps?.own ?? [], { commit: baseline.info.commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { plan, stop: null }
@@ -458,11 +458,11 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     const risk = atRisk(steps, idsOf(changed), new Set([...isNew, ...idsOf(compared.filter(isBlind))]))
     const blocked = notTaken.length > 0 || unreviewed.some((state) => !allowed.ids.has(state.id))
     if (risk.states.length > 0 && chosen === null && !blocked) {
-      const choice: Choice = { version: 1, versionKey, config: configHash(captureConfig), max: hub.preview.max, changed: changed.map((state) => ownChange(app.captureDir, baseline.dir, state)), loose: risk.uncompared, atRisk: riskGroups({ graph: steps.read.graph, states: risk.states, files: risk.files, catalog: steps.catalog, declared: against.declared }) }
+      const choice: Choice = { version: 1, versionKey, config: configHash(captureConfig), baseline: madeOf(baseline.info), max: hub.preview.max, changed: changed.map((state) => ownChange(app.captureDir, baseline.dir, state)), loose: risk.uncompared, atRisk: riskGroups({ graph: steps.read.graph, states: risk.states, files: risk.files, catalog: steps.catalog, declared: against.declared }) }
       const file = writeChoice(app.captureDir, choice)
       writeRecaptureRecord(app.captureDir, record)
       markEnded(app)
-      const said = options.check === undefined || options.check === null ? '' : plan.choice === 'other' ? ' The choice given was made for other code.' : ' The choice given came before this list.'
+      const said = options.check === undefined || options.check === null ? '' : plan.choice === 'other' ? ' The choice given was made for another list.' : ' The choice given came before this list.'
       return { choose: choiceText({ app: app.name, command: gateAgain(app, hub, options), choice, file, owned: steps.own.length, said }) }
     }
     if (chosen !== null && offered.length > 0) {
