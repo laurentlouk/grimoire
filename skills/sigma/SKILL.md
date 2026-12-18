@@ -549,13 +549,13 @@ A view the capture config marks `"gate": true` is checked by the gate too: a fol
 
 1. **It checks the screens the iPhone checks:** the own states and the ones you picked, when main's canvas draws them as screens. With `--full`, every screen of main's canvas.
 2. **It captures the views first,** before the iPhone, in each view's folder. Sigma reads which screen each view's device shows: the view it shows goes first.
-3. **When no view left is shown, it stops,** status `posture`, exit `1`, no stamp. It names each view, its size, and what the device shows, or why it cannot say.
+3. **When no view left is shown, it stops:** exit `1`, no stamp, and a message that names each view, its size, and what the device shows, or why it cannot say (`… the gate checks 2 screens, at 951 × 669 pt, and iPhone Duo shows 466 × 678 pt`).
    - Set the posture with the simulator tool (`set_posture`: `closed` or `open`), or ask the owner to fold the device in the Simulator. Boot the device first if it is off.
    - Then run the same command again. What the views took is kept, and nothing of the iPhone was captured yet.
    - Two views on one device need one fold between them. A view on a device of its own, set once, needs none.
 4. **The before is main's canvas:** the view's frame there, when it stands beside the screen as that canvas has it. Otherwise the state has no before, and a note says so.
-5. **A view's state is judged as the iPhone's are.** One that ends failed, or that the view never took, fails the gate. `--allow-failed <state>--<view>` lets a known flake through, with a note.
-6. **It stamps,** with a `view:` line per view: how many screens it checked, how many changed. A note names each one that changed. `gate.json` in the view's folder keeps each state's before (its artboard and tree hash) and after (its picture and tree hash).
+5. **A view's state is judged as the iPhone's are,** before you are asked to pick. One that ends failed, or that the view never took or took with no tree, fails the gate. `--allow-failed <state>--<view>` lets a known flake through, with a note.
+6. **It stamps,** with a `view:` line per view: how many screens it checked (`1 of 2` when one was not), how many changed. A note names each one that changed. `gate.json` in the view's folder keeps the commit, and each state's before (its artboard and tree hash) and after (its picture and tree hash). A gate that checks no screen deletes it.
 
 - **Look at the picture of each view's state that changed,** as for the iPhone's. A change the PR did not mean is a regression.
 - **A screen the PR adds is not on main's canvas yet:** no view checks it, and a note says so.

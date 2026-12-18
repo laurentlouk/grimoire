@@ -17512,6 +17512,26 @@ function writeViewBases(view, bases) {
   renameSync(temp, viewFile(view.dir))
 }
 
+/**
+ * Makes a view's folder ready to capture `states`, for `sigma views --capture` and the gate alike: a
+ * folder of another window, or of no capture of the view, is emptied first; then each state's result,
+ * tree and recorded screen go, unless `keep` keeps it. The screens recorded for the others stay. Returns
+ * them, as `view.json` now holds them.
+ */
+function clearOnView(view, states, keep = () => false) {
+  const recorded = viewBasesOf(view)
+  if (recorded === null) for (const held of ['results', 'trees', 'images']) rmSync(path.join(view.dir, held), { recursive: true, force: true })
+  const bases = new Map(recorded ?? [])
+  for (const state of states) {
+    if (keep(state, bases)) continue
+    bases.delete(state)
+    rmSync(path.join(view.dir, 'results', 'ios', `${state}.json`), { force: true })
+    rmSync(path.join(view.dir, 'trees', 'ios', `${state}.json`), { force: true })
+  }
+  writeViewBases(view, bases)
+  return bases
+}
+
 /** What a view's folder holds of each state whose screen it records. */
 function heldOnView(view) {
   const bases = viewBasesOf(view)
@@ -20596,18 +20616,7 @@ async function captureView(options) {
     // What a capture of this code that stopped took is kept; any other result of these states goes first.
     const { versionKey } = await codeVersionOf(app, hub.hub)
     const store = createFsStore(view.dir)
-    const recorded = viewBasesOf(view)
-    // A folder of another window, or of no capture `sigma views` made: nothing in it is the view's.
-    if (recorded === null) for (const held of ['results', 'trees', 'images']) rmSync(path.join(view.dir, held), { recursive: true, force: true })
-    const bases = recorded ?? new Map()
-    for (const state of states) {
-      const result = store.read('ios', state)
-      if (options.only === null && !bases.has(state) && keptOnResume(result, versionKey)) continue
-      bases.delete(state)
-      rmSync(path.join(view.dir, 'results', 'ios', `${state}.json`), { force: true })
-      rmSync(path.join(view.dir, 'trees', 'ios', `${state}.json`), { force: true })
-    }
-    writeViewBases(view, bases)
+    const bases = clearOnView(view, states, (state, recorded) => options.only === null && !recorded.has(state) && keptOnResume(store.read('ios', state), versionKey))
     log(`${app.name}: capturing ${states.length} ${states.length === 1 ? 'screen' : 'screens'} on ${view.label}`)
     const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--view', view.name, '--only', onlyPattern(states)]
     const exit = await captureResumingOnce({ capture: options.capture, args, resume: true, log, name: `${app.name} ${view.name}` })
@@ -22192,7 +22201,11 @@ function fullOnViews(app, hub) {
   return `With --full, the views check every screen of main's canvas too: ${screensCounted(screens)}, on ${views.map((view) => view.label).join(' and on ')}.`
 }
 
-/** The screens a view still has to take: those this code has no capture of. A folder of another window, or of none, keeps nothing. */
+/**
+ * The screens a view still has to take: those this code has no capture of. A folder of another window,
+ * or of none, keeps nothing. Unlike `sigma views --capture`, a state with a screen recorded is kept too:
+ * this code's capture of it is the same, whoever made it.
+ */
 function leftOnView(view, screens, versionKey) {
   if (viewBasesOf(view) === null) return [...screens]
   const store = createFsStore(view.dir)
@@ -22202,16 +22215,7 @@ function leftOnView(view, screens, versionKey) {
 /** Captures `states` on a view, in its folder: their results and trees there go first, and their screens in `view.json` until they are judged. */
 function captureOnView(input) {
   const { app, view, states, log } = input
-  const recorded = viewBasesOf(view)
-  // A folder of another window, or of no capture of the view: nothing in it is the view's.
-  if (recorded === null) for (const held of ['results', 'trees', 'images']) rmSync(path.join(view.dir, held), { recursive: true, force: true })
-  const bases = new Map(recorded ?? [])
-  for (const state of states) {
-    bases.delete(state)
-    rmSync(path.join(view.dir, 'results', 'ios', `${state}.json`), { force: true })
-    rmSync(path.join(view.dir, 'trees', 'ios', `${state}.json`), { force: true })
-  }
-  writeViewBases(view, bases)
+  clearOnView(view, states)
   log(`${app.name}: capturing ${screensCounted(states.length)} on ${view.label}`)
   const args = ['capture', '--hub', input.hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--view', view.name, '--only', onlyPattern(states)]
   return captureResumingOnce({ capture: input.capture, args, resume: true, log, name: `${app.name} ${view.name}` })
@@ -22225,8 +22229,8 @@ function postureText(app, left, shows, again) {
     return `${app.name}: on ${view.label}, the gate checks ${screensCounted(states.length)}, at ${viewSize(view.screen)}, and ${view.device} ${what}`
   })
   const devices = [...new Set(left.map(({ view }) => view.device))]
-  const set = devices.length > 1 ? 'Set each device to its screen' : `Set ${devices[0] ?? ''} to ${left.length === 1 ? 'that screen' : 'one of those screens'}`
-  return [...lines, `${set} (boot it first if it is off): the simulator tool's set_posture, or by hand in the Simulator. Then run the gate again:`, `  ${sigmaCommand(again)}`, 'What the gate took is kept. No stamp.'].join('\n')
+  const set = devices.length > 1 ? `Set ${devices.join(' and ')} to their screens (one is enough to go on)` : `Set ${devices[0] ?? ''} to ${left.length === 1 ? 'that screen' : 'one of those screens'}`
+  return [...lines, `${set}: the simulator tool's set_posture, or by hand in the Simulator. Boot it first if it is off. Then run the gate again:`, `  ${sigmaCommand(again)}`, 'What the gate took is kept. No stamp.'].join('\n')
 }
 
 /**
@@ -22278,7 +22282,11 @@ async function judgeGateViews(input
   const { app, views, screens } = input.views
   const { hub, versionKey, board, fonts, fetch } = input
   const judged = { unreviewed: [], notes: [], stamp: [] }
-  if (screens.length === 0) return judged
+  if (screens.length === 0) {
+    // Nothing checked on the views: a record an earlier gate left is not this one's.
+    for (const view of views) rmSync(path.join(view.dir, 'gate.json'), { force: true })
+    return judged
+  }
   const record = readCanvasRecord(hub.design, app.name)
   // The PR's screens as the iPhone took them: what each view's state stands beside.
   const phone = await looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest: board, keys: screens.map((id) => `ios/${id}`), recorded: () => null, canvas: () => null, fonts, fetch })
@@ -22289,17 +22297,23 @@ async function judgeGateViews(input
       const result = store.read('ios', id)
       return result !== null && result.versionKey === versionKey ? [result] : []
     })
-    const looks = await looksOf(app, { treesDir: view.dir, picturesDir: view.dir, manifest: { ...board, stories: taken }, keys: taken.map((result) => `ios/${result.id}`), recorded: () => null, canvas: () => null, fonts, fetch })
+    // Hashed only where the tree is there: one captured whose tree is gone has no after.
+    const withTree = taken.filter((result) => result.status === 'captured' && result.tree !== null && existsSync(path.join(view.dir, result.tree)))
+    const looks = await looksOf(app, { treesDir: view.dir, picturesDir: view.dir, manifest: { ...board, stories: withTree }, keys: withTree.map((result) => `ios/${result.id}`), recorded: () => null, canvas: () => null, fonts, fetch })
     const states = taken.map((result) => {
       const before = beforeOnCanvas(record, hub, result.id, view)
       const look = looks.get(`ios/${result.id}`)
-      const after = result.status === 'captured' ? { tree: look?.tree ?? null, picture: look?.picture === null || look?.picture === undefined ? null : path.join(view.dir, 'images', `${look.picture.hash}.png`) } : null
+      // A capture whose tree is gone cannot be compared: it is no after.
+      const after = result.status === 'captured' && look?.tree !== null && look?.tree !== undefined ? { tree: look.tree, picture: look.picture === null ? null : path.join(view.dir, 'images', `${look.picture.hash}.png`) } : null
       return { id: viewStateId(result.id, view.name), screen: result.id, status: result.status, changed: after !== null && before !== null && !sameTreeHash(before.tree, after.tree), before, after }
     })
-    // Nobody reviews a state that ended failed, nor one the iPhone took and the view did not: the iPhone's own misses are its verdict's.
+    // Nobody reviews a state that ended failed, one captured whose tree is gone, nor one the iPhone took
+    // and the view did not: the iPhone's own misses are its verdict's.
+    const untaken = screens.filter((id) => tookOnPhone(id) && !taken.some((result) => result.id === id))
     const unreviewed = [
       ...taken.filter((result) => result.status === 'failed').map((result) => ({ id: result.id, why: result.failure === null ? 'no reason recorded' : `${result.failure.class}: ${result.failure.reason}`, ended: 'failed' })),
-      ...screens.filter((id) => tookOnPhone(id) && !taken.some((result) => result.id === id)).map((id) => ({ id, why: `the capture on ${view.label} did not take it`, ended: 'missing' })),
+      ...states.filter((state) => state.status === 'captured' && state.after === null).map((state) => ({ id: state.screen, why: `captured on ${view.label}, but its tree is gone`, ended: 'missing' })),
+      ...untaken.map((id) => ({ id, why: `the capture on ${view.label} did not take it`, ended: 'missing' })),
     ].sort((a, b) => byCodePoint(a.id, b.id))
     for (const state of unreviewed) {
       const id = viewStateId(state.id, view.name)
@@ -22320,18 +22334,20 @@ async function judgeGateViews(input
     writeViewBases(view, bases)
     const file = path.join(view.dir, 'gate.json')
     mkdirSync(view.dir, { recursive: true })
-    const kept = { version: 1, at: input.at, view: view.name, screen: view.screen, states }
+    const kept = { version: 1, at: input.at, commit: board.commit, view: view.name, screen: view.screen, states }
     writeFileSync(file, `${JSON.stringify(kept, null, 2)}\n`)
     const checked = states.filter((state) => state.after !== null)
     const changed = checked.filter((state) => state.changed).map((state) => state.screen)
     const noBefore = checked.filter((state) => state.before === null).map((state) => state.screen)
-    const one = noBefore.length === 1
+    // Every screen the view was asked for, checked or not: a failed one is not hidden in the count.
+    const tried = taken.length + untaken.length
+    const count = checked.length === tried ? screensCounted(tried) : `${checked.length} of ${screensCounted(tried)}`
     const parts = [
       ...(changed.length > 0 ? [`${changed.length} changed: ${someFiles(changed)}`] : []),
-      ...(noBefore.length > 0 ? [`${noBefore.length} with no before: ${someFiles(noBefore)} (main's canvas does not draw ${one ? 'it' : 'them'} on this view beside ${one ? 'its screen' : 'their screens'})`] : []),
+      ...(noBefore.length > 0 ? [`${noBefore.length} with no before: ${someFiles(noBefore)} (main's canvas has no frame of this view beside ${noBefore.length === 1 ? 'its screen' : 'their screens'})`] : []),
     ]
-    judged.notes.push(`${app.name}: on ${view.label}, ${screensCounted(checked.length)} checked, ${parts.length === 0 ? 'none changed' : `${parts.join('; ')}. Before and after: ${file}`}`)
-    judged.stamp.push(`${app.name} ${view.name}: ${screensCounted(checked.length)} checked, ${changed.length} changed${noBefore.length === 0 ? '' : `, ${noBefore.length} with no before`}`)
+    judged.notes.push(`${app.name}: on ${view.label}, ${count} checked, ${parts.length === 0 ? 'none changed' : `${parts.join('; ')}. Before and after: ${file}`}`)
+    judged.stamp.push(`${app.name} ${view.name}: ${count} checked, ${changed.length} changed${noBefore.length === 0 ? '' : `, ${noBefore.length} with no before`}`)
   }
   return judged
 }
@@ -22728,6 +22744,14 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
   let notTaken = []
   // The app's manifest once the iPhone is captured: what the views' states stand beside.
   let board
+  // The views' states, judged as the iPhone's are, as soon as the iPhone is captured (views-gate.ts): one
+  // nobody can review blocks the gate before the AI is asked to pick. It returns those nobody can review.
+  const judgeViews = async (captured) => {
+    const judged = await judgeGateViews({ views: onViews.views, hub, versionKey, board: captured, fonts, fetch: fetchOf, at, allowed })
+    report.notes.push(...judged.notes)
+    onViews.lines.push(...judged.stamp)
+    return judged.unreviewed
+  }
   // How the gate captures: again where the PR reaches, or whole, which only --full asks for (planApp stopped anything else).
   const mode = options.full === true ? 'whole' : 'recapture'
   if (options.full !== true) {
@@ -22752,7 +22776,7 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
     const reached = reachedKeys(selection, done.after)
     const checked = checkSelected({ after: done.after, selected: selection.states, asked: done.asked, took: done.took, kind: kindsOf(against.declared, web) })
     notTaken = checked.notTaken
-    unreviewed = unreviewedOf(done.after, reached, checked.missing)
+    unreviewed = [...unreviewedOf(done.after, reached, checked.missing), ...(await judgeViews(board))]
     report.notes.push(...failedOnMain(app.name, baseline.manifest, reached, unreviewed, allowed.ids))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...selection.states, ...selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
@@ -22805,7 +22829,7 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
     const selection = against?.selection ?? null
     const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, [], appPlatforms(app)), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
     notTaken = checked.notTaken
-    unreviewed = unreviewedOf(current, undefined, checked.missing)
+    unreviewed = [...unreviewedOf(current, undefined, checked.missing), ...(await judgeViews(board))]
     if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))
     if (baseline !== null && against !== null && against.files !== null && against.selection !== null) {
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
@@ -22814,11 +22838,6 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
-  // The views' states, judged as the iPhone's are (views-gate.ts).
-  const judged = await judgeGateViews({ views: onViews.views, hub, versionKey, board, fonts, fetch: fetchOf, at, allowed })
-  unreviewed = [...unreviewed, ...judged.unreviewed]
-  report.notes.push(...judged.notes)
-  onViews.lines.push(...judged.stamp)
   const verdict = unreviewedVerdict(app.name, mode, unreviewed, notTaken, allowed, report.notes)
   if (verdict !== null) {
     endCapture(app)
@@ -24957,4 +24976,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 f102e35dc00df783db081485e0d235986fa7a867dd7a0704fc58eba85c927af0 · body 08ac3b709871c84de36893e6de0139664e276804b0ac1ebd81e117d8f87adab5 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/views-gate.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 4b9063ebb27c3c6ea185a5491f50ee02efbd2c20c087562ee70d05ce916b6e98 · body 9d514f4232b98206cbce9a3f42f24a7f846dcfe06012271ba7ab105126c2f90e · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/views-gate.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build

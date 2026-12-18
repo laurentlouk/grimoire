@@ -10,7 +10,7 @@ A foldable iPhone lays a screen out again on each of its screens. The gate check
 
 - When Sigma runs on a PR, the screens it checks on the iPhone are also checked on each view the project marks.
 - The before of each view is main's, with no new capture of main.
-- Each fold costs at most one more run of the gate, and that run captures again nothing it took.
+- A fold never makes the gate capture again what it took.
 - A project that marks no view gates as before, byte for byte.
 
 ## Non-goals
@@ -27,7 +27,7 @@ A foldable iPhone lays a screen out again on each of its screens. The gate check
 
 **D2. A view checks the screens the iPhone checks.**
 - In a gate that captures what the PR reaches, those are the own states of the changed code and the ones the AI picked, when main's canvas draws them as screens.
-- With `--full`, those are every screen main's canvas draws.
+- With `--full`, those are every screen main's canvas draws. A stop that asks for `--full` says so, with how many screens and on which views.
 - A screen the PR adds is not on main's canvas yet: no view checks it, and a note says so. `sigma views --capture` takes it once the canvas has it.
 - A screen the PR removes is not checked.
 
@@ -39,14 +39,14 @@ A foldable iPhone lays a screen out again on each of its screens. The gate check
 **D4. The views are captured first, the device's posture checked before each.**
 - Before the iPhone, each marked view with screens to check is captured in its folder (`sigma capture --view`), those this code already took kept.
 - Sigma reads which screen each view's device shows (views D3). The view it shows goes first.
-- When no view left is shown, the gate stops, status `posture`, no stamp: it names each view, its size, and what the device shows. Whoever runs the gate sets the posture (the simulator tool's `set_posture`, or by hand) and runs the same command again.
+- When no view left is shown, the gate stops, no stamp (the report's status `posture`, exit 1): its message names each view, its size, and what the device shows. Whoever runs the gate sets the posture (the simulator tool's `set_posture`, or by hand) and runs the same command again.
 - The iPhone has not started yet, so a fold costs nothing captured twice.
 
-**D5. A view's state is judged as the iPhone's are.**
-- One that ends failed, or that the capture never took while the iPhone took its screen, fails the gate. `--allow-failed <state>--<view>` lets one known to be flaky through, with a note.
+**D5. A view's state is judged as the iPhone's are,** as soon as the iPhone is captured: before the AI is asked to pick, as an iPhone failure is.
+- One that ends failed, that the capture never took while the iPhone took its screen, or that was captured with no tree, fails the gate. `--allow-failed <state>--<view>` lets one known to be flaky through, with a note.
 - One whose tree hash differs from its before changed: a note names it.
-- `<view folder>/gate.json` keeps each state's before (its tree hash and its artboard on main's canvas) and after (its tree hash and its picture).
-- Each view taken adds a `view:` line to the stamp: how many screens, how many changed.
+- `<view folder>/gate.json` keeps the app's commit, and each state's before (its tree hash and its artboard on main's canvas) and after (its tree hash and its picture). A gate that checks no screen on the view deletes it.
+- Each view taken adds a `view:` line to the stamp: how many screens it checked of those it tried, how many changed.
 
 **D6. A view taken by the gate is the canvas's.**
 - `view.json` records, for each state the gate took, the tree hash of its screen in the PR. So `sigma canvas --pr` draws the PR's view frames beside the PR's screens, and main's canvas has them after the merge.

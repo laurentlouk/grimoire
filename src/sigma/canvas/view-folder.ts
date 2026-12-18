@@ -9,7 +9,7 @@
 //  one whose screen changed since is stale, and captured again by `sigma views --capture` (views.ts).
 //  A view given another window in the config has captured nothing yet: its folder is of the old one.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createFsStore } from '../capture/store.ts'
 import type { StoryResult } from '../capture/types.ts'
@@ -35,6 +35,26 @@ export function writeViewBases(view: ViewFolder, bases: ReadonlyMap<string, stri
   const temp = `${viewFile(view.dir)}.tmp`
   writeFileSync(temp, `${JSON.stringify({ version: 1, screen: { width: view.screen.width, height: view.screen.height }, base: Object.fromEntries([...bases].sort(([a], [b]) => (a < b ? -1 : 1))) }, null, 2)}\n`)
   renameSync(temp, viewFile(view.dir))
+}
+
+/**
+ * Makes a view's folder ready to capture `states`, for `sigma views --capture` and the gate alike: a
+ * folder of another window, or of no capture of the view, is emptied first; then each state's result,
+ * tree and recorded screen go, unless `keep` keeps it. The screens recorded for the others stay. Returns
+ * them, as `view.json` now holds them.
+ */
+export function clearOnView(view: ViewFolder, states: readonly string[], keep: (state: string, bases: ReadonlyMap<string, string>) => boolean = () => false): Map<string, string> {
+  const recorded = viewBasesOf(view)
+  if (recorded === null) for (const held of ['results', 'trees', 'images']) rmSync(path.join(view.dir, held), { recursive: true, force: true })
+  const bases = new Map(recorded ?? [])
+  for (const state of states) {
+    if (keep(state, bases)) continue
+    bases.delete(state)
+    rmSync(path.join(view.dir, 'results', 'ios', `${state}.json`), { force: true })
+    rmSync(path.join(view.dir, 'trees', 'ios', `${state}.json`), { force: true })
+  }
+  writeViewBases(view, bases)
+  return bases
 }
 
 /** A state a view captured, or failed to: its result, its screen's tree hash then, and its tree when it was captured. */

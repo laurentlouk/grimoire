@@ -17,12 +17,12 @@
 //  3. `view.json` records the PR's screen beside each state the gate took (D6): `sigma canvas --pr`
 //     then draws the PR's view frames.
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { CdnFetch } from '../canvas/cdn.ts'
 import { canvasPathOf, readCanvasRecord, type CanvasRecord } from '../canvas/record.ts'
 import { sameTreeHash } from '../canvas/tree-hash.ts'
-import { viewBasesOf, writeViewBases } from '../canvas/view-folder.ts'
+import { clearOnView, viewBasesOf, writeViewBases } from '../canvas/view-folder.ts'
 import type { Catalog } from '../catalog/types.ts'
 import { keptOnResume } from '../capture/loop.ts'
 import type { FailedState } from '../capture/manifest.ts'
@@ -52,8 +52,8 @@ export type GatedViewState = {
   after: { tree: string | null; picture: string | null } | null
 }
 
-/** `<view folder>/gate.json`: what the last gate took on the view. */
-export type GateViewsRecord = { version: 1; at: string; view: string; screen: Size; states: GatedViewState[] }
+/** `<view folder>/gate.json`: what the last gate took on the view, and the app's commit it took it from. */
+export type GateViewsRecord = { version: 1; at: string; commit: string; view: string; screen: Size; states: GatedViewState[] }
 
 /** Why the views stopped the gate: a posture to set, or a capture that stopped. */
 export type ViewsStop = { status: 'posture' | 'failed'; message: string }
@@ -96,7 +96,11 @@ export function fullOnViews(app: HubApp, hub: Hub): string | null {
   return `With --full, the views check every screen of main's canvas too: ${screensCounted(screens)}, on ${views.map((view) => view.label).join(' and on ')}.`
 }
 
-/** The screens a view still has to take: those this code has no capture of. A folder of another window, or of none, keeps nothing. */
+/**
+ * The screens a view still has to take: those this code has no capture of. A folder of another window,
+ * or of none, keeps nothing. Unlike `sigma views --capture`, a state with a screen recorded is kept too:
+ * this code's capture of it is the same, whoever made it.
+ */
 function leftOnView(view: ViewFolder, screens: readonly string[], versionKey: string): string[] {
   if (viewBasesOf(view) === null) return [...screens]
   const store = createFsStore(view.dir)
@@ -106,16 +110,7 @@ function leftOnView(view: ViewFolder, screens: readonly string[], versionKey: st
 /** Captures `states` on a view, in its folder: their results and trees there go first, and their screens in `view.json` until they are judged. */
 function captureOnView(input: { app: HubApp; view: ViewFolder; states: readonly string[]; hub: Hub; capture: (args: string[]) => Promise<number>; log: (line: string) => void }): Promise<number> {
   const { app, view, states, log } = input
-  const recorded = viewBasesOf(view)
-  // A folder of another window, or of no capture of the view: nothing in it is the view's.
-  if (recorded === null) for (const held of ['results', 'trees', 'images']) rmSync(path.join(view.dir, held), { recursive: true, force: true })
-  const bases = new Map(recorded ?? [])
-  for (const state of states) {
-    bases.delete(state)
-    rmSync(path.join(view.dir, 'results', 'ios', `${state}.json`), { force: true })
-    rmSync(path.join(view.dir, 'trees', 'ios', `${state}.json`), { force: true })
-  }
-  writeViewBases(view, bases)
+  clearOnView(view, states)
   log(`${app.name}: capturing ${screensCounted(states.length)} on ${view.label}`)
   const args = ['capture', '--hub', input.hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--view', view.name, '--only', onlyPattern(states)]
   return captureResumingOnce({ capture: input.capture, args, resume: true, log, name: `${app.name} ${view.name}` })
@@ -129,8 +124,8 @@ function postureText(app: HubApp, left: readonly { view: ViewFolder; states: str
     return `${app.name}: on ${view.label}, the gate checks ${screensCounted(states.length)}, at ${viewSize(view.screen)}, and ${view.device} ${what}`
   })
   const devices = [...new Set(left.map(({ view }) => view.device))]
-  const set = devices.length > 1 ? 'Set each device to its screen' : `Set ${devices[0] ?? ''} to ${left.length === 1 ? 'that screen' : 'one of those screens'}`
-  return [...lines, `${set} (boot it first if it is off): the simulator tool's set_posture, or by hand in the Simulator. Then run the gate again:`, `  ${sigmaCommand(again)}`, 'What the gate took is kept. No stamp.'].join('\n')
+  const set = devices.length > 1 ? `Set ${devices.join(' and ')} to their screens (one is enough to go on)` : `Set ${devices[0] ?? ''} to ${left.length === 1 ? 'that screen' : 'one of those screens'}`
+  return [...lines, `${set}: the simulator tool's set_posture, or by hand in the Simulator. Boot it first if it is off. Then run the gate again:`, `  ${sigmaCommand(again)}`, 'What the gate took is kept. No stamp.'].join('\n')
 }
 
 /**
@@ -190,7 +185,11 @@ export async function judgeGateViews(input: {
   const { app, views, screens } = input.views
   const { hub, versionKey, board, fonts, fetch } = input
   const judged: ViewsJudged = { unreviewed: [], notes: [], stamp: [] }
-  if (screens.length === 0) return judged
+  if (screens.length === 0) {
+    // Nothing checked on the views: a record an earlier gate left is not this one's.
+    for (const view of views) rmSync(path.join(view.dir, 'gate.json'), { force: true })
+    return judged
+  }
   const record = readCanvasRecord(hub.design, app.name)
   // The PR's screens as the iPhone took them: what each view's state stands beside.
   const phone = await looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest: board, keys: screens.map((id) => `ios/${id}`), recorded: () => null, canvas: () => null, fonts, fetch })
@@ -201,17 +200,23 @@ export async function judgeGateViews(input: {
       const result = store.read('ios', id)
       return result !== null && result.versionKey === versionKey ? [result] : []
     })
-    const looks = await looksOf(app, { treesDir: view.dir, picturesDir: view.dir, manifest: { ...board, stories: taken }, keys: taken.map((result) => `ios/${result.id}`), recorded: () => null, canvas: () => null, fonts, fetch })
+    // Hashed only where the tree is there: one captured whose tree is gone has no after.
+    const withTree = taken.filter((result) => result.status === 'captured' && result.tree !== null && existsSync(path.join(view.dir, result.tree)))
+    const looks = await looksOf(app, { treesDir: view.dir, picturesDir: view.dir, manifest: { ...board, stories: withTree }, keys: withTree.map((result) => `ios/${result.id}`), recorded: () => null, canvas: () => null, fonts, fetch })
     const states = taken.map((result): GatedViewState => {
       const before = beforeOnCanvas(record, hub, result.id, view)
       const look = looks.get(`ios/${result.id}`)
-      const after = result.status === 'captured' ? { tree: look?.tree ?? null, picture: look?.picture === null || look?.picture === undefined ? null : path.join(view.dir, 'images', `${look.picture.hash}.png`) } : null
+      // A capture whose tree is gone cannot be compared: it is no after.
+      const after = result.status === 'captured' && look?.tree !== null && look?.tree !== undefined ? { tree: look.tree, picture: look.picture === null ? null : path.join(view.dir, 'images', `${look.picture.hash}.png`) } : null
       return { id: viewStateId(result.id, view.name), screen: result.id, status: result.status, changed: after !== null && before !== null && !sameTreeHash(before.tree, after.tree), before, after }
     })
-    // Nobody reviews a state that ended failed, nor one the iPhone took and the view did not: the iPhone's own misses are its verdict's.
+    // Nobody reviews a state that ended failed, one captured whose tree is gone, nor one the iPhone took
+    // and the view did not: the iPhone's own misses are its verdict's.
+    const untaken = screens.filter((id) => tookOnPhone(id) && !taken.some((result) => result.id === id))
     const unreviewed = [
       ...taken.filter((result) => result.status === 'failed').map((result) => ({ id: result.id, why: result.failure === null ? 'no reason recorded' : `${result.failure.class}: ${result.failure.reason}`, ended: 'failed' as const })),
-      ...screens.filter((id) => tookOnPhone(id) && !taken.some((result) => result.id === id)).map((id) => ({ id, why: `the capture on ${view.label} did not take it`, ended: 'missing' as const })),
+      ...states.filter((state) => state.status === 'captured' && state.after === null).map((state) => ({ id: state.screen, why: `captured on ${view.label}, but its tree is gone`, ended: 'missing' as const })),
+      ...untaken.map((id) => ({ id, why: `the capture on ${view.label} did not take it`, ended: 'missing' as const })),
     ].sort((a, b) => byCodePoint(a.id, b.id))
     for (const state of unreviewed) {
       const id = viewStateId(state.id, view.name)
@@ -232,18 +237,20 @@ export async function judgeGateViews(input: {
     writeViewBases(view, bases)
     const file = path.join(view.dir, 'gate.json')
     mkdirSync(view.dir, { recursive: true })
-    const kept: GateViewsRecord = { version: 1, at: input.at, view: view.name, screen: view.screen, states }
+    const kept: GateViewsRecord = { version: 1, at: input.at, commit: board.commit, view: view.name, screen: view.screen, states }
     writeFileSync(file, `${JSON.stringify(kept, null, 2)}\n`)
     const checked = states.filter((state) => state.after !== null)
     const changed = checked.filter((state) => state.changed).map((state) => state.screen)
     const noBefore = checked.filter((state) => state.before === null).map((state) => state.screen)
-    const one = noBefore.length === 1
+    // Every screen the view was asked for, checked or not: a failed one is not hidden in the count.
+    const tried = taken.length + untaken.length
+    const count = checked.length === tried ? screensCounted(tried) : `${checked.length} of ${screensCounted(tried)}`
     const parts = [
       ...(changed.length > 0 ? [`${changed.length} changed: ${someFiles(changed)}`] : []),
-      ...(noBefore.length > 0 ? [`${noBefore.length} with no before: ${someFiles(noBefore)} (main's canvas does not draw ${one ? 'it' : 'them'} on this view beside ${one ? 'its screen' : 'their screens'})`] : []),
+      ...(noBefore.length > 0 ? [`${noBefore.length} with no before: ${someFiles(noBefore)} (main's canvas has no frame of this view beside ${noBefore.length === 1 ? 'its screen' : 'their screens'})`] : []),
     ]
-    judged.notes.push(`${app.name}: on ${view.label}, ${screensCounted(checked.length)} checked, ${parts.length === 0 ? 'none changed' : `${parts.join('; ')}. Before and after: ${file}`}`)
-    judged.stamp.push(`${app.name} ${view.name}: ${screensCounted(checked.length)} checked, ${changed.length} changed${noBefore.length === 0 ? '' : `, ${noBefore.length} with no before`}`)
+    judged.notes.push(`${app.name}: on ${view.label}, ${count} checked, ${parts.length === 0 ? 'none changed' : `${parts.join('; ')}. Before and after: ${file}`}`)
+    judged.stamp.push(`${app.name} ${view.name}: ${count} checked, ${changed.length} changed${noBefore.length === 0 ? '' : `, ${noBefore.length} with no before`}`)
   }
   return judged
 }

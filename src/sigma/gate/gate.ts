@@ -470,6 +470,14 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
   let notTaken: Platform[] = []
   // The app's manifest once the iPhone is captured: what the views' states stand beside.
   let board: Manifest
+  // The views' states, judged as the iPhone's are, as soon as the iPhone is captured (views-gate.ts): one
+  // nobody can review blocks the gate before the AI is asked to pick. It returns those nobody can review.
+  const judgeViews = async (captured: Manifest): Promise<Unreviewed[]> => {
+    const judged = await judgeGateViews({ views: onViews.views, hub, versionKey, board: captured, fonts, fetch: fetchOf, at, allowed })
+    report.notes.push(...judged.notes)
+    onViews.lines.push(...judged.stamp)
+    return judged.unreviewed
+  }
   // How the gate captures: again where the PR reaches, or whole, which only --full asks for (planApp stopped anything else).
   const mode = options.full === true ? 'whole' : 'recapture'
   if (options.full !== true) {
@@ -494,7 +502,7 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     const reached = reachedKeys(selection, done.after)
     const checked = checkSelected({ after: done.after, selected: selection.states, asked: done.asked, took: done.took, kind: kindsOf(against.declared, web) })
     notTaken = checked.notTaken
-    unreviewed = unreviewedOf(done.after, reached, checked.missing)
+    unreviewed = [...unreviewedOf(done.after, reached, checked.missing), ...(await judgeViews(board))]
     report.notes.push(...failedOnMain(app.name, baseline.manifest, reached, unreviewed, allowed.ids))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...selection.states, ...selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
@@ -547,7 +555,7 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     const selection = against?.selection ?? null
     const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, [], appPlatforms(app)), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
     notTaken = checked.notTaken
-    unreviewed = unreviewedOf(current, undefined, checked.missing)
+    unreviewed = [...unreviewedOf(current, undefined, checked.missing), ...(await judgeViews(board))]
     if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))
     if (baseline !== null && against !== null && against.files !== null && against.selection !== null) {
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
@@ -556,11 +564,6 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
-  // The views' states, judged as the iPhone's are (views-gate.ts).
-  const judged = await judgeGateViews({ views: onViews.views, hub, versionKey, board, fonts, fetch: fetchOf, at, allowed })
-  unreviewed = [...unreviewed, ...judged.unreviewed]
-  report.notes.push(...judged.notes)
-  onViews.lines.push(...judged.stamp)
   const verdict = unreviewedVerdict(app.name, mode, unreviewed, notTaken, allowed, report.notes)
   if (verdict !== null) {
     endCapture(app)

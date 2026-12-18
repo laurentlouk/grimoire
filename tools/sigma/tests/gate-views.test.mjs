@@ -11,7 +11,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mjs'
-import { changeCode, fakeGh, git, hubOver, readJson, versionKeyOf } from './gate-support.mjs'
+import { appRepo, changeCode, fakeGh, git, hubOver, readJson, rounderPill, stoppingCapture, versionKeyOf, writeCapture } from './gate-support.mjs'
+
+/** A hub over the app as the gate's tests make it: two component stories, no canvas. */
+const gateHubOver = hubOver
 import { AT, TITLES, TREES, WINDOW, drawAll, init, initCapture, initApp, json, node, redraw, text } from './canvas-support.mjs'
 
 const HOME = 'screens-home--default'
@@ -36,17 +39,17 @@ const PR_WORDS = { 'duo-closed': 'home duo-closed', 'duo-open': 'home, warm duo-
  * `sigma capture --view` as it writes the view's folder: each screen `--only` names, its text as
  * `words` gives it for the view, or failed as `failures` says.
  */
-const viewCapture = (hub, app, calls, words, failures = {}) => async (args) => {
+const viewCapture = (hub, app, calls, words, failures = {}, { untaken = [], treeless = [] } = {}) => async (args) => {
   calls.push(args)
   const view = readJson(args[args.indexOf('--config') + 1]).views.find((entry) => entry.name === args[args.indexOf('--view') + 1])
   const dir = path.join(hub, 'sigma', 'captures', `mobile--${view.name}`)
   const only = new RegExp(args[args.indexOf('--only') + 1])
   const stories = Object.keys(TITLES)
-    .filter((id) => only.test(id))
+    .filter((id) => only.test(id) && !untaken.includes(`${id}--${view.name}`))
     .map((id) => (failures[`${id}--${view.name}`] === undefined ? story(id, ...TITLES[id], 'ios', { status: 'captured', hash: `${view.name}-${id}-${words[view.name]}` }) : story(id, ...TITLES[id], 'ios', { status: 'failed' })))
   for (const entry of stories) {
     json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey: versionKeyOf(app) })
-    if (entry.status !== 'captured') continue
+    if (entry.status !== 'captured' || treeless.includes(`${entry.id}--${view.name}`)) continue
     json(path.join(dir, 'trees', 'ios', `${entry.id}.json`), { storyId: entry.id, platform: 'ios', window: { ...WINDOW, ...view.screen }, root: homeOn(view, words[view.name]) })
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [0, 0, 255, 255]))
@@ -73,8 +76,8 @@ const iphoneCapture = (dir, app, calls, trees) => async (args) => {
 }
 
 /** One capture for both: a view's when the arguments name one, else the iPhone's. */
-const bothCaptures = (hub, app, dir, calls, { words = PR_WORDS, failures = {}, trees = WARMER } = {}) => {
-  const onView = viewCapture(hub, app, calls, words, failures)
+const bothCaptures = (hub, app, dir, calls, { words = PR_WORDS, failures = {}, trees = WARMER, untaken = [], treeless = [] } = {}) => {
+  const onView = viewCapture(hub, app, calls, words, failures, { untaken, treeless })
   const onPhone = iphoneCapture(dir, app, calls, trees)
   return (args) => (args.includes('--view') ? onView(args) : onPhone(args))
 }
@@ -164,7 +167,7 @@ test('the gate captures the views first, the one the device shows first; it stop
     'posture',
     [
       'mobile: on Duo · open, the gate checks 1 screen, at 951 × 669 pt, and iPhone Duo shows 466 × 678 pt',
-      "Set iPhone Duo to that screen (boot it first if it is off): the simulator tool's set_posture, or by hand in the Simulator. Then run the gate again:",
+      "Set iPhone Duo to that screen: the simulator tool's set_posture, or by hand in the Simulator. Boot it first if it is off. Then run the gate again:",
       `  node ${SIGMA} gate --hub ${hub}`,
       'What the gate took is kept. No stamp.',
     ].join('\n'),
@@ -192,6 +195,7 @@ test('the gate captures the views first, the one the device shows first; it stop
   assert.deepEqual(recorded, {
     version: 1,
     at: GATED_AT.toISOString(),
+    commit: git(app, 'rev-parse', 'HEAD'),
     view: 'duo-open',
     screen: OPEN.screen,
     states: [{ id: `${HOME}--duo-open`, screen: HOME, status: 'captured', changed: true, before: { tree: drawn.treeHash, canvas: `sigma/design/mobile/${drawn.artboard}` }, after: { tree: recorded.states[0].after.tree, picture: path.join(viewDir(hub, 'duo-open'), 'images', `duo-open-${HOME}-${PR_WORDS['duo-open']}.png`) } }],
@@ -223,7 +227,7 @@ test('a device that is off stops the gate before anything is captured, naming ea
     [
       "mobile: on Duo · closed, the gate checks 1 screen, at 466 × 678 pt, and iPhone Duo cannot say what it shows: No booted simulator named 'iPhone Duo', nor with that UDID",
       "mobile: on Duo · open, the gate checks 1 screen, at 951 × 669 pt, and iPhone Duo cannot say what it shows: No booted simulator named 'iPhone Duo', nor with that UDID",
-      "Set iPhone Duo to one of those screens (boot it first if it is off): the simulator tool's set_posture, or by hand in the Simulator. Then run the gate again:",
+      "Set iPhone Duo to one of those screens: the simulator tool's set_posture, or by hand in the Simulator. Boot it first if it is off. Then run the gate again:",
       `  node ${SIGMA} gate --hub ${hub} --lock-wait 30 --allow-failed atoms-pill--xp`,
       'What the gate took is kept. No stamp.',
     ].join('\n'),
@@ -250,7 +254,7 @@ test('a view state that ends failed fails the gate, as an iPhone state does; --a
   assert.equal(allowed.status, 'stamped', allowed.message)
   assert.deepEqual(
     allowed.notes.filter((note) => note.includes('duo-open') || note.includes('Duo · open')),
-    [`mobile: ios/${HOME}--duo-open ended failed on Duo · open: timeout: never settled; allowed by --allow-failed: nobody reviews it`, 'mobile: on Duo · open, 0 screens checked, none changed'],
+    [`mobile: ios/${HOME}--duo-open ended failed on Duo · open: timeout: never settled; allowed by --allow-failed: nobody reviews it`, 'mobile: on Duo · open, 0 of 1 screen checked, none changed'],
   )
 })
 
@@ -260,7 +264,7 @@ test('a view main never captured has no before: the gate captures it, and says n
   assert.equal(report.status, 'stamped', report.message)
   assert.deepEqual(
     report.notes.filter((note) => note.includes(' on Duo ')),
-    [`mobile: on Duo · closed, 1 screen checked, 1 with no before: ${HOME} (main's canvas does not draw it on this view beside its screen). Before and after: ${path.join(viewDir(hub, 'duo-closed'), 'gate.json')}`],
+    [`mobile: on Duo · closed, 1 screen checked, 1 with no before: ${HOME} (main's canvas has no frame of this view beside its screen). Before and after: ${path.join(viewDir(hub, 'duo-closed'), 'gate.json')}`],
   )
   assert.equal(readJson(path.join(viewDir(hub, 'duo-closed'), 'gate.json')).states[0].before, null)
 })
@@ -274,7 +278,7 @@ test('a view not marked for the gate is never captured by it, and its device nev
   assert.deepEqual(readFileSync(path.join(app, '.sigma-green'), 'utf8').split('\n').filter((line) => line.startsWith('view:')), [])
 })
 
-test('a PR whose own states hold no screen asks nothing of the device; the screen the AI picks is then checked on the views', { skip: NEEDS_DEPS }, async () => {
+test('a PR whose own states hold no screen asks nothing of the device, and leaves no record of an earlier PR on the views; the screen the AI picks is then checked on them', { skip: NEEDS_DEPS }, async () => {
   const rounder = (app) => {
     git(app, 'checkout', '-qb', 'work')
     changeCode(app, 'components/atoms/pill/pill.tsx', 'borderRadius: 9999', 'borderRadius: 8')
@@ -283,9 +287,12 @@ test('a PR whose own states hold no screen asks nothing of the device; the scree
   }
   const { app, hub, dir } = await viewsHub({ views: [CLOSED, { ...OPEN, device: 'iPhone Duo Open' }], change: rounder })
   const calls = []
+  // What an earlier PR's gate left on each view.
+  for (const view of ['duo-closed', 'duo-open']) json(path.join(viewDir(hub, view), 'gate.json'), { version: 1, commit: 'an earlier one', states: [] })
   const first = await gate(hub, { capture: bothCaptures(hub, app, dir, calls, { trees: ROUNDER }), lit: async () => assert.fail('no device is read'), allowFailed: ['atoms-pill--xp'] })
   assert.equal(first.status, 'choose', first.message)
   assert.deepEqual(whatOf(calls), ['iphone'])
+  assert.deepEqual(['duo-closed', 'duo-open'].map((view) => existsSync(path.join(viewDir(hub, view), 'gate.json'))), [false, false])
 
   const picked = await gate(hub, { capture: bothCaptures(hub, app, dir, calls, { trees: ROUNDER }), lit: litFrom({ 'iPhone Duo': CLOSED.screen, 'iPhone Duo Open': OPEN.screen }), allowFailed: ['atoms-pill--xp'], check: { states: [HOME], why: 'the home screen shows the pill' } })
   assert.equal(picked.status, 'stamped', picked.message)
@@ -312,4 +319,64 @@ test('a stop that asks for --full says the views would check every screen of mai
   const report = await gate(hub, { capture: bothCaptures(hub, app, dir, []), lit: async () => assert.fail('no device is read') })
   assert.equal(report.status, 'refused', report.message)
   assert.equal(report.message.split('\n').at(-1), "With --full, the views check every screen of main's canvas too: 1 screen, on Duo · closed and on Duo · open.")
+})
+
+test('a state the view never took, or took with no tree, fails the gate as missing', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await viewsHub({ views: [CLOSED, { ...OPEN, device: 'iPhone Duo Open' }] })
+  const capture = bothCaptures(hub, app, dir, [], { treeless: [`${HOME}--duo-closed`], untaken: [`${HOME}--duo-open`] })
+  const report = await gate(hub, { capture, lit: litFrom({ 'iPhone Duo': CLOSED.screen, 'iPhone Duo Open': OPEN.screen }) })
+  assert.deepEqual([report.status, report.message], [
+    'failed',
+    [
+      'mobile: 2 states the gate captured ended missing, so nobody reviews them: no stamp',
+      `  ios/${HOME}--duo-closed: missing: captured on Duo · closed, but its tree is gone`,
+      `  ios/${HOME}--duo-open: missing: the capture on Duo · open did not take it`,
+      'Fix their capture, or pass --allow-failed <id> for a state known to be flaky.',
+    ].join('\n'),
+  ])
+})
+
+test('a view state that fails blocks the gate before the AI is asked to pick, as an iPhone state does', { skip: NEEDS_DEPS }, async () => {
+  // The text the pill uses has no story: what uses it is at risk. The home screen is the PR's own.
+  const textAndHome = (app) => {
+    git(app, 'checkout', '-qb', 'work')
+    changeCode(app, 'components/atoms/text/text.tsx', '<span className={className}>', '<span className={className} style={{ letterSpacing: 1 }}>')
+    changeCode(app, 'app/home.tsx', '<Pill label="home', '<Pill label="home, warm')
+    git(app, 'add', '-A')
+    git(app, 'commit', '-qm', 'spaced text, warmer home')
+  }
+  const { app, hub, dir } = await viewsHub({ views: [CLOSED, { ...OPEN, device: 'iPhone Duo Open' }], change: textAndHome })
+  const lit = litFrom({ 'iPhone Duo': CLOSED.screen, 'iPhone Duo Open': OPEN.screen })
+  const failed = await gate(hub, { capture: bothCaptures(hub, app, dir, [], { failures: { [`${HOME}--duo-open`]: true } }), lit })
+  assert.deepEqual([failed.status, failed.message], [
+    'failed',
+    [
+      'mobile: 1 state the gate captured ended failed, so nobody reviews it: no stamp',
+      `  ios/${HOME}--duo-open: timeout: never settled`,
+      'Fix its capture, or pass --allow-failed <id> for a state known to be flaky.',
+    ].join('\n'),
+  ])
+  // Fixed, the same code puts the pill's states at risk: the AI picks.
+  const fixed = await gate(hub, { capture: bothCaptures(hub, app, dir, []), lit })
+  assert.equal(fixed.status, 'choose', fixed.message)
+})
+
+test('an app whose views are marked but whose canvas is not written checks no view, and says so', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub, dir } = gateHubOver(app)
+  const file = path.join(hub, 'sigma', 'mobile', 'capture.json')
+  json(file, { ...readJson(file), devices: { ios: 'iPhone 18 Pro' }, views: [CLOSED] })
+  writeCapture(dir, app)
+  await sigma.runHubBuild({ hub })
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => new Date(AT) })
+  git(app, 'checkout', '-qb', 'work')
+  rounderPill(app)
+  git(app, 'add', '-A')
+  git(app, 'commit', '-qm', 'rounder pill')
+  const calls = []
+  // The pill's own state looks as on main: nothing that uses it is at risk.
+  const report = await gate(hub, { capture: stoppingCapture(dir, app, calls, { suffix: 'main' }), lit: async () => assert.fail('no device is read') })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(whatOf(calls.filter((call) => typeof call !== 'string')), ['iphone'])
+  assert.deepEqual(report.notes.filter((note) => note.includes('view')), ["mobile: no view is checked: main's canvas is not written yet (sigma init)"])
 })
