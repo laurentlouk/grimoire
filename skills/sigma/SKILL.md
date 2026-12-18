@@ -600,7 +600,7 @@ The person who steers the work decides whether Sigma runs. The gate is recommend
 
 - **UI paths** are the app's `gate.paths` globs in its sigma block entry, from the app root: `"gate": { "paths": ["src/components/**", "src/app/**"] }`. Without them, they are the components, routes and stories folders its build config names, and its token files.
 - **A hub writes this as a rule** in its CLAUDE.md, not as a hook: a hook cannot tell what the person decided. Grimoire ships no PreToolUse hook for Sigma since 0.132.0. A hub that copied one removes it, and its entry in `.claude/settings.json`.
-- **With nobody to ask** (an unattended run), Sigma runs only where the run's own configuration names it.
+- **With nobody to ask** (an unattended run), Sigma does not run, unless the hub makes it a repository's gate: `repos[].gate.run` in `grimoire.config.json`.
 - **Never write `.sigma-green` by hand.** It is the gate's proof that it ran on that exact tree.
 
 ## Compare two captures

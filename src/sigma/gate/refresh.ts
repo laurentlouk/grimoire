@@ -209,7 +209,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, plan: RefreshPlan, to
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): its baseline stays at ${from.slice(0, 7)}`
     endCapture(app)
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
-    if (done.after.commit !== to) restampCapture(app.captureDir, version)
+    if (done.after.commit !== to) restampCapture(app, version)
     notes.push(...selectionNotes(app.name, against.selection, { who: ref, code: `${ref}'s code`, board: 'the baseline', kept: "the baseline's capture", on: 'it' }))
     const missed = new Set(untaken(selection, done.after).map((state) => state.id))
     if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)

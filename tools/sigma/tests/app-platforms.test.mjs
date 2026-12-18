@@ -102,6 +102,14 @@ test('the gate of an app pinned to iOS asks the capture for iOS alone; the board
   )
 })
 
+test('a PR that reaches no state of an app pinned to iOS captures nothing, and the board it stamps holds iOS alone', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await iosOnlyPr((root) => writeFileSync(path.join(root, 'NOTES.md'), 'notes\n'))
+  const report = await gate(hub, async () => assert.fail('nothing is captured'))
+  assert.equal(report.status, 'stamped', report.message)
+  const board = readJson(path.join(dir, 'manifest.json'))
+  assert.deepEqual([platformsOf(board), board.commit], [[['ios'], ['ios']], git(app, 'rev-parse', 'HEAD')])
+})
+
 test('a full capture of an app pinned to iOS, asked for with --full, is taken on iOS alone and stamped', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir } = await iosOnlyPr(rounderPill)
   const calls = []
@@ -110,6 +118,16 @@ test('a full capture of an app pinned to iOS, asked for with --full, is taken on
   assert.deepEqual(askedOf(calls), [['--full', '--platform', 'ios']])
   assert.deepEqual(platformsOf(readJson(path.join(dir, 'manifest.json'))), [['ios'], ['ios']])
   assert.equal(report.notes.some((note) => note.includes('android')), false, report.notes.join('\n'))
+})
+
+test('the refresh of a merge that reaches no state of an app pinned to iOS captures nothing, and the baseline it records holds iOS alone', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, out } = await iosOnlyPr((root) => writeFileSync(path.join(root, 'NOTES.md'), 'notes\n'))
+  git(app, 'checkout', '-q', 'main')
+  git(app, 'merge', '-q', '--ff-only', 'work')
+  const report = await sigma.runBaselineRefresh({ hub, ...options({ capture: async () => assert.fail('nothing is captured') }) })
+  assert.equal(report.status, 'done', report.message)
+  const baseline = readJson(path.join(out, 'baseline', 'mobile', 'manifest.json'))
+  assert.deepEqual([platformsOf(baseline), baseline.commit], [[['ios'], ['ios']], git(app, 'rev-parse', 'HEAD')])
 })
 
 test('the refresh of an app pinned to iOS takes iOS alone, and the baseline it records holds iOS alone', { skip: NEEDS_DEPS }, async () => {

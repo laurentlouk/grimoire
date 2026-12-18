@@ -5778,7 +5778,7 @@ function parseCaptureConfig(value, hub) {
 }
 
 /** The native platforms a capture config pins a device for, in the board's order. */
-const pinnedPlatforms = (devices) => BOTH_NATIVE.filter((platform) => devices[platform] !== undefined)
+const pinnedPlatforms = (devices) => BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
 
 /**
  * The platforms an app is captured on: a web app's, the web; a native app's, those its capture config
@@ -5788,8 +5788,8 @@ function appPlatforms(app) {
   if (app.kind === 'web-next' || app.kind === 'web-vite') return ['web']
   if (app.captureConfig === null) return [...BOTH_NATIVE]
   try {
-    const devices = recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices'])
-    const pinned = BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
+    // A config with no device names none: it is refused when it captures, so both stand until then.
+    const pinned = pinnedPlatforms(recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices']))
     return pinned.length === 0 ? [...BOTH_NATIVE] : pinned
   } catch {
     return [...BOTH_NATIVE]
@@ -8488,7 +8488,6 @@ const captureAll = async (deps) => {
 /** Milliseconds as seconds, to a tenth. */
 const tenthsOf = (ms) => Math.round(ms / 100) / 10
 
-/** The manifest of a capture folder: results of the current code version only. `timing`: where the run that wrote it spent its time. */
 /** A manifest on `platforms` alone: what it holds of another platform is no part of the app's board (an app captured on one platform). */
 const manifestOn = (manifest, platforms) => ({
   ...manifest,
@@ -8496,6 +8495,7 @@ const manifestOn = (manifest, platforms) => ({
   stories: manifest.stories.filter((story) => platforms.includes(story.platform)),
 })
 
+/** The manifest of a capture folder: results of the current code version only. `timing`: where the run that wrote it spent its time. */
 const buildManifest = (input) => {
   const current = input.results.filter((result) => result.versionKey === input.git.versionKey)
   const platforms = {}
@@ -19639,7 +19639,7 @@ const writeManifest = (captureDir, manifest) => {
  * the new code, so it is left off the board rather than passed off as one. A capture that took none
  * of the states asked for names no new version: the board stays the one from before, without them.
  */
-function carryOver(captureDir, before, captured, selection) {
+function carryOver(captureDir, before, captured, selection, own) {
   const store = createFsStore(captureDir)
   forget(captureDir, selection.gone)
   const selected = keysOf(selection.states)
@@ -19647,9 +19647,9 @@ function carryOver(captureDir, before, captured, selection) {
   // Reached and not captured again: it keeps its old code version, so the new board leaves it out.
   const stale = keysOf(selection.stale ?? [])
   const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key) && !stale.has(key)))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
-  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states]))
+  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states], own))
   forgetKeys(
     captureDir,
     [...selected].filter((key) => !results.some((result) => `${result.platform}/${result.id}` === key && result.versionKey === versionKey)),
@@ -19657,17 +19657,22 @@ function carryOver(captureDir, before, captured, selection) {
   for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
   return writeManifest(
     captureDir,
-    buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)), ...(captured.timing === undefined ? {} : { timing: captured.timing }) }),
+    buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: own.flatMap((platform) => store.list(platform)), ...(captured.timing === undefined ? {} : { timing: captured.timing }) }),
   )
 }
 
-/** Drops states (the gone ones, or those a capture did not take) from a capture folder that captured nothing again: the journal without them, the manifest written again from it, the code version unchanged. */
-function dropGone(captureDir, before, gone) {
-  if (gone.length === 0) return before
+/**
+ * Drops states (the gone ones, or those a capture did not take) from a capture folder that captured
+ * nothing again: the journal without them, the manifest written again from it, on the app's platforms
+ * (`own`) alone, the code version unchanged.
+ */
+function dropGone(captureDir, before, gone, own) {
+  // None gone: the board as read, on the app's platforms; what the folder held of another goes.
+  if (gone.length === 0) return writeManifest(captureDir, before)
   forget(captureDir, gone)
   const store = createFsStore(captureDir)
   const current = new Set(before.stories.map((story) => `${story.platform}/${story.id}`))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => current.has(`${result.platform}/${result.id}`))?.versionKey
   // None left: every state the board held is gone.
   if (versionKey === undefined) return writeManifest(captureDir, { ...before, platforms: {}, stories: [] })
@@ -19675,16 +19680,18 @@ function dropGone(captureDir, before, gone) {
 }
 
 /**
- * Stamps every state of a capture folder's board with the code version `git`, the one a capture of
- * that code would record (capture/git.ts): their results in the journal, and the manifest written
- * again from it. For a board the code's change reaches in no state, so each one stands for the new
- * code as it is (gate/refresh.ts).
+ * Stamps every state of an app's board with the code version `git`, the one a capture of that code
+ * would record (capture/git.ts): their results in the journal, and the manifest written again from
+ * it, on the app's platforms alone. For a board the code's change reaches in no state, so each one
+ * stands for the new code as it is (gate/refresh.ts).
  */
-function restampCapture(captureDir, git) {
-  const before = JSON.parse(readFileSync(path.join(captureDir, 'manifest.json'), 'utf8'))
+function restampCapture(app, git) {
+  const { captureDir } = app
+  const own = appPlatforms(app)
+  const before = readManifestOf(app)
   const store = createFsStore(captureDir)
   const onBoard = new Set(before.stories.map((story) => `${story.platform}/${story.id}`))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
     .filter((result) => onBoard.has(`${result.platform}/${result.id}`))
     .map((result) => ({ ...result, versionKey: git.versionKey }))
   for (const result of results) store.write(result)
@@ -19743,7 +19750,7 @@ async function captureSelection(input) {
   const before = readManifestOf(app)
   if (selection.states.length === 0) {
     if (selection.gone.length > 0) log(`${app.name}: dropping ${selection.gone.length} states the code no longer declares: ${selection.gone.map((state) => state.id).join(', ')}`)
-    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone), asked: [], took: [] }
+    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone, appPlatforms(app)), asked: [], took: [] }
   }
   if (app.captureConfig === null) throw new Error(`${app.name} has no capture config in the sigma block`)
   const ids = selection.states.map((state) => state.id)
@@ -19758,7 +19765,7 @@ async function captureSelection(input) {
     if (results.every((result) => result !== null && keptOnResume(result, taken.versionKey))) {
       log(`${app.name}: its ${ids.length} ${ids.length === 1 ? 'state was' : 'states were'} captured from this code already`)
       const held = buildManifest({ git: taken, devices: journalDevices(before), results: results.flatMap((result) => (result === null ? [] : [result])), ...(before.timing === undefined ? {} : { timing: before.timing }) })
-      return { ran: false, exit: 0, before, after: carryOver(app.captureDir, before, held, selection), asked, took: platforms(held) }
+      return { ran: false, exit: 0, before, after: carryOver(app.captureDir, before, held, selection, appPlatforms(app)), asked, took: platforms(held) }
     }
   }
   const added = selection.states.filter((state) => state.added === true).length
@@ -19770,7 +19777,7 @@ async function captureSelection(input) {
   // A failed run may have stopped anywhere: nothing is carried over from it.
   if (exit !== 0) return { ran: true, exit, before, after: before, asked, took: [] }
   const captured = readManifestOf(app)
-  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), asked, took: platforms(captured) }
+  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection, appPlatforms(app)), asked, took: platforms(captured) }
 }
 
 /** A state's before and after as the record keeps them: pictures where kept, tree hashes, and the canvas when no before picture is. */
@@ -22484,7 +22491,7 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
     const done = await captureSelection({ hub: hubDir, app, selection, capture, log, resume, taken: version })
     if (done.exit !== 0) return { failed: `${app.name}: the capture failed (exit ${done.exit}): no stamp` }
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
-    if (done.after.commit !== version.commit) done.after = restampCapture(app.captureDir, version)
+    if (done.after.commit !== version.commit) done.after = restampCapture(app, version)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
     if (acceptedNote !== null) report.notes.push(acceptedNote)
     if (sinceNote !== null) report.notes.push(sinceNote)
@@ -22782,7 +22789,7 @@ async function refreshApp(app, baseline, plan, to, hub, options, notes) {
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): its baseline stays at ${from.slice(0, 7)}`
     endCapture(app)
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
-    if (done.after.commit !== to) restampCapture(app.captureDir, version)
+    if (done.after.commit !== to) restampCapture(app, version)
     notes.push(...selectionNotes(app.name, against.selection, { who: ref, code: `${ref}'s code`, board: 'the baseline', kept: "the baseline's capture", on: 'it' }))
     const missed = new Set(untaken(selection, done.after).map((state) => state.id))
     if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)
@@ -23208,7 +23215,7 @@ async function updateApp(app, hub, checked, options, notes) {
     const done = await captureSelection({ hub: hub.hub, app, selection, capture: options.capture, log, resume })
     if (done.exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${done.exit}): its canvas still stands for ${from.slice(0, 7)}. Run sigma update again: it goes on from the states it took` }
     endCapture(app)
-    if (done.after.commit !== to) restampCapture(app.captureDir, version)
+    if (done.after.commit !== to) restampCapture(app, version)
 
     notes.push(...selectionNotes(app.name, { ...selection, uncaptured: [] }, { who: 'main', code: "main's code", board: 'the canvas', kept: 'their drawing', on: 'it' }))
     if (selection.uncaptured.length > 0) notes.push(`${app.name}: main reaches ${someFiles(selection.uncaptured.map((state) => state.id))}, which the canvas never drew: to add ${selection.uncaptured.length === 1 ? 'it' : 'them'}, sigma init --only ${selection.uncaptured.map((state) => state.id).join(',')}`)
@@ -24690,4 +24697,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e9ad9f7acfbaa0bf30f1f7ca0dc82b2f5985dffda014ded4f9c820cff10bff4c · body dab346564f1ae06cd73c5aa9560a636e7d4ce95724b7b4ec4990a5bb498401c6 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 fbae08ea8d5a7ab11030cd6982ce749d5a3d812204c52bab84d188426d9632c9 · body 66befa4b87b579631ba81443d7a7b4d12df01d9fefce3c7bc9b9dfd3cdaa64a3 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build

@@ -357,7 +357,7 @@ function parseCaptureConfig(value, hub) {
 }
 
 /** The native platforms a capture config pins a device for, in the board's order. */
-const pinnedPlatforms = (devices) => BOTH_NATIVE.filter((platform) => devices[platform] !== undefined)
+const pinnedPlatforms = (devices) => BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
 
 /**
  * The platforms an app is captured on: a web app's, the web; a native app's, those its capture config
@@ -367,8 +367,8 @@ function appPlatforms(app) {
   if (app.kind === 'web-next' || app.kind === 'web-vite') return ['web']
   if (app.captureConfig === null) return [...BOTH_NATIVE]
   try {
-    const devices = recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices'])
-    const pinned = BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
+    // A config with no device names none: it is refused when it captures, so both stand until then.
+    const pinned = pinnedPlatforms(recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices']))
     return pinned.length === 0 ? [...BOTH_NATIVE] : pinned
   } catch {
     return [...BOTH_NATIVE]
@@ -2796,4 +2796,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 74cfc6c60c7d3c86b32933643d118cf8ac68e4d88015fb0b83c5a6ab77fc128d · body e467499915b0f8da4d66d2947127ff9c2628b57b79906a68f72543badc7f313a · from src/sigma/capture/store.ts src/sigma/types.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 1850e7f12672a129bed6e88a6f2e81117111e63272e10ffc7392b12fdb3a452a · body a3489feb06351c6f7a5de0fb36cce40dee71715d5da14a42a3e1ccb1bc71dcf7 · from src/sigma/capture/store.ts src/sigma/types.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

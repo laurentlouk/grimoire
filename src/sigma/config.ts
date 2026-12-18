@@ -312,7 +312,7 @@ export function parseCaptureConfig(value: unknown, hub: string): SigmaCaptureCon
 }
 
 /** The native platforms a capture config pins a device for, in the board's order. */
-export const pinnedPlatforms = (devices: SigmaCaptureConfig['devices']): NativePlatform[] => BOTH_NATIVE.filter((platform) => devices[platform] !== undefined)
+export const pinnedPlatforms = (devices: Partial<Record<NativePlatform, unknown>>): NativePlatform[] => BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
 
 /**
  * The platforms an app is captured on: a web app's, the web; a native app's, those its capture config
@@ -322,8 +322,8 @@ export function appPlatforms(app: { kind: string; captureConfig: string | null }
   if (app.kind === 'web-next' || app.kind === 'web-vite') return ['web']
   if (app.captureConfig === null) return [...BOTH_NATIVE]
   try {
-    const devices = recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices'])
-    const pinned = BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
+    // A config with no device names none: it is refused when it captures, so both stand until then.
+    const pinned = pinnedPlatforms(recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices']))
     return pinned.length === 0 ? [...BOTH_NATIVE] : pinned
   } catch {
     return [...BOTH_NATIVE]

@@ -9,7 +9,6 @@ import type { StoryResult } from './types.ts'
 /** Milliseconds as seconds, to a tenth. */
 const tenthsOf = (ms: number): number => Math.round(ms / 100) / 10
 
-/** The manifest of a capture folder: results of the current code version only. `timing`: where the run that wrote it spent its time. */
 /** A manifest on `platforms` alone: what it holds of another platform is no part of the app's board (an app captured on one platform). */
 export const manifestOn = (manifest: Manifest, platforms: readonly Platform[]): Manifest => ({
   ...manifest,
@@ -17,6 +16,7 @@ export const manifestOn = (manifest: Manifest, platforms: readonly Platform[]): 
   stories: manifest.stories.filter((story) => platforms.includes(story.platform)),
 })
 
+/** The manifest of a capture folder: results of the current code version only. `timing`: where the run that wrote it spent its time. */
 export const buildManifest = (input: { git: GitInfo; devices: Partial<Record<Platform, string>>; results: StoryResult[]; timing?: RunTiming }): Manifest => {
   const current = input.results.filter((result) => result.versionKey === input.git.versionKey)
   const platforms: Manifest['platforms'] = {}

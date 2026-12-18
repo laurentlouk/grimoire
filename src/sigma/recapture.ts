@@ -260,7 +260,7 @@ const writeManifest = (captureDir: string, manifest: Manifest): Manifest => {
  * the new code, so it is left off the board rather than passed off as one. A capture that took none
  * of the states asked for names no new version: the board stays the one from before, without them.
  */
-function carryOver(captureDir: string, before: Manifest, captured: Manifest, selection: RecaptureSelection): Manifest {
+function carryOver(captureDir: string, before: Manifest, captured: Manifest, selection: RecaptureSelection, own: readonly Platform[]): Manifest {
   const store = createFsStore(captureDir)
   forget(captureDir, selection.gone)
   const selected = keysOf(selection.states)
@@ -268,9 +268,9 @@ function carryOver(captureDir: string, before: Manifest, captured: Manifest, sel
   // Reached and not captured again: it keeps its old code version, so the new board leaves it out.
   const stale = keysOf(selection.stale ?? [])
   const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key) && !stale.has(key)))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
-  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states]))
+  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states], own))
   forgetKeys(
     captureDir,
     [...selected].filter((key) => !results.some((result) => `${result.platform}/${result.id}` === key && result.versionKey === versionKey)),
@@ -278,17 +278,22 @@ function carryOver(captureDir: string, before: Manifest, captured: Manifest, sel
   for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
   return writeManifest(
     captureDir,
-    buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)), ...(captured.timing === undefined ? {} : { timing: captured.timing }) }),
+    buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: own.flatMap((platform) => store.list(platform)), ...(captured.timing === undefined ? {} : { timing: captured.timing }) }),
   )
 }
 
-/** Drops states (the gone ones, or those a capture did not take) from a capture folder that captured nothing again: the journal without them, the manifest written again from it, the code version unchanged. */
-function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedState[]): Manifest {
-  if (gone.length === 0) return before
+/**
+ * Drops states (the gone ones, or those a capture did not take) from a capture folder that captured
+ * nothing again: the journal without them, the manifest written again from it, on the app's platforms
+ * (`own`) alone, the code version unchanged.
+ */
+function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedState[], own: readonly Platform[]): Manifest {
+  // None gone: the board as read, on the app's platforms; what the folder held of another goes.
+  if (gone.length === 0) return writeManifest(captureDir, before)
   forget(captureDir, gone)
   const store = createFsStore(captureDir)
   const current = new Set(before.stories.map((story) => `${story.platform}/${story.id}`))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => current.has(`${result.platform}/${result.id}`))?.versionKey
   // None left: every state the board held is gone.
   if (versionKey === undefined) return writeManifest(captureDir, { ...before, platforms: {}, stories: [] })
@@ -296,16 +301,18 @@ function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedS
 }
 
 /**
- * Stamps every state of a capture folder's board with the code version `git`, the one a capture of
- * that code would record (capture/git.ts): their results in the journal, and the manifest written
- * again from it. For a board the code's change reaches in no state, so each one stands for the new
- * code as it is (gate/refresh.ts).
+ * Stamps every state of an app's board with the code version `git`, the one a capture of that code
+ * would record (capture/git.ts): their results in the journal, and the manifest written again from
+ * it, on the app's platforms alone. For a board the code's change reaches in no state, so each one
+ * stands for the new code as it is (gate/refresh.ts).
  */
-export function restampCapture(captureDir: string, git: GitInfo): Manifest {
-  const before = JSON.parse(readFileSync(path.join(captureDir, 'manifest.json'), 'utf8')) as Manifest
+export function restampCapture(app: HubApp, git: GitInfo): Manifest {
+  const { captureDir } = app
+  const own = appPlatforms(app)
+  const before = readManifestOf(app)
   const store = createFsStore(captureDir)
   const onBoard = new Set(before.stories.map((story) => `${story.platform}/${story.id}`))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
     .filter((result) => onBoard.has(`${result.platform}/${result.id}`))
     .map((result) => ({ ...result, versionKey: git.versionKey }))
   for (const result of results) store.write(result)
@@ -371,7 +378,7 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   const before = readManifestOf(app)
   if (selection.states.length === 0) {
     if (selection.gone.length > 0) log(`${app.name}: dropping ${selection.gone.length} states the code no longer declares: ${selection.gone.map((state) => state.id).join(', ')}`)
-    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone), asked: [], took: [] }
+    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone, appPlatforms(app)), asked: [], took: [] }
   }
   if (app.captureConfig === null) throw new Error(`${app.name} has no capture config in the sigma block`)
   const ids = selection.states.map((state) => state.id)
@@ -386,7 +393,7 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
     if (results.every((result) => result !== null && keptOnResume(result, taken.versionKey))) {
       log(`${app.name}: its ${ids.length} ${ids.length === 1 ? 'state was' : 'states were'} captured from this code already`)
       const held = buildManifest({ git: taken, devices: journalDevices(before), results: results.flatMap((result) => (result === null ? [] : [result])), ...(before.timing === undefined ? {} : { timing: before.timing }) })
-      return { ran: false, exit: 0, before, after: carryOver(app.captureDir, before, held, selection), asked, took: platforms(held) }
+      return { ran: false, exit: 0, before, after: carryOver(app.captureDir, before, held, selection, appPlatforms(app)), asked, took: platforms(held) }
     }
   }
   const added = selection.states.filter((state) => state.added === true).length
@@ -398,7 +405,7 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   // A failed run may have stopped anywhere: nothing is carried over from it.
   if (exit !== 0) return { ran: true, exit, before, after: before, asked, took: [] }
   const captured = readManifestOf(app)
-  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), asked, took: platforms(captured) }
+  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection, appPlatforms(app)), asked, took: platforms(captured) }
 }
 
 /** A state's before and after as the record keeps them: pictures where kept, tree hashes, and the canvas when no before picture is. */

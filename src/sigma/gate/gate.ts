@@ -433,7 +433,7 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     const done = await captureSelection({ hub: hubDir, app, selection, capture, log, resume, taken: version })
     if (done.exit !== 0) return { failed: `${app.name}: the capture failed (exit ${done.exit}): no stamp` }
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
-    if (done.after.commit !== version.commit) done.after = restampCapture(app.captureDir, version)
+    if (done.after.commit !== version.commit) done.after = restampCapture(app, version)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
     if (acceptedNote !== null) report.notes.push(acceptedNote)
     if (sinceNote !== null) report.notes.push(sinceNote)
