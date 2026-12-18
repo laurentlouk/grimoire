@@ -4,7 +4,7 @@
 
 An owner decided two things. First, one app's gate runs on iOS alone, but the capture config needed both devices, and the gate asked for every platform main's board held. Second, the PreToolUse hook blocked every UI PR without a stamp, whatever the person had decided. The owner's rule: Sigma is recommended, never required. Whoever steers the work is asked once, at the start, and the answer is final.
 
-- **The hook is gone.** Grimoire no longer ships `tools/sigma/hooks/require-sigma-gate.mjs`. A hub that copied it removes it, and its entry in `.claude/settings.json`. In its place, the sigma skill gives a rule a hub writes in its CLAUDE.md ("Ask first"):
+- **The hook is gone.** Grimoire no longer ships `tools/sigma/hooks/require-sigma-gate.mjs`. A hub that copied it removes it, and its entry in `.claude/settings.json`. In its place, the sigma skill gives a rule a hub writes in its project instructions ("Ask first"):
   - When a change will touch an app's UI paths, ask once, before the work's commands start, whether to run the gate on the app's platforms.
   - Yes: the gate runs on the final commit. No: nothing runs, and the PR body says `Sigma: not run (<who>, <date>)`.
   - `implement` asks it, and `review` never counts a missing stamp as a finding.
