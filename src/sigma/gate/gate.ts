@@ -43,14 +43,14 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { runHubBuild, type HubBuildOthers } from '../build.ts'
-import { readBuildConfig } from '../config.ts'
+import { appPlatforms, readBuildConfig } from '../config.ts'
 import { hubApp, readHub, type Hub, type HubApp } from '../hub.ts'
 import { fullStop } from '../full.ts'
 import type { CdnFetch } from '../canvas/cdn.ts'
 import { readCanvasRecord } from '../canvas/record.ts'
 import type { GitInfo } from '../capture/git.ts'
 import { failedStates, type FailedState } from '../capture/manifest.ts'
-import { askedPlatforms, captureResumingOnce, captureSelection, capturesWeb, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, restampCapture, selectionRecord, sidesOf, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
+import { askedPlatforms, baselineOn, captureResumingOnce, captureSelection, capturesWeb, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, restampCapture, selectionRecord, sidesOf, ownPlatformArgs, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
 import { someFiles, type DeclaredState, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type CollectedTree, type Manifest, type Platform } from '../types.ts'
 import { prSince, prSinceNote, selectAgainstBaseline, selectionNotes, whyFull, type AgainstBaseline } from './against.ts'
@@ -375,7 +375,7 @@ async function planApp(app: HubApp, hub: Hub, options: GateOptions): Promise<{ p
   } catch (error) {
     return { failed: `${app.name}: ${error instanceof Error ? error.message : String(error)}: no stamp` }
   }
-  const baseline = readBaseline(hub.out, app.name)
+  const baseline = baselineOn(readBaseline(hub.out, app.name), app)
   // The PR's own change: from where it left main, which may be past the baseline (or before it).
   const since = baseline === null ? mergeBase(app.root, 'main') : prSince(app.root, baseline.info.ref, baseline.info.commit)
   const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since, accept: options.accept ?? [], byName: options.full !== true })
@@ -484,13 +484,13 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
     prepareWholeCapture(app, versionKey, resume)
     markCapture(app, versionKey, at)
-    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig, '--full'], resume, log, name: app.name })
+    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig, '--full', ...ownPlatformArgs(app)], resume, log, name: app.name })
     if (exit !== 0) return { failed: `${app.name}: the capture failed (exit ${exit}): no stamp` }
     endCapture(app)
     const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
     // Every state is captured; those the PR's files reach, when reach could tell, are the ones a missing state or a "no before" note is about.
     const selection = against?.selection ?? null
-    const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, []), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
+    const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, [], appPlatforms(app)), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
     notTaken = checked.notTaken
     unreviewed = unreviewedOf(current, undefined, checked.missing)
     if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))

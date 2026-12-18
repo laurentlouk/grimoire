@@ -59,7 +59,7 @@ import { fullStop } from '../full.ts'
 import { hubApp, readHub, type Hub, type HubApp } from '../hub.ts'
 import { someFiles, type RecaptureSelection, type SelectedState } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
-import { captureResumingOnce, captureSelection, catalogFontsOf, looksOf, recaptureRecordFile, restampCapture, untaken } from '../recapture.ts'
+import { baselineOn, captureResumingOnce, captureSelection, catalogFontsOf, looksOf, recaptureRecordFile, restampCapture, untaken, ownPlatformArgs } from '../recapture.ts'
 import { selectAgainstBaseline, selectionNotes, whyFull, type AgainstBaseline } from './against.ts'
 import { readBaseline, readNotChecked, recordBaseline, stateKey, type NotChecked } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
@@ -128,7 +128,7 @@ const endedFailed = (app: string, manifest: Manifest, keys?: ReadonlySet<string>
 /** Why an app cannot be refreshed, else its baseline and the ref's HEAD commit. */
 function checkApp(app: HubApp, out: string, hubDir: string, ref: string): { skipped: string } | { baseline: Baseline; head: string } {
   if (app.captureConfig === null) return { skipped: 'it has no capture config in the sigma block: nothing captures it' }
-  const baseline = readBaseline(out, app.name)
+  const baseline = baselineOn(readBaseline(out, app.name), app)
   if (baseline === null) return { skipped: `no baseline to refresh. The first one needs a full capture of ${ref}, and only a person can ask for it: sigma capture --full, sigma build, then sigma baseline --hub ${hubDir}` }
   const repo = repoState(app.root)
   if (repo.branch !== ref) return { skipped: `its repo is on ${repo.branch ?? `a detached HEAD (${repo.commit.slice(0, 7)})`}, not ${ref}: check out ${ref}, then refresh` }
@@ -232,7 +232,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, plan: RefreshPlan, to
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
     prepareWholeCapture(app, version.versionKey, resume)
     markCapture(app, version.versionKey, at)
-    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--full'], resume, log, name: app.name })
+    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--full', ...ownPlatformArgs(app)], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
     endCapture(app)
     notes.push(...endedFailed(app.name, JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest))

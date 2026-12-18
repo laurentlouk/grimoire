@@ -20,13 +20,14 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { appPlatforms } from './config.ts'
 import { declaredStates } from './declared.ts'
 import { findSigmaDeps } from './deps.ts'
 import { ROUTE_STATE_PREFIX } from './drivers/rn/route-states.ts'
 import { baselineDirOf } from './gate/baseline.ts'
 import { readHub, type HubApp } from './hub.ts'
 import { namesEachId, type DeclaredState, type RecaptureSelection, type SelectedState } from './reach.ts'
-import { BOTH_NATIVE, PLATFORMS, type Manifest, type Platform } from './types.ts'
+import { PLATFORMS, type Manifest, type Platform } from './types.ts'
 
 /**
  * Seconds a state takes on a platform no capture of the app timed: measured on a React Native app,
@@ -121,7 +122,7 @@ export const declaredIds = async (app: HubApp, hubDir: string): Promise<string[]
 
 /** What a full capture of an app takes, in words: `1086 stories on ios and android, about 2 h`; with no count when its code cannot be read. */
 export async function fullSize(app: HubApp, hub: { hub: string; out: string }, scope: FullScope = {}): Promise<string> {
-  const platforms: readonly Platform[] = isWebApp(app) ? ['web'] : (scope.platforms ?? BOTH_NATIVE)
+  const platforms: readonly Platform[] = isWebApp(app) ? ['web'] : (scope.platforms ?? appPlatforms(app))
   const on = isWebApp(app) ? '' : ` on ${platforms.join(' and ')}`
   const taking = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}${on}, ${aboutTime(platforms.reduce((sum, platform) => sum + secondsPerState(app, hub.out, platform) * count, 0))}`
   if (scope.screens !== undefined) return taking(scope.screens, 'screen', 'screens')

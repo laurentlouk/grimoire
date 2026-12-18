@@ -8,9 +8,9 @@
 //  The lines after it say which apps it certifies, where their board was published, and when; and, for
 //  an app whose change put states at risk (steps.ts), what was checked of them and why.
 //
-//  The PreToolUse hook (hooks/require-sigma-gate.ts) asks for the stamp only when a branch touches
-//  an app's UI: the globs of its `gate.paths` in the hub's sigma block, else the folders its build
-//  config lays out (components, routes, stories) and its token files. Shared here by both.
+//  An app's UI paths are the globs of its `gate.paths` in the hub's sigma block, else the folders its
+//  build config lays out (components, routes, stories) and its token files (`uiGlobsOf`): a change
+//  that touches them is one to ask about running the gate for (skills/sigma, "Ask first").
 
 export const STAMP_FILE = '.sigma-green'
 

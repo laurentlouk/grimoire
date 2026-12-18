@@ -5688,7 +5688,7 @@ function readBuildConfig(file) {
 const VIEW_SHAPES = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]
 
 const CAPTURE_SHAPE = {
-  devices: { ios: 'string', android: 'string' },
+  devices: { ios: optional('string'), android: optional('string') },
   app: { bundleId: 'string', scheme: 'string' },
   metro: { env: 'string{}' },
   controlUrl: 'string',
@@ -5717,7 +5717,9 @@ function captureValueProblems(value) {
   const record = (typeof value === 'object' && value !== null ? value : {})
   const settleValues = (typeof record['settle'] === 'object' && record['settle'] !== null ? record['settle'] : {})
   const url = record['controlUrl']
+  const devices = recordOf(record['devices'])
   return [
+    ...(typeof record['devices'] === 'object' && record['devices'] !== null && devices['ios'] === undefined && devices['android'] === undefined ? ['devices pins no device: give ios, android or both'] : []),
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
     ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
     ...atLeast('settle.identical', settleValues['identical'], 2),
@@ -5772,6 +5774,25 @@ function parseCaptureConfig(value, hub) {
     outDir: path.resolve(hub, config.outDir),
     assets: config.assets && { ...config.assets, snapshot: path.resolve(hub, config.assets.snapshot) },
     ...(config.routes === undefined ? {} : { routes: { ...config.routes, project: config.routes.project === null ? null : path.resolve(hub, config.routes.project) } }),
+  }
+}
+
+/** The native platforms a capture config pins a device for, in the board's order. */
+const pinnedPlatforms = (devices) => BOTH_NATIVE.filter((platform) => devices[platform] !== undefined)
+
+/**
+ * The platforms an app is captured on: a web app's, the web; a native app's, those its capture config
+ * pins a device for. Both when its config cannot be read: the capture then says what is wrong.
+ */
+function appPlatforms(app) {
+  if (app.kind === 'web-next' || app.kind === 'web-vite') return ['web']
+  if (app.captureConfig === null) return [...BOTH_NATIVE]
+  try {
+    const devices = recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices'])
+    const pinned = BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
+    return pinned.length === 0 ? [...BOTH_NATIVE] : pinned
+  } catch {
+    return [...BOTH_NATIVE]
   }
 }
 
@@ -8468,6 +8489,13 @@ const captureAll = async (deps) => {
 const tenthsOf = (ms) => Math.round(ms / 100) / 10
 
 /** The manifest of a capture folder: results of the current code version only. `timing`: where the run that wrote it spent its time. */
+/** A manifest on `platforms` alone: what it holds of another platform is no part of the app's board (an app captured on one platform). */
+const manifestOn = (manifest, platforms) => ({
+  ...manifest,
+  platforms: Object.fromEntries(Object.entries(manifest.platforms).filter(([platform]) => platforms.includes(platform))),
+  stories: manifest.stories.filter((story) => platforms.includes(story.platform)),
+})
+
 const buildManifest = (input) => {
   const current = input.results.filter((result) => result.versionKey === input.git.versionKey)
   const platforms = {}
@@ -9903,10 +9931,29 @@ const commandRunner =
       execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd, ...bounds }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
     })
 
+/**
+ * The platforms a capture asked for `asked` takes: those of them `devices` pins a device for. Asked
+ * for one alone that it pins none for, it is an error, which names the platforms it does pin.
+ */
+function capturedOn(asked, devices) {
+  const pinned = pinnedPlatforms(devices)
+  const taken = asked.filter((platform) => pinned.includes(platform))
+  const [alone] = asked
+  if (asked.length === 1 && alone !== undefined && taken.length === 0) throw new Error(`the capture config pins no ${alone} device (devices.${alone}): this app is captured on ${pinned.join(' and ')}`)
+  return taken
+}
+
+/** The device `devices` pins for `platform`; the capture asks only for those it pins (`capturedOn`). */
+const pinnedDevice = (devices, platform) => {
+  const label = devices[platform]
+  if (label === undefined) throw new Error(`the capture config pins no ${platform} device (devices.${platform})`)
+  return label
+}
+
 /** The pinned device of `platform`; on a device view (view.ts), its simulator and the screen of it that is lit. */
 const resolveTarget = async (platform, metroPort, config, runIn, onView = null) => {
   if (platform === 'ios') {
-    const label = config.devices.ios
+    const label = pinnedDevice(config.devices, 'ios')
     const udid = onView?.udid ?? findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
     return {
       launchTarget: { platform, udid },
@@ -9916,7 +9963,7 @@ const resolveTarget = async (platform, metroPort, config, runIn, onView = null) 
       prepare: () => prepareIos(udid, runIn),
     }
   }
-  const label = config.devices.android
+  const label = pinnedDevice(config.devices, 'android')
   const serial = await findEmulatorForAvd((await runIn('adb', ['devices'])).toString(), label, async (candidate) => (await runIn('adb', ['-s', candidate, 'emu', 'avd', 'name'])).toString())
   return {
     launchTarget: { platform, serial },
@@ -10062,9 +10109,9 @@ const runCapture = async (options) => {
 
   const manifest = buildManifest({
     git,
-    // The reference devices are pinned in config, whichever ran this time.
-    devices: { ios: config.devices.ios, android: config.devices.android },
-    results: [...store.list('ios'), ...store.list('android')],
+    // The reference devices are pinned in config, whichever ran this time; a platform it pins none for is not the app's.
+    devices: config.devices,
+    results: pinnedPlatforms(config.devices).flatMap((platform) => store.list(platform)),
     timing: { runSeconds: tenths(Date.now() - runStarted), metroSeconds: tenths(metroMs), prepareSeconds: tenths(prepareMs) },
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
@@ -10627,8 +10674,8 @@ const runRouteCapture = async (options
   const finish = () => {
     const manifest = buildManifest({
       git,
-      devices: { ios: config.devices.ios, android: config.devices.android },
-      results: [...store.list('ios'), ...store.list('android')],
+      devices: config.devices,
+      results: pinnedPlatforms(config.devices).flatMap((platform) => store.list(platform)),
       timing: {
         runSeconds: Math.round(((options.earlier?.runSeconds ?? 0) * 1000 + Date.now() - runStarted) / 100) / 10,
         metroSeconds: Math.round(((options.earlier?.metroSeconds ?? 0) * 1000 + metroMs) / 100) / 10,
@@ -15595,7 +15642,7 @@ const declaredIds = async (app, hubDir) => ((await statesIn(app, hubDir, {}, tru
 
 /** What a full capture of an app takes, in words: `1086 stories on ios and android, about 2 h`; with no count when its code cannot be read. */
 async function fullSize(app, hub, scope = {}) {
-  const platforms = isWebApp(app) ? ['web'] : (scope.platforms ?? BOTH_NATIVE)
+  const platforms = isWebApp(app) ? ['web'] : (scope.platforms ?? appPlatforms(app))
   const on = isWebApp(app) ? '' : ` on ${platforms.join(' and ')}`
   const taking = (count, one, many) => `${count} ${count === 1 ? one : many}${on}, ${aboutTime(platforms.reduce((sum, platform) => sum + secondsPerState(app, hub.out, platform) * count, 0))}`
   if (scope.screens !== undefined) return taking(scope.screens, 'screen', 'screens')
@@ -19547,7 +19594,8 @@ function changedFiles(root, since) {
   return [...new Set([...diff.split('\0'), ...untracked.split('\0')].filter((file) => file !== ''))].sort(byCodePoint)
 }
 
-const readManifestOf = (app) => JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
+/** The app's board as its capture folder holds it, on the app's platforms alone. */
+const readManifestOf = (app) => manifestOn(JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')), appPlatforms(app))
 
 /** The `<platform>/<id>` keys of states on their platforms. */
 const keysOf = (states) => new Set(states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
@@ -19655,8 +19703,18 @@ async function captureResumingOnce(input) {
   return capture([...args, '--resume'])
 }
 
-/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else both (BOTH_NATIVE). */
-const askedPlatforms = (web, native) => (web ? ['web'] : native.length === 1 ? [...native] : [...BOTH_NATIVE])
+/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else those the app is captured on (`own`). */
+const askedPlatforms = (web, native, own = BOTH_NATIVE) => (web ? ['web'] : native.length === 1 ? [...native] : [...own])
+
+/** The `--platform` a capture of the app is asked with when nothing narrower is: the one platform a native app is captured on; none for both, and for a web app. */
+const ownPlatformArgs = (app) => {
+  const own = appPlatforms(app)
+  const [alone] = own
+  return own.length === 1 && alone !== undefined && alone !== 'web' ? ['--platform', alone] : []
+}
+
+/** A baseline as an app reads it: its board on the app's platforms alone. */
+const baselineOn = (baseline, app) => (baseline === null ? null : { ...baseline, manifest: manifestOn(baseline.manifest, appPlatforms(app)) })
 
 /** Whether an app's capture config is a web one (its `platform`); a config that cannot be read is an error naming it. */
 function capturesWeb(captureConfig) {
@@ -19692,7 +19750,7 @@ async function captureSelection(input) {
   const native = [...new Set(selection.states.flatMap((state) => state.platforms))].filter((platform) => platform !== 'web')
   const args = ['capture', '--hub', hub, '--app', app.root, '--config', app.captureConfig, '--only', onlyPattern(ids)]
   if (native.length === 1) args.push('--platform', native[0] ?? '')
-  const asked = askedPlatforms(capturesWeb(app.captureConfig), native)
+  const asked = askedPlatforms(capturesWeb(app.captureConfig), native, appPlatforms(app))
   const platforms = (manifest) => PLATFORMS.filter((platform) => manifest.platforms[platform] !== undefined)
   if (input.resume === true && taken !== undefined) {
     const store = createFsStore(app.captureDir)
@@ -19771,8 +19829,12 @@ function writeRecaptureRecord(captureDir, record) {
   return file
 }
 
-/** The platform a preview of `app` is captured on: a web app's own, else the one asked for, else the hub's. */
-const previewPlatformOf = (app, asked, hubPlatform) => (app.kind === 'web-next' || app.kind === 'web-vite' ? 'web' : (asked ?? hubPlatform))
+/** The platform a preview takes: a web app's, the web; else the one asked for, else the hub's, unless the app is captured on another alone. */
+const previewPlatformOf = (app, asked, hubPlatform) => {
+  if (app.kind === 'web-next' || app.kind === 'web-vite') return 'web'
+  const own = appPlatforms(app)
+  return asked ?? (own.includes(hubPlatform) ? hubPlatform : (own[0] ?? hubPlatform))
+}
 
 /** The catalog a preview places the changed files with: rebuilt from the code, else the board's saved one and why. */
 async function previewCatalogOf(app, layout, saved, build) {
@@ -19814,7 +19876,7 @@ async function recaptureApps(options, scratch) {
   const catalogOf = options.catalogOf ?? ((of, config) => catalogFromCode(of, config))
   for (const app of apps) {
     const changed = options.files === null ? changedFiles(app.root, since) : [...new Set(options.files)].sort(byCodePoint)
-    const baseline = baselineHub === null ? null : readBaseline(baselineHub.out, app.name)
+    const baseline = baselineHub === null ? null : baselineOn(readBaseline(baselineHub.out, app.name), app)
     if (baselineHub !== null && baseline === null) {
       reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `no baseline of ${app.name} is recorded in ${baselineHub.hub}: record main's with sigma baseline --hub ${baselineHub.hub}` })
       continue
@@ -20758,18 +20820,18 @@ async function initFullWhy(app, hub, options) {
 
 /** The command that captures an app whole, as this run was asked for it, with `--full`. */
 const initFullCommand = (app, hub, options) => {
-  const alone = capturedOn(app, options)
+  const alone = initPlatformGiven(app, options)
   return ['init', '--hub', hub.hub, '--app', app.name, ...(alone === null ? [] : ['--platform', alone]), ...(options.resume ? ['--resume'] : []), '--full']
 }
 
 /** What a full capture of the app is asked for: one platform, or all of them. */
 const initScope = (app, options) => {
-  const alone = capturedOn(app, options)
+  const alone = initPlatformGiven(app, options)
   return alone === null ? {} : { platforms: [alone] }
 }
 
-/** The platform a React Native app is captured on alone, as `--platform` says; null for both, and for a web app. */
-const capturedOn = (app, options) => (initIsWeb(app) ? null : (options.platform ?? null))
+/** The platform a React Native app is captured on alone, as `--platform` says; null when it says none, and for a web app. */
+const initPlatformGiven = (app, options) => (initIsWeb(app) ? null : (options.platform ?? null))
 
 /**
  * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
@@ -20814,11 +20876,11 @@ async function initApp(app, hub, options) {
       }
     }
   }
-  const platformAlone = capturedOn(app, options)
+  const platformAlone = initPlatformGiven(app, options)
   log(`${app.name}: capturing ${captureWhat(only, platformAlone)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
   if (only === null) prepareWholeCapture(app, version.versionKey, resume)
   markCapture(app, version.versionKey, at)
-  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? ['--full'] : ['--only', onlyPattern(only)]), ...(platformAlone === null ? [] : ['--platform', platformAlone])]
+  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? ['--full'] : ['--only', onlyPattern(only)]), ...(platformAlone === null ? ownPlatformArgs(app) : ['--platform', platformAlone])]
   const exit = await captureResumingOnce({ capture, args, resume, log, name: app.name })
   if (exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${exit}): nothing written; its pictures are kept for sigma init${only === null ? ' --full' : ''} --resume` }
   endCapture(app)
@@ -20897,7 +20959,7 @@ async function runInit(options) {
       const size = whole && options.dryRun ? ` (${await fullSize(app, hub, initScope(app, options))}: a full capture, which needs --full, and only a person can ask for it)` : ''
       entries.push(
         options.dryRun
-          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null, capturedOn(app, options))}${size}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
+          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null, initPlatformGiven(app, options))}${size}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
           : { name: app.name, skipped: 'not written: the run stopped before it' },
       )
     }
@@ -21989,9 +22051,9 @@ async function publishBoard({ target, out, name, exec }) {
 //  The lines after it say which apps it certifies, where their board was published, and when; and, for
 //  an app whose change put states at risk (steps.ts), what was checked of them and why.
 //
-//  The PreToolUse hook (hooks/require-sigma-gate.ts) asks for the stamp only when a branch touches
-//  an app's UI: the globs of its `gate.paths` in the hub's sigma block, else the folders its build
-//  config lays out (components, routes, stories) and its token files. Shared here by both.
+//  An app's UI paths are the globs of its `gate.paths` in the hub's sigma block, else the folders its
+//  build config lays out (components, routes, stories) and its token files (`uiGlobsOf`): a change
+//  that touches them is one to ask about running the gate for (skills/sigma, "Ask first").
 
 const STAMP_FILE = '.sigma-green'
 
@@ -22364,7 +22426,7 @@ async function planApp(app, hub, options) {
   } catch (error) {
     return { failed: `${app.name}: ${error instanceof Error ? error.message : String(error)}: no stamp` }
   }
-  const baseline = readBaseline(hub.out, app.name)
+  const baseline = baselineOn(readBaseline(hub.out, app.name), app)
   // The PR's own change: from where it left main, which may be past the baseline (or before it).
   const since = baseline === null ? mergeBase(app.root, 'main') : prSince(app.root, baseline.info.ref, baseline.info.commit)
   const against = baseline === null || since === null ? null : await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest }, { since, accept: options.accept ?? [], byName: options.full !== true })
@@ -22473,13 +22535,13 @@ async function gateApp(plan, hub, others, options, report, allowed, accepted, ch
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
     prepareWholeCapture(app, versionKey, resume)
     markCapture(app, versionKey, at)
-    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig, '--full'], resume, log, name: app.name })
+    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig, '--full', ...ownPlatformArgs(app)], resume, log, name: app.name })
     if (exit !== 0) return { failed: `${app.name}: the capture failed (exit ${exit}): no stamp` }
     endCapture(app)
     const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
     // Every state is captured; those the PR's files reach, when reach could tell, are the ones a missing state or a "no before" note is about.
     const selection = against?.selection ?? null
-    const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, []), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
+    const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, [], appPlatforms(app)), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
     notTaken = checked.notTaken
     unreviewed = unreviewedOf(current, undefined, checked.missing)
     if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))
@@ -22642,7 +22704,7 @@ const endedFailed = (app, manifest, keys) =>
 /** Why an app cannot be refreshed, else its baseline and the ref's HEAD commit. */
 function checkApp(app, out, hubDir, ref) {
   if (app.captureConfig === null) return { skipped: 'it has no capture config in the sigma block: nothing captures it' }
-  const baseline = readBaseline(out, app.name)
+  const baseline = baselineOn(readBaseline(out, app.name), app)
   if (baseline === null) return { skipped: `no baseline to refresh. The first one needs a full capture of ${ref}, and only a person can ask for it: sigma capture --full, sigma build, then sigma baseline --hub ${hubDir}` }
   const repo = repoState(app.root)
   if (repo.branch !== ref) return { skipped: `its repo is on ${repo.branch ?? `a detached HEAD (${repo.commit.slice(0, 7)})`}, not ${ref}: check out ${ref}, then refresh` }
@@ -22743,7 +22805,7 @@ async function refreshApp(app, baseline, plan, to, hub, options, notes) {
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
     prepareWholeCapture(app, version.versionKey, resume)
     markCapture(app, version.versionKey, at)
-    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--full'], resume, log, name: app.name })
+    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--full', ...ownPlatformArgs(app)], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
     endCapture(app)
     notes.push(...endedFailed(app.name, JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))))
@@ -23466,6 +23528,7 @@ export {
   metroOverrideSource,
   missingHookMessage,
   narrowToPlatform,
+  capturedOn,
   openProject,
   onlyPattern,
   ownerResolver,
@@ -23737,9 +23800,18 @@ async function captureMain(args) {
     return 2
   }
   try {
-    const stop = await captureStop({ hub: resolve(parsed.hub), config: parsed.config, args, only: parsed.only, full: parsed.full, scope: { platforms: parsed.platforms, source: parsed.source } })
+    // A full capture is refused first, whatever else is wrong; a config that cannot be read is said after.
+    let readable = null
+    try {
+      readable = readCaptureConfig(parsed.config, resolve(parsed.hub))
+    } catch {
+      readable = null
+    }
+    // The platforms the config pins a device for: an app pinned to one is captured on that one alone. A device view brings its own.
+    const platforms = readable === null || parsed.view !== undefined ? parsed.platforms : capturedOn(parsed.platforms, readable.devices)
+    const stop = await captureStop({ hub: resolve(parsed.hub), config: parsed.config, args, only: parsed.only, full: parsed.full, scope: { platforms, source: parsed.source } })
     if (stop !== null) return refusedCapture(stop)
-    const pinned = readCaptureConfig(parsed.config, resolve(parsed.hub))
+    const pinned = readable ?? readCaptureConfig(parsed.config, resolve(parsed.hub))
     // A device view is captured as the config says but on its device, into its own folder; its screen
     // is checked before anything starts (drivers/rn/view.ts).
     const viewed = parsed.view === undefined ? null : viewCaptureOf(pinned, parsed.view)
@@ -23747,7 +23819,7 @@ async function captureMain(args) {
     const config = viewed?.config ?? pinned
     const common = {
       onView,
-      args: parsed,
+      args: { ...parsed, platforms },
       config,
       runtimeDir: RUNTIME_DIR,
       cacheDir: sigmaCacheDir(),
@@ -24618,4 +24690,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 1c976cb4f8795712f736bf6b7174d5b16bc832de2fb73e71df2628fdcf65a2f0 · body 30be9857e117d8228a1617063784e5933b8babfdb00d855975f3b3c5a37afaff · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 e9ad9f7acfbaa0bf30f1f7ca0dc82b2f5985dffda014ded4f9c820cff10bff4c · body dab346564f1ae06cd73c5aa9560a636e7d4ce95724b7b4ec4990a5bb498401c6 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/refs.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/views.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/png.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/visible-content.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/view.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/drivers/web/kept.ts src/sigma/drivers/web/run.ts src/sigma/declared.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/patch.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/tree-hash.ts src/sigma/canvas/trees.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/full.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/run-lock.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/gate/resume.ts src/sigma/canvas/record.ts src/sigma/canvas/view-folder.ts src/sigma/canvas/input.ts src/design/runtime.ts src/sigma/canvas/artboard-compare.ts src/sigma/canvas/atomic.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/publish.ts src/sigma/canvas/twins.ts src/sigma/canvas/to-draw.ts src/sigma/canvas/views.ts src/sigma/canvas/init.ts src/sigma/canvas/status.ts src/sigma/data/record-command.ts src/sigma/gate/steps.ts src/sigma/reach-names.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/canvas/update.ts src/sigma/cli.ts · do not edit: npm run build

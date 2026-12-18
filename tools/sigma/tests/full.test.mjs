@@ -56,6 +56,19 @@ test('`sigma capture` with no --only starts nothing: it exits 1 with how many st
   assert.equal(existsSync(dir), false, 'not even its folder is made')
 })
 
+test('an app whose capture config pins iOS alone is counted on iOS alone, and asked for Android it refuses before anything starts', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub, dir } = hubOver(app)
+  const config = path.join(hub, 'sigma', 'mobile', 'capture.json')
+  const pinned = readJson(config)
+  writeFileSync(config, JSON.stringify({ ...pinned, devices: { ios: pinned.devices.ios } }))
+  const args = ['capture', '--hub', hub, '--app', app, '--config', config]
+  const why = 'sigma capture: with no --only, this is a full capture: nothing was captured.\nFor some stories: --only <regex>. For what a change reaches: sigma recapture.\n'
+  assert.deepEqual(await run(args), { status: 1, stdout: '', stderr: `${why}${ask('8 stories on ios, about a minute', ...args, '--full')}\n` })
+  assert.deepEqual(await run([...args, '--platform', 'android', '--only', '^atoms-']), { status: 1, stdout: '', stderr: 'sigma capture: the capture config pins no android device (devices.android): this app is captured on ios\n' })
+  assert.equal(existsSync(dir), false, 'not even its folder is made')
+})
+
 test('`sigma capture` with an --only that matches every story is a full capture too; one that names stories, or matches some, is not', { skip: NEEDS_DEPS }, async () => {
   const app = appRepo()
   const { hub } = hubOver(app)

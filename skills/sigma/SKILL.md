@@ -311,6 +311,7 @@ node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --
 - **A state settles once `settle.identical` screenshots in a row match.** On a slow device the timeout also waits for 2 screenshots more than that. It stops at 6 times `settle.timeoutMs`, however few it took, even mid-screenshot: a hung `simctl` or `adb` is killed. A screenshot command that fails is tried again, up to 3 times in a row, before the capture stops. The `did not settle` message names the time that elapsed, not `settle.timeoutMs`: `did not settle: 5 screenshots in 30600 ms without 3 identical in a row`.
 - **Metro's cache is cleared only when it must be.** That is when one of these changed since the last start: Sigma's generated config, the app's lockfile, its `metro.config.js` or Babel config (with the local files each requires), or the environment the bundle inlines (the capture config's `metro.env`, any `EXPO_PUBLIC_` variable). A route run's fixture server keeps its port from run to run, so its seams' URLs do not change. The run says which. `SIGMA_METRO_CLEAR=1` clears it anyway, for a cache you suspect.
 - **Never start a capture while another one uses the simulators or Metro.**
+- **The app is captured on the platforms its capture config pins a device for.** Pin one alone (`"devices": { "ios": "iPhone 18 Pro" }`) and every command takes that one: the capture, the gate, the refresh, a full capture, and the baseline then recorded. What main's board holds of the other platform leaves the board at the next gate or refresh. `--platform` naming a platform with no device is refused before anything starts.
 - **The pinned simulator** is the capture config's `devices.ios`: its name, or its UDID when two simulators share a name. `--view <name>` captures on a device view's simulator instead, as stills, in the view's own folder: `sigma views --capture` runs it.
 - **A fresh simulator asks whether to open the app** ("Open in …?") the first time a deep link opens it. Accept it once, by hand, before the first capture.
 - **A `STORYBOOK_WS_PORT` other than the default** makes Metro rewrite the tracked `.storybook/storybook.requires.ts`. Restore that file after the capture (`git checkout -- .storybook/storybook.requires.ts`), or set the port in the Storybook config instead.
@@ -588,22 +589,19 @@ Exit codes:
 - **The gate warns** about what the branch shares with them. The warning never blocks.
 - **A fork's PR, and a missing or signed-out `gh`,** are skipped with a note on the board. `SIGMA_GH` names another gh program.
 
-### The hook a hub registers
+### Ask first: the gate is recommended, never required
 
-`tools/sigma/hooks/require-sigma-gate.mjs` blocks `gh pr create` when the branch touches an app's UI and the stamp is missing, stale, or for other apps, or the tree is dirty.
+The person who steers the work decides whether Sigma runs. The gate is recommended for a change to an app's UI. It is never a condition of the PR.
 
-1. **Copy it** into the hub's `.claude/hooks/`. It needs only Node. An installed plugin's path changes with each version, so the hub keeps its own copy.
-2. **Register it** in the hub's `.claude/settings.json`, in `PreToolUse` beside the other Bash hooks:
+1. **Ask once, before the work's commands start,** when the change will touch an app's UI paths: "Run Sigma's gate on <app>, on <its platforms>? It is recommended." Say what it takes: the changed code's own states first, a few minutes each.
+2. **Yes: run it** as above, on the platforms the app's capture config pins. Then open the PR.
+3. **No: do not run it.** The PR body says so in one line: `Sigma: not run (<who>, <date>)`.
+4. **The answer is final** for that change. Never run the gate after a no, never ask again, and never hold the PR for it.
 
-```json
-{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/require-sigma-gate.mjs\" --hub \"$CLAUDE_PROJECT_DIR\"" }
-```
-
-- **UI paths** are the app's `gate.paths` globs in its sigma block entry, from the app root: `"gate": { "paths": ["src/components/**", "src/app/**"] }`.
-- **Without them,** they are the components, routes and stories folders its build config names, and its token files.
-- **It compares the branch with `origin/main`,** and blocks when it cannot.
-- **It reads the command's own words.** A quoted `gh pr create` is not one. The checkout is the last `cd`, else the session's cwd. A `--repo` naming a repo the block does not list passes.
-- **Never write `.sigma-green` by hand,** and never bypass the hook.
+- **UI paths** are the app's `gate.paths` globs in its sigma block entry, from the app root: `"gate": { "paths": ["src/components/**", "src/app/**"] }`. Without them, they are the components, routes and stories folders its build config names, and its token files.
+- **A hub writes this as a rule** in its CLAUDE.md, not as a hook: a hook cannot tell what the person decided. Grimoire ships no PreToolUse hook for Sigma since 0.132.0. A hub that copied one removes it, and its entry in `.claude/settings.json`.
+- **With nobody to ask** (an unattended run), Sigma runs only where the run's own configuration names it.
+- **Never write `.sigma-green` by hand.** It is the gate's proof that it ran on that exact tree.
 
 ## Compare two captures
 
