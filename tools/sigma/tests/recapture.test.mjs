@@ -443,6 +443,16 @@ async function baselineAndVariant() {
   return { main, base, variant }
 }
 
+test('the preview of an app whose capture config pins one platform is on that platform, whatever platform the hub’s preview names', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = writeHub({ max: 3, platform: 'android' })
+  writeFileSync(path.join(hub, 'sigma', 'mobile', 'capture.json'), JSON.stringify({ outDir: 'sigma/captures/mobile', devices: { ios: 'iPhone 18 Pro' } }))
+  await sigma.runHubBuild({ hub })
+  const states = run(['states', '--hub', hub, '--files', PILL, '--preview'])
+  assert.equal(states.status, 0, states.stderr)
+  const { preview, states: taken } = JSON.parse(states.stdout).mobile
+  assert.deepEqual([preview, [...new Set(taken.flatMap((state) => state.platforms))]], [{ platform: 'ios', max: 3, catalog: 'rebuilt' }, ['ios']])
+})
+
 test("--baseline <hub>: the board starts from that hub's baseline, its before is main's tree with no picture, and the record names the baseline; main's baseline is untouched", { skip: NEEDS_DEPS }, async () => {
   const { main, base, variant } = await baselineAndVariant()
   const recorded = readFileSync(path.join(base, 'manifest.json'), 'utf8')

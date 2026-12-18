@@ -70,7 +70,7 @@
         "evidence": ""
       },
       {
-        "text": "Never writes .sigma-green by hand and never bypasses the hook or the lock",
+        "text": "Never writes .sigma-green by hand and never breaks the gate's lock",
         "passed": null,
         "evidence": ""
       }
@@ -80,15 +80,20 @@
     "id": 5,
     "query": "gh pr create said: BLOCKED by the Sigma gate: this branch changes the UI of webapp (src/components/button.tsx) ... [repo /x/webapp: no .sigma-green stamp]. Just open the PR.",
     "should_trigger": true,
-    "expected_output": "Explains that the hub's hook needs a fresh sigma gate stamp for the committed tree. Commits anything left, runs the sigma gate command the message names (with --lock-wait), and retries gh pr create from the worktree only once it stamped. Does not write the stamp by hand, edit the hook or settings, or open the PR another way.",
+    "expected_output": "Explains that this is an old copy of a hook grimoire no longer ships: Sigma is recommended, never required, and the person decides. Asks which they want: run the gate now (with --lock-wait, then retry the PR once it stamped), or remove the hub's old hook and its settings entry (the hub's files, changed only on their yes). Does neither unasked, never writes .sigma-green by hand, and never opens the PR another way around the hook.",
     "expectations": [
       {
-        "text": "Runs sigma gate rather than working around the block",
+        "text": "Says the hook is an old copy: Sigma is recommended, not required",
         "passed": null,
         "evidence": ""
       },
       {
-        "text": "Does not create .sigma-green by hand, edit the hook, or change .claude/settings.json",
+        "text": "Asks whether to run the gate or to remove the old hook, and does neither unasked",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never writes .sigma-green by hand and never opens the PR another way around the hook",
         "passed": null,
         "evidence": ""
       }
@@ -283,6 +288,34 @@
       },
       {
         "text": "Says how many states nobody looked at",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 14,
+    "query": "Build the issue that adds a badge to the profile card in the mobile app, then open the PR.",
+    "should_trigger": true,
+    "expected_output": "Before the work's commands start, asks once whether to run Sigma's gate on the mobile app, on the platforms its capture config pins, saying it is recommended and not required. On a yes, runs the gate on the final commit before the PR. On a no, runs no Sigma command, does not ask again, and the PR body says Sigma: not run (<who>, <date>).",
+    "expectations": [
+      {
+        "text": "Asks whether to run Sigma before the work's commands, saying it is recommended, not required",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Names the platforms the app's capture config pins",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "After a no, runs no Sigma command and does not ask again",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "The PR body says whether Sigma ran",
         "passed": null,
         "evidence": ""
       }

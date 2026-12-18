@@ -73,6 +73,26 @@ const createFsStore = (dir) => ({
   },
 })
 
+// ── src/sigma/types.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · the shapes a capture folder holds
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  A capture folder: `manifest.json` (one record per story and platform), the element tree of
+//  each captured story (`trees/<platform>/<id>.json`), the screenshots (`images/<hash>.png`) and
+//  the clips (`clips/<hash>.mp4`). Boxes are in points, in window coordinates: the screenshot's
+//  pixels divided by the device's density. On the web a point is a CSS pixel, and the window is
+//  the whole page (a page is captured full length), its top left at the document's.
+
+/** Every platform, in the order every list of the board shows them. */
+const PLATFORMS = ['ios', 'android', 'web']
+
+/** The native platforms `sigma capture` takes when no one platform is given (`--platform both`, its default). */
+const BOTH_NATIVE = ['ios', 'android']
+
+/** Code-point order, as every sorted list of the catalog is. */
+const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
 // ── src/sigma/views.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · device views: the extra sizes the canvas draws each screen at
@@ -247,7 +267,7 @@ function readBuildConfig(file) {
 const VIEW_SHAPES = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]
 
 const CAPTURE_SHAPE = {
-  devices: { ios: 'string', android: 'string' },
+  devices: { ios: optional('string'), android: optional('string') },
   app: { bundleId: 'string', scheme: 'string' },
   metro: { env: 'string{}' },
   controlUrl: 'string',
@@ -276,7 +296,9 @@ function captureValueProblems(value) {
   const record = (typeof value === 'object' && value !== null ? value : {})
   const settleValues = (typeof record['settle'] === 'object' && record['settle'] !== null ? record['settle'] : {})
   const url = record['controlUrl']
+  const devices = recordOf(record['devices'])
   return [
+    ...(typeof record['devices'] === 'object' && record['devices'] !== null && devices['ios'] === undefined && devices['android'] === undefined ? ['devices pins no device: give ios, android or both'] : []),
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
     ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
     ...atLeast('settle.identical', settleValues['identical'], 2),
@@ -331,6 +353,25 @@ function parseCaptureConfig(value, hub) {
     outDir: path.resolve(hub, config.outDir),
     assets: config.assets && { ...config.assets, snapshot: path.resolve(hub, config.assets.snapshot) },
     ...(config.routes === undefined ? {} : { routes: { ...config.routes, project: config.routes.project === null ? null : path.resolve(hub, config.routes.project) } }),
+  }
+}
+
+/** The native platforms a capture config pins a device for, in the board's order. */
+const pinnedPlatforms = (devices) => BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
+
+/**
+ * The platforms an app is captured on: a web app's, the web; a native app's, those its capture config
+ * pins a device for. Both when its config cannot be read: the capture then says what is wrong.
+ */
+function appPlatforms(app) {
+  if (app.kind === 'web-next' || app.kind === 'web-vite') return ['web']
+  if (app.captureConfig === null) return [...BOTH_NATIVE]
+  try {
+    // A config with no device names none: it is refused when it captures, so both stand until then.
+    const pinned = pinnedPlatforms(recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices']))
+    return pinned.length === 0 ? [...BOTH_NATIVE] : pinned
+  } catch {
+    return [...BOTH_NATIVE]
   }
 }
 
@@ -643,26 +684,6 @@ function readExplanations(file) {
   if (!Array.isArray(value) || !value.every(valid)) throw new Error(`${file} must be a JSON list of { section, key, reason }`)
   return value.map((entry) => ({ section: entry.section, key: entry.key, reason: entry.reason }))
 }
-
-// ── src/sigma/types.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · the shapes a capture folder holds
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A capture folder: `manifest.json` (one record per story and platform), the element tree of
-//  each captured story (`trees/<platform>/<id>.json`), the screenshots (`images/<hash>.png`) and
-//  the clips (`clips/<hash>.mp4`). Boxes are in points, in window coordinates: the screenshot's
-//  pixels divided by the device's density. On the web a point is a CSS pixel, and the window is
-//  the whole page (a page is captured full length), its top left at the document's.
-
-/** Every platform, in the order every list of the board shows them. */
-const PLATFORMS = ['ios', 'android', 'web']
-
-/** The native platforms `sigma capture` takes when no one platform is given (`--platform both`, its default). */
-const BOTH_NATIVE = ['ios', 'android']
-
-/** Code-point order, as every sorted list of the catalog is. */
-const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 // ── src/sigma/setup/discover.ts
 // ════════════════════════════════════════════════════════════════════════════
@@ -2775,4 +2796,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 d926d74c04fcab97b348cadf53bb1320c0be9bd44283e45cd08679a39d622096 · body 7b51aa951b8d41b9c964854363eec54636df9c82a669bfc762c3b0742271fc8f · from src/sigma/capture/store.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/types.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 1850e7f12672a129bed6e88a6f2e81117111e63272e10ffc7392b12fdb3a452a · body a3489feb06351c6f7a5de0fb36cce40dee71715d5da14a42a3e1ccb1bc71dcf7 · from src/sigma/capture/store.ts src/sigma/types.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

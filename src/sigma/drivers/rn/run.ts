@@ -26,7 +26,7 @@ import { settleLimitMs } from '../../capture/settle.ts'
 import { createFsStore } from '../../capture/store.ts'
 import { transcodeClip } from '../../capture/transcode.ts'
 import type { ControlClient, DeviceDriver, RunFn, ScratchFile } from '../../capture/types.ts'
-import type { SigmaCaptureConfig } from '../../config.ts'
+import { pinnedPlatforms, type SigmaCaptureConfig } from '../../config.ts'
 import { BOTH_NATIVE, type NativePlatform, type Platform, type RunTiming } from '../../types.ts'
 import { createHttpControl } from './control.ts'
 import { createAndroidDevice, createIosDevice } from './devices.ts'
@@ -272,10 +272,29 @@ export const commandRunner =
 /** A pinned device, found running: its driver, its screen recorder, the launch commands, and how to prepare it (status bar, animations). */
 export type Target = { launchTarget: LaunchTarget; device: DeviceDriver; recorder: ScreenRecorder; commands: string[][]; prepare: () => Promise<Restore> }
 
+/**
+ * The platforms a capture asked for `asked` takes: those of them `devices` pins a device for. Asked
+ * for one alone that it pins none for, it is an error, which names the platforms it does pin.
+ */
+export function capturedOn(asked: readonly NativePlatform[], devices: SigmaCaptureConfig['devices']): NativePlatform[] {
+  const pinned = pinnedPlatforms(devices)
+  const taken = asked.filter((platform) => pinned.includes(platform))
+  const [alone] = asked
+  if (asked.length === 1 && alone !== undefined && taken.length === 0) throw new Error(`the capture config pins no ${alone} device (devices.${alone}): this app is captured on ${pinned.join(' and ')}`)
+  return taken
+}
+
+/** The device `devices` pins for `platform`; the capture asks only for those it pins (`capturedOn`). */
+const pinnedDevice = (devices: SigmaCaptureConfig['devices'], platform: NativePlatform): string => {
+  const label = devices[platform]
+  if (label === undefined) throw new Error(`the capture config pins no ${platform} device (devices.${platform})`)
+  return label
+}
+
 /** The pinned device of `platform`; on a device view (view.ts), its simulator and the screen of it that is lit. */
 export const resolveTarget = async (platform: NativePlatform, metroPort: number, config: SigmaCaptureConfig, runIn: RunFn, onView: ViewTarget | null = null): Promise<Target> => {
   if (platform === 'ios') {
-    const label = config.devices.ios
+    const label = pinnedDevice(config.devices, 'ios')
     const udid = onView?.udid ?? findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
     return {
       launchTarget: { platform, udid },
@@ -285,7 +304,7 @@ export const resolveTarget = async (platform: NativePlatform, metroPort: number,
       prepare: () => prepareIos(udid, runIn),
     }
   }
-  const label = config.devices.android
+  const label = pinnedDevice(config.devices, 'android')
   const serial = await findEmulatorForAvd((await runIn('adb', ['devices'])).toString(), label, async (candidate) => (await runIn('adb', ['-s', candidate, 'emu', 'avd', 'name'])).toString())
   return {
     launchTarget: { platform, serial },
@@ -431,9 +450,9 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
 
   const manifest = buildManifest({
     git,
-    // The reference devices are pinned in config, whichever ran this time.
-    devices: { ios: config.devices.ios, android: config.devices.android },
-    results: [...store.list('ios'), ...store.list('android')],
+    // The reference devices are pinned in config, whichever ran this time; a platform it pins none for is not the app's.
+    devices: config.devices,
+    results: pinnedPlatforms(config.devices).flatMap((platform) => store.list(platform)),
     timing: { runSeconds: tenths(Date.now() - runStarted), metroSeconds: tenths(metroMs), prepareSeconds: tenths(prepareMs) },
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)

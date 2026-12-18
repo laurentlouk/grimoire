@@ -21,7 +21,7 @@ import type { RunTiming } from '../../types.ts'
 import { loadQuarantine } from '../../capture/quarantine.ts'
 import { createFsStore } from '../../capture/store.ts'
 import type { CaptureStory, QuarantineEntry, TreeSource } from '../../capture/types.ts'
-import type { SigmaCaptureConfig } from '../../config.ts'
+import { pinnedPlatforms, type SigmaCaptureConfig } from '../../config.ts'
 import { type DataInput, replayedSources } from '../../data/data-config.ts'
 import { type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
 import { reverseCommands } from './launch.ts'
@@ -92,8 +92,8 @@ export const runRouteCapture = async (options: {
   const finish = (): number => {
     const manifest = buildManifest({
       git,
-      devices: { ios: config.devices.ios, android: config.devices.android },
-      results: [...store.list('ios'), ...store.list('android')],
+      devices: config.devices,
+      results: pinnedPlatforms(config.devices).flatMap((platform) => store.list(platform)),
       timing: {
         runSeconds: Math.round(((options.earlier?.runSeconds ?? 0) * 1000 + Date.now() - runStarted) / 100) / 10,
         metroSeconds: Math.round(((options.earlier?.metroSeconds ?? 0) * 1000 + metroMs) / 100) / 10,

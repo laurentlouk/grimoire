@@ -165,7 +165,7 @@ import { SettleTimeoutError, imageHash, settle } from './capture/settle.ts'
 import { createFsStore } from './capture/store.ts'
 import { parseLeadingFreeze, transcodeClip } from './capture/transcode.ts'
 import { compareCaptures, explanationFor, formatReport, readExplanations } from './compare.ts'
-import { isWebCaptureConfig, parseBuildConfig, parseCaptureConfig, parseWebCaptureConfig, readBuildConfig, readCaptureConfig, readWebCaptureConfig } from './config.ts'
+import { isWebCaptureConfig, parseBuildConfig, parseCaptureConfig, parseWebCaptureConfig, readBuildConfig, readCaptureConfig, readWebCaptureConfig, type SigmaCaptureConfig } from './config.ts'
 import { browserConsentText, findSigmaDeps, installChromium, installedChromium, loadPlaywright, loadTypeScript, sigmaBrowsersDir, sigmaCacheDir } from './deps.ts'
 import { createHttpControl } from './drivers/rn/control.ts'
 import { createAndroidDevice, createIosDevice } from './drivers/rn/devices.ts'
@@ -174,7 +174,7 @@ import { deepLinkCommand, launchCommands, reverseCommands } from './drivers/rn/l
 import { freePort, metroEnv, metroOverrideHonoured, metroOverrideSource, runModuleSource, startMetro, writeMetroOverride } from './drivers/rn/metro.ts'
 import { prepareAndroid, prepareIos } from './drivers/rn/prepare-device.ts'
 import { createAndroidRecorder, createIosRecorder } from './drivers/rn/record.ts'
-import { CAPTURE_USAGE, commandRunner, createLauncher, parseCaptureArgs, quarantineExclusion, removeLeftScratch, runCapture, scratchFile } from './drivers/rn/run.ts'
+import { CAPTURE_USAGE, capturedOn, commandRunner, createLauncher, parseCaptureArgs, quarantineExclusion, removeLeftScratch, runCapture, scratchFile } from './drivers/rn/run.ts'
 import { createInterrupt } from './drivers/rn/interrupt.ts'
 import { startRouteChannel } from './drivers/rn/route-channel.ts'
 import { createRouteSession } from './drivers/rn/route-session.ts'
@@ -346,6 +346,7 @@ export {
   metroOverrideSource,
   missingHookMessage,
   narrowToPlatform,
+  capturedOn,
   openProject,
   onlyPattern,
   ownerResolver,
@@ -617,9 +618,18 @@ async function captureMain(args: string[]): Promise<number> {
     return 2
   }
   try {
-    const stop = await captureStop({ hub: resolve(parsed.hub), config: parsed.config, args, only: parsed.only, full: parsed.full, scope: { platforms: parsed.platforms, source: parsed.source } })
+    // A full capture is refused first, whatever else is wrong; a config that cannot be read is said after.
+    let readable: SigmaCaptureConfig | null = null
+    try {
+      readable = readCaptureConfig(parsed.config, resolve(parsed.hub))
+    } catch {
+      readable = null
+    }
+    // The platforms the config pins a device for: an app pinned to one is captured on that one alone. A device view brings its own.
+    const platforms = readable === null || parsed.view !== undefined ? parsed.platforms : capturedOn(parsed.platforms, readable.devices)
+    const stop = await captureStop({ hub: resolve(parsed.hub), config: parsed.config, args, only: parsed.only, full: parsed.full, scope: { platforms, source: parsed.source } })
     if (stop !== null) return refusedCapture(stop)
-    const pinned = readCaptureConfig(parsed.config, resolve(parsed.hub))
+    const pinned = readable ?? readCaptureConfig(parsed.config, resolve(parsed.hub))
     // A device view is captured as the config says but on its device, into its own folder; its screen
     // is checked before anything starts (drivers/rn/view.ts).
     const viewed = parsed.view === undefined ? null : viewCaptureOf(pinned, parsed.view)
@@ -627,7 +637,7 @@ async function captureMain(args: string[]): Promise<number> {
     const config = viewed?.config ?? pinned
     const common = {
       onView,
-      args: parsed,
+      args: { ...parsed, platforms },
       config,
       runtimeDir: RUNTIME_DIR,
       cacheDir: sigmaCacheDir(),

@@ -14,6 +14,7 @@
 
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { BOTH_NATIVE, type NativePlatform, type Platform } from './types.ts'
 import { VIEW_NAME, type DeviceView } from './views.ts'
 
 /** The files that declare the project's tokens, each relative to the app root; null for one the project does not have. */
@@ -171,8 +172,12 @@ export function readBuildConfig(file: string): SigmaBuildConfig {
 
 /** The project's values a capture run reads (`sigma capture --config`). */
 export type SigmaCaptureConfig = {
-  /** The reference devices, pinned so a capture says what it was taken on: the iPhone simulator, by name or UDID, and the Android emulator's AVD. */
-  devices: { ios: string; android: string }
+  /**
+   * The reference devices, pinned so a capture says what it was taken on: the iPhone simulator, by
+   * name or UDID, and the Android emulator's AVD. The app is captured on the platforms it pins a
+   * device for, one or both: every command takes those alone (`pinnedPlatforms`).
+   */
+  devices: { ios?: string; android?: string }
   /** The app as the devices know it: its bundle id (iOS) or application id (Android), and the scheme its dev client opens. */
   app: { bundleId: string; scheme: string }
   /** Metro's switches the app reads (the Storybook flag its `metro.config.js` reads, say), set when Sigma starts it. */
@@ -217,7 +222,7 @@ export type SigmaRoutesConfig = {
 const VIEW_SHAPES: Shape[] = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]
 
 const CAPTURE_SHAPE: Shape = {
-  devices: { ios: 'string', android: 'string' },
+  devices: { ios: optional('string'), android: optional('string') },
   app: { bundleId: 'string', scheme: 'string' },
   metro: { env: 'string{}' },
   controlUrl: 'string',
@@ -246,7 +251,9 @@ function captureValueProblems(value: unknown): string[] {
   const record = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
   const settleValues = (typeof record['settle'] === 'object' && record['settle'] !== null ? record['settle'] : {}) as Record<string, unknown>
   const url = record['controlUrl']
+  const devices = recordOf(record['devices'])
   return [
+    ...(typeof record['devices'] === 'object' && record['devices'] !== null && devices['ios'] === undefined && devices['android'] === undefined ? ['devices pins no device: give ios, android or both'] : []),
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
     ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
     ...atLeast('settle.identical', settleValues['identical'], 2),
@@ -301,6 +308,25 @@ export function parseCaptureConfig(value: unknown, hub: string): SigmaCaptureCon
     outDir: path.resolve(hub, config.outDir),
     assets: config.assets && { ...config.assets, snapshot: path.resolve(hub, config.assets.snapshot) },
     ...(config.routes === undefined ? {} : { routes: { ...config.routes, project: config.routes.project === null ? null : path.resolve(hub, config.routes.project) } }),
+  }
+}
+
+/** The native platforms a capture config pins a device for, in the board's order. */
+export const pinnedPlatforms = (devices: Partial<Record<NativePlatform, unknown>>): NativePlatform[] => BOTH_NATIVE.filter((platform) => typeof devices[platform] === 'string')
+
+/**
+ * The platforms an app is captured on: a web app's, the web; a native app's, those its capture config
+ * pins a device for. Both when its config cannot be read: the capture then says what is wrong.
+ */
+export function appPlatforms(app: { kind: string; captureConfig: string | null }): Platform[] {
+  if (app.kind === 'web-next' || app.kind === 'web-vite') return ['web']
+  if (app.captureConfig === null) return [...BOTH_NATIVE]
+  try {
+    // A config with no device names none: it is refused when it captures, so both stand until then.
+    const pinned = pinnedPlatforms(recordOf(recordOf(JSON.parse(readFileSync(app.captureConfig, 'utf8')))['devices']))
+    return pinned.length === 0 ? [...BOTH_NATIVE] : pinned
+  } catch {
+    return [...BOTH_NATIVE]
   }
 }
 

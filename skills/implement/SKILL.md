@@ -16,6 +16,8 @@ Do this for every issue, before dispatching:
 3. Show the user what it plans for the data model, the architecture and the user flows of this issue's slice, each with what is there now. Do it in one message, with the path of its page (`before.html`, beside the report).
 4. Go on. Nothing waits on it (grimoire-live opens it in a pane to acknowledge).
 
+**Sigma, when the issue changes an app's UI** and the workspace's `grimoire.config.json` has a `sigma` block: ask the user once, now, whether to run Sigma's gate before the PR, on the app's platforms (the sigma skill, "Ask first"). It is recommended, never required. Their answer is final: yes runs it on the final commit; no leaves it out, and the PR body says `Sigma: not run (<who>, <date>)`.
+
 ## Who builds it
 
 Dispatch the team agent that owns the repository the issue touches: from `AGENTS.md`, via `launch-agent`, with its memory pasted in.
@@ -185,5 +187,7 @@ Tell the user in the same message as the PR.
 ## Open the PR and stop
 
 Commit to the issue's branch, open one PR per repository titled with the ticket, and update the issue's status. Stop at the PR.
+
+With the user's yes to Sigma, run its gate on the final commit before the PR, and say what it checked in the PR body.
 
 **Next:** `review`.

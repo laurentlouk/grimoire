@@ -45,7 +45,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { catalogFromCode, runHubBuild, type HubBuildOthers } from './build.ts'
-import { isWebCaptureConfig, readBuildConfig, type SigmaBuildConfig } from './config.ts'
+import { appPlatforms, isWebCaptureConfig, readBuildConfig, type SigmaBuildConfig } from './config.ts'
 import { everyState, fullStop, whyEvery } from './full.ts'
 import { readHub, hubApp, type HubApp } from './hub.ts'
 import {
@@ -72,7 +72,7 @@ import type { Catalog } from './catalog/types.ts'
 import { keptOnResume } from './capture/loop.ts'
 import { createFsStore } from './capture/store.ts'
 import type { GitInfo } from './capture/git.ts'
-import { buildManifest } from './capture/manifest.ts'
+import { buildManifest, manifestOn } from './capture/manifest.ts'
 import { readBaseline, recaptureBaselineOf, restoreBaseline } from './gate/baseline.ts'
 import { keptImage, useFeaturePictures } from './capture/pictures.ts'
 import { readTreeOf } from './generator/site.ts'
@@ -215,7 +215,8 @@ export function changedFiles(root: string, since: string): string[] {
   return [...new Set([...diff.split('\0'), ...untracked.split('\0')].filter((file) => file !== ''))].sort(byCodePoint)
 }
 
-const readManifestOf = (app: HubApp): Manifest => JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
+/** The app's board as its capture folder holds it, on the app's platforms alone. */
+const readManifestOf = (app: HubApp): Manifest => manifestOn(JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest, appPlatforms(app))
 
 /** The `<platform>/<id>` keys of states on their platforms. */
 const keysOf = (states: readonly SelectedState[]): Set<string> => new Set(states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
@@ -259,7 +260,7 @@ const writeManifest = (captureDir: string, manifest: Manifest): Manifest => {
  * the new code, so it is left off the board rather than passed off as one. A capture that took none
  * of the states asked for names no new version: the board stays the one from before, without them.
  */
-function carryOver(captureDir: string, before: Manifest, captured: Manifest, selection: RecaptureSelection): Manifest {
+function carryOver(captureDir: string, before: Manifest, captured: Manifest, selection: RecaptureSelection, own: readonly Platform[]): Manifest {
   const store = createFsStore(captureDir)
   forget(captureDir, selection.gone)
   const selected = keysOf(selection.states)
@@ -267,9 +268,9 @@ function carryOver(captureDir: string, before: Manifest, captured: Manifest, sel
   // Reached and not captured again: it keeps its old code version, so the new board leaves it out.
   const stale = keysOf(selection.stale ?? [])
   const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key) && !stale.has(key)))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
-  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states]))
+  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states], own))
   forgetKeys(
     captureDir,
     [...selected].filter((key) => !results.some((result) => `${result.platform}/${result.id}` === key && result.versionKey === versionKey)),
@@ -277,17 +278,22 @@ function carryOver(captureDir: string, before: Manifest, captured: Manifest, sel
   for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
   return writeManifest(
     captureDir,
-    buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)), ...(captured.timing === undefined ? {} : { timing: captured.timing }) }),
+    buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: own.flatMap((platform) => store.list(platform)), ...(captured.timing === undefined ? {} : { timing: captured.timing }) }),
   )
 }
 
-/** Drops states (the gone ones, or those a capture did not take) from a capture folder that captured nothing again: the journal without them, the manifest written again from it, the code version unchanged. */
-function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedState[]): Manifest {
-  if (gone.length === 0) return before
+/**
+ * Drops states (the gone ones, or those a capture did not take) from a capture folder that captured
+ * nothing again: the journal without them, the manifest written again from it, on the app's platforms
+ * (`own`) alone, the code version unchanged.
+ */
+function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedState[], own: readonly Platform[]): Manifest {
+  // None gone: the board as read, on the app's platforms; what the folder held of another goes.
+  if (gone.length === 0) return writeManifest(captureDir, before)
   forget(captureDir, gone)
   const store = createFsStore(captureDir)
   const current = new Set(before.stories.map((story) => `${story.platform}/${story.id}`))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => current.has(`${result.platform}/${result.id}`))?.versionKey
   // None left: every state the board held is gone.
   if (versionKey === undefined) return writeManifest(captureDir, { ...before, platforms: {}, stories: [] })
@@ -295,16 +301,18 @@ function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedS
 }
 
 /**
- * Stamps every state of a capture folder's board with the code version `git`, the one a capture of
- * that code would record (capture/git.ts): their results in the journal, and the manifest written
- * again from it. For a board the code's change reaches in no state, so each one stands for the new
- * code as it is (gate/refresh.ts).
+ * Stamps every state of an app's board with the code version `git`, the one a capture of that code
+ * would record (capture/git.ts): their results in the journal, and the manifest written again from
+ * it, on the app's platforms alone. For a board the code's change reaches in no state, so each one
+ * stands for the new code as it is (gate/refresh.ts).
  */
-export function restampCapture(captureDir: string, git: GitInfo): Manifest {
-  const before = JSON.parse(readFileSync(path.join(captureDir, 'manifest.json'), 'utf8')) as Manifest
+export function restampCapture(app: HubApp, git: GitInfo): Manifest {
+  const { captureDir } = app
+  const own = appPlatforms(app)
+  const before = readManifestOf(app)
   const store = createFsStore(captureDir)
   const onBoard = new Set(before.stories.map((story) => `${story.platform}/${story.id}`))
-  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const results = own.flatMap((platform) => store.list(platform))
     .filter((result) => onBoard.has(`${result.platform}/${result.id}`))
     .map((result) => ({ ...result, versionKey: git.versionKey }))
   for (const result of results) store.write(result)
@@ -330,8 +338,18 @@ export async function captureResumingOnce(input: { capture: (args: string[]) => 
  */
 export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; after: Manifest; asked: Platform[]; took: Platform[] }
 
-/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else both (BOTH_NATIVE). */
-export const askedPlatforms = (web: boolean, native: readonly Platform[]): Platform[] => (web ? ['web'] : native.length === 1 ? [...native] : [...BOTH_NATIVE])
+/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else those the app is captured on (`own`). */
+export const askedPlatforms = (web: boolean, native: readonly Platform[], own: readonly Platform[] = BOTH_NATIVE): Platform[] => (web ? ['web'] : native.length === 1 ? [...native] : [...own])
+
+/** The `--platform` a capture of the app is asked with when nothing narrower is: the one platform a native app is captured on; none for both, and for a web app. */
+export const ownPlatformArgs = (app: HubApp): string[] => {
+  const own = appPlatforms(app)
+  const [alone] = own
+  return own.length === 1 && alone !== undefined && alone !== 'web' ? ['--platform', alone] : []
+}
+
+/** A baseline as an app reads it: its board on the app's platforms alone. */
+export const baselineOn = <B extends { manifest: Manifest }>(baseline: B | null, app: HubApp): B | null => (baseline === null ? null : { ...baseline, manifest: manifestOn(baseline.manifest, appPlatforms(app)) })
 
 /** Whether an app's capture config is a web one (its `platform`); a config that cannot be read is an error naming it. */
 export function capturesWeb(captureConfig: string): boolean {
@@ -360,14 +378,14 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   const before = readManifestOf(app)
   if (selection.states.length === 0) {
     if (selection.gone.length > 0) log(`${app.name}: dropping ${selection.gone.length} states the code no longer declares: ${selection.gone.map((state) => state.id).join(', ')}`)
-    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone), asked: [], took: [] }
+    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone, appPlatforms(app)), asked: [], took: [] }
   }
   if (app.captureConfig === null) throw new Error(`${app.name} has no capture config in the sigma block`)
   const ids = selection.states.map((state) => state.id)
   const native = [...new Set(selection.states.flatMap((state) => state.platforms))].filter((platform) => platform !== 'web')
   const args = ['capture', '--hub', hub, '--app', app.root, '--config', app.captureConfig, '--only', onlyPattern(ids)]
   if (native.length === 1) args.push('--platform', native[0] ?? '')
-  const asked = askedPlatforms(capturesWeb(app.captureConfig), native)
+  const asked = askedPlatforms(capturesWeb(app.captureConfig), native, appPlatforms(app))
   const platforms = (manifest: Manifest): Platform[] => PLATFORMS.filter((platform) => manifest.platforms[platform] !== undefined)
   if (input.resume === true && taken !== undefined) {
     const store = createFsStore(app.captureDir)
@@ -375,7 +393,7 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
     if (results.every((result) => result !== null && keptOnResume(result, taken.versionKey))) {
       log(`${app.name}: its ${ids.length} ${ids.length === 1 ? 'state was' : 'states were'} captured from this code already`)
       const held = buildManifest({ git: taken, devices: journalDevices(before), results: results.flatMap((result) => (result === null ? [] : [result])), ...(before.timing === undefined ? {} : { timing: before.timing }) })
-      return { ran: false, exit: 0, before, after: carryOver(app.captureDir, before, held, selection), asked, took: platforms(held) }
+      return { ran: false, exit: 0, before, after: carryOver(app.captureDir, before, held, selection, appPlatforms(app)), asked, took: platforms(held) }
     }
   }
   const added = selection.states.filter((state) => state.added === true).length
@@ -387,7 +405,7 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   // A failed run may have stopped anywhere: nothing is carried over from it.
   if (exit !== 0) return { ran: true, exit, before, after: before, asked, took: [] }
   const captured = readManifestOf(app)
-  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), asked, took: platforms(captured) }
+  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection, appPlatforms(app)), asked, took: platforms(captured) }
 }
 
 /** A state's before and after as the record keeps them: pictures where kept, tree hashes, and the canvas when no before picture is. */
@@ -446,8 +464,12 @@ export function writeRecaptureRecord(captureDir: string, record: RecaptureRecord
   return file
 }
 
-/** The platform a preview of `app` is captured on: a web app's own, else the one asked for, else the hub's. */
-const previewPlatformOf = (app: HubApp, asked: Platform | null, hubPlatform: Platform): Platform => (app.kind === 'web-next' || app.kind === 'web-vite' ? 'web' : (asked ?? hubPlatform))
+/** The platform a preview takes: a web app's, the web; else the one asked for, else the hub's, unless the app is captured on another alone. */
+const previewPlatformOf = (app: HubApp, asked: Platform | null, hubPlatform: Platform): Platform => {
+  if (app.kind === 'web-next' || app.kind === 'web-vite') return 'web'
+  const own = appPlatforms(app)
+  return asked ?? (own.includes(hubPlatform) ? hubPlatform : (own[0] ?? hubPlatform))
+}
 
 /** The catalog a preview places the changed files with: rebuilt from the code, else the board's saved one and why. */
 async function previewCatalogOf(app: HubApp, layout: SigmaBuildConfig, saved: PreviewCatalog, build: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog>): Promise<{ catalog: PreviewCatalog; current: boolean; note: string }> {
@@ -514,7 +536,7 @@ async function recaptureApps(options: RecaptureOptions, scratch: string[]): Prom
   const catalogOf: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog> = options.catalogOf ?? ((of, config) => catalogFromCode(of, config))
   for (const app of apps) {
     const changed = options.files === null ? changedFiles(app.root, since) : [...new Set(options.files)].sort(byCodePoint)
-    const baseline = baselineHub === null ? null : readBaseline(baselineHub.out, app.name)
+    const baseline = baselineHub === null ? null : baselineOn(readBaseline(baselineHub.out, app.name), app)
     if (baselineHub !== null && baseline === null) {
       reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `no baseline of ${app.name} is recorded in ${baselineHub.hub}: record main's with sigma baseline --hub ${baselineHub.hub}` })
       continue

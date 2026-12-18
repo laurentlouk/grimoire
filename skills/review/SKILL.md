@@ -195,6 +195,8 @@ The PR is ready once every review thread on it, from bots and humans alike, has 
 
 Then merge per your merge policy. `land` takes it there (CI, conflicts, open threads) without merging it itself.
 
+A missing Sigma stamp is never a finding: Sigma runs only when the person who steers the work said yes (the sigma skill, "Ask first"). The PR body says which.
+
 **Next:** `crystallize`, so the harness learns from the PR and its threads, then ship.
 
 ## Auto-merge, opt-in per repository

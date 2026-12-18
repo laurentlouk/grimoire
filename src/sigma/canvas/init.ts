@@ -42,7 +42,7 @@ import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } 
 import { askForFull, declaredIds, fullSize, namesEvery, type FullScope } from '../full.ts'
 import { hubApp, readHub, type Hub, type HubApp } from '../hub.ts'
 import type { NativePlatform, Platform } from '../types.ts'
-import { captureResumingOnce } from '../recapture.ts'
+import { captureResumingOnce, ownPlatformArgs } from '../recapture.ts'
 import { onlyPattern } from '../reach.ts'
 import { viewStateId } from '../views.ts'
 import type { ArtboardDrawer } from './artboard-compare.ts'
@@ -265,18 +265,18 @@ async function initFullWhy(app: HubApp, hub: Hub, options: InitOptions): Promise
 
 /** The command that captures an app whole, as this run was asked for it, with `--full`. */
 const initFullCommand = (app: HubApp, hub: { hub: string }, options: InitOptions): string[] => {
-  const alone = capturedOn(app, options)
+  const alone = initPlatformGiven(app, options)
   return ['init', '--hub', hub.hub, '--app', app.name, ...(alone === null ? [] : ['--platform', alone]), ...(options.resume ? ['--resume'] : []), '--full']
 }
 
 /** What a full capture of the app is asked for: one platform, or all of them. */
 const initScope = (app: HubApp, options: InitOptions): FullScope => {
-  const alone = capturedOn(app, options)
+  const alone = initPlatformGiven(app, options)
   return alone === null ? {} : { platforms: [alone] }
 }
 
-/** The platform a React Native app is captured on alone, as `--platform` says; null for both, and for a web app. */
-const capturedOn = (app: HubApp, options: InitOptions): NativePlatform | null => (initIsWeb(app) ? null : (options.platform ?? null))
+/** The platform a React Native app is captured on alone, as `--platform` says; null when it says none, and for a web app. */
+const initPlatformGiven = (app: HubApp, options: InitOptions): NativePlatform | null => (initIsWeb(app) ? null : (options.platform ?? null))
 
 /**
  * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
@@ -321,11 +321,11 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
       }
     }
   }
-  const platformAlone = capturedOn(app, options)
+  const platformAlone = initPlatformGiven(app, options)
   log(`${app.name}: capturing ${captureWhat(only, platformAlone)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
   if (only === null) prepareWholeCapture(app, version.versionKey, resume)
   markCapture(app, version.versionKey, at)
-  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? ['--full'] : ['--only', onlyPattern(only)]), ...(platformAlone === null ? [] : ['--platform', platformAlone])]
+  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? ['--full'] : ['--only', onlyPattern(only)]), ...(platformAlone === null ? ownPlatformArgs(app) : ['--platform', platformAlone])]
   const exit = await captureResumingOnce({ capture, args, resume, log, name: app.name })
   if (exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${exit}): nothing written; its pictures are kept for sigma init${only === null ? ' --full' : ''} --resume` }
   endCapture(app)
@@ -404,7 +404,7 @@ export async function runInit(options: InitOptions): Promise<InitReport> {
       const size = whole && options.dryRun ? ` (${await fullSize(app, hub, initScope(app, options))}: a full capture, which needs --full, and only a person can ask for it)` : ''
       entries.push(
         options.dryRun
-          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null, capturedOn(app, options))}${size}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
+          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null, initPlatformGiven(app, options))}${size}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
           : { name: app.name, skipped: 'not written: the run stopped before it' },
       )
     }

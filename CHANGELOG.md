@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.132.0 — Sigma is asked for, never required, and captures an app on the platforms its config pins
+
+An owner decided two things. First, one app's gate runs on iOS alone, but the capture config needed both devices, and the gate asked for every platform main's board held. Second, the PreToolUse hook blocked every UI PR without a stamp, whatever the person had decided. The owner's rule: Sigma is recommended, never required. Whoever steers the work is asked once, at the start, and the answer is final.
+
+- **The hook is gone.** Grimoire no longer ships `tools/sigma/hooks/require-sigma-gate.mjs`. A hub that copied it removes it, and its entry in `.claude/settings.json`. In its place, the sigma skill gives a rule a hub writes in its project instructions ("Ask first"):
+  - When a change will touch an app's UI paths, ask once, before the work's commands start, whether to run the gate on the app's platforms.
+  - Yes: the gate runs on the final commit. No: nothing runs, and the PR body says `Sigma: not run (<who>, <date>)`.
+  - `implement` asks it, and `review` never counts a missing stamp as a finding.
+- **An app is captured on the platforms its capture config pins a device for.** `devices` may pin one alone. The capture takes that one by default, and refuses a `--platform` with no device before anything starts. The gate, the refresh, a full capture and its count, a preview and `sigma init` take it alone too.
+- **A board is read on the app's platforms alone:** main's baseline and the capture folder. What main's board holds of the other platform leaves the board at the next gate or refresh. A baseline recorded then holds the app's platforms alone, with no whole capture.
+
 ## 0.131.0 — Sigma checks what changed first, then what the AI picks
 
 The gate captured every story whose imports reach a changed file. One button's edit reached 270 of an app's 891 states, and 73 of those did not show it. The more a piece of code is used, the more the gate captured, whether or not it looked any different. The owner's rule: check what changed, then the screens that use it only if it did, with the AI in control and not a script.

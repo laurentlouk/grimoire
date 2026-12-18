@@ -229,7 +229,7 @@ async function updateApp(app: HubApp, hub: Hub, checked: { record: CanvasRecord;
     const done = await captureSelection({ hub: hub.hub, app, selection, capture: options.capture, log, resume })
     if (done.exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${done.exit}): its canvas still stands for ${from.slice(0, 7)}. Run sigma update again: it goes on from the states it took` }
     endCapture(app)
-    if (done.after.commit !== to) restampCapture(app.captureDir, version)
+    if (done.after.commit !== to) restampCapture(app, version)
 
     notes.push(...selectionNotes(app.name, { ...selection, uncaptured: [] }, { who: 'main', code: "main's code", board: 'the canvas', kept: 'their drawing', on: 'it' }))
     if (selection.uncaptured.length > 0) notes.push(`${app.name}: main reaches ${someFiles(selection.uncaptured.map((state) => state.id))}, which the canvas never drew: to add ${selection.uncaptured.length === 1 ? 'it' : 'them'}, sigma init --only ${selection.uncaptured.map((state) => state.id).join(',')}`)
