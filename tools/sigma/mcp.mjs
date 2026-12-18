@@ -138,10 +138,10 @@ function viewStateOf(views, id) {
 function viewFoldersOf(config, captureDir) {
   const views = typeof config === 'object' && config !== null ? (config).views : undefined
   return (Array.isArray(views) ? views : []).flatMap((value) => {
-    const { name, label, device, screen, statusBar } = (typeof value === 'object' && value !== null ? value : {})
+    const { name, label, device, screen, statusBar, gate } = (typeof value === 'object' && value !== null ? value : {})
     if (typeof name !== 'string' || !VIEW_NAME.test(name) || typeof label !== 'string' || typeof device !== 'string') return []
     if (typeof screen?.width !== 'number' || typeof screen.height !== 'number') return []
-    return [{ name, label, device, screen: { width: screen.width, height: screen.height }, ...(isBox(statusBar) ? { statusBar } : {}), dir: path.resolve(viewDirOf(captureDir, name)) }]
+    return [{ name, label, device, screen: { width: screen.width, height: screen.height }, ...(isBox(statusBar) ? { statusBar } : {}), ...(gate === true ? { gate } : {}), dir: path.resolve(viewDirOf(captureDir, name)) }]
   })
 }
 
@@ -210,6 +210,7 @@ function shapeProblems(value, shape, at) {
   }
   if (shape === 'string') return typeof value === 'string' ? [] : [`${at} must be a string`]
   if (shape === 'number') return typeof value === 'number' && Number.isFinite(value) ? [] : [`${at} must be a number`]
+  if (shape === 'boolean') return typeof value === 'boolean' ? [] : [`${at} must be true or false`]
   if (shape === 'string[]') return Array.isArray(value) && value.every((item) => typeof item === 'string') ? [] : [`${at} must be a list of strings`]
   if (shape === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value) ? [] : [`${at} must be an object`]
   if (shape === 'string{}') {
@@ -264,7 +265,7 @@ function readBuildConfig(file) {
   return parseBuildConfig(value, path.dirname(path.resolve(file)))
 }
 
-const VIEW_SHAPES = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]
+const VIEW_SHAPES = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }), gate: optional('boolean') }]
 
 const CAPTURE_SHAPE = {
   devices: { ios: optional('string'), android: optional('string') },
@@ -2796,4 +2797,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 1850e7f12672a129bed6e88a6f2e81117111e63272e10ffc7392b12fdb3a452a · body a3489feb06351c6f7a5de0fb36cce40dee71715d5da14a42a3e1ccb1bc71dcf7 · from src/sigma/capture/store.ts src/sigma/types.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 a86ee10914e5787956f2c0a65d22bda674ae12def2e9aba10d7aef3b313b707f · body 49dd659c2cdd35c05d63db3da443bfc4d21cbcaecaa40d3dc41e6ed2d9b9f878 · from src/sigma/capture/store.ts src/sigma/types.ts src/sigma/views.ts src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

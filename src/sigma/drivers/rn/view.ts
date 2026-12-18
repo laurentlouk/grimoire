@@ -56,21 +56,27 @@ export function litDisplayOf(json: string): LitDisplay {
   return { id: lit.displayId, width, height }
 }
 
-const sameSize = (a: { width: number; height: number }, b: { width: number; height: number }): boolean => Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5
-const viewSize = (size: { width: number; height: number }): string => `${Math.round(size.width * 100) / 100} × ${Math.round(size.height * 100) / 100} pt`
+/** Whether two windows are one size, within half a point. */
+export const sameSize = (a: { width: number; height: number }, b: { width: number; height: number }): boolean => Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5
+/** A window's size as Sigma says it: `466 × 678 pt`. */
+export const viewSize = (size: { width: number; height: number }): string => `${Math.round(size.width * 100) / 100} × ${Math.round(size.height * 100) / 100} pt`
 
-/** The booted simulator of a view and its lit screen; throws when it is not booted, or its lit screen is not the view's. */
-export async function viewTargetOf(view: DeviceView, run: RunFn): Promise<ViewTarget> {
-  const udid = findBootedSimulator((await run('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), view.device)
+/** A booted simulator, by name or UDID, and its lit screen; throws when it is not booted, or does not say. */
+export async function litScreenOf(device: string, run: RunFn): Promise<LitDisplay & { udid: string }> {
+  const udid = findBootedSimulator((await run('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), device)
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-displays-'))
-  let lit: LitDisplay
   try {
     const file = path.join(dir, 'displays.json')
     await run('xcrun', ['devicectl', 'device', 'info', 'displays', '-d', udid, '-q', '-j', file])
-    lit = litDisplayOf(readFileSync(file, 'utf8'))
+    return { ...litDisplayOf(readFileSync(file, 'utf8')), udid }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+/** The booted simulator of a view and its lit screen; throws when it is not booted, or its lit screen is not the view's. */
+export async function viewTargetOf(view: DeviceView, run: RunFn): Promise<ViewTarget> {
+  const { udid, ...lit } = await litScreenOf(view.device, run)
   if (!sameSize(lit, view.screen)) {
     throw new Error(`the view ${view.name} is ${view.label}, ${viewSize(view.screen)}, and the lit screen of ${view.device} is ${viewSize(lit)}: fold, unfold or turn the device to that size, then run again`)
   }

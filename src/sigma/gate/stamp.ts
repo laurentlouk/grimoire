@@ -5,8 +5,9 @@
 //  `sigma gate` writes `.sigma-green` at the top of each app repo it gated, kept out of git through
 //  the repo's own `info/exclude`. Its first line is the committed tree hash (`git rev-parse
 //  HEAD^{tree}`), as the hub's other stamp gates write theirs, so a stamp goes stale on any commit.
-//  The lines after it say which apps it certifies, where their board was published, and when; and, for
-//  an app whose change put states at risk (steps.ts), what was checked of them and why.
+//  The lines after it say which apps it certifies, where their board was published, and when; for
+//  an app whose change put states at risk (steps.ts), what was checked of them and why; and, for each
+//  device view the gate took (views-gate.ts), how many screens it checked there and how many changed.
 //
 //  An app's UI paths are the globs of its `gate.paths` in the hub's sigma block, else the folders its
 //  build config lays out (components, routes, stories) and its token files (`uiGlobsOf`): a change
@@ -16,9 +17,9 @@ export const STAMP_FILE = '.sigma-green'
 
 export type GateStamp = { tree: string; apps: string[]; preview: string | null; at: string | null }
 
-/** The stamp's text: the tree hash, then `apps:`, `preview:` and `at:` lines, and a `check:` line for each of `checks`. */
-export const formatStamp = (stamp: GateStamp & { checks?: readonly string[] }): string =>
-  `${stamp.tree}\napps: ${[...stamp.apps].sort().join(', ')}\npreview: ${stamp.preview ?? ''}\nat: ${stamp.at ?? ''}\n${(stamp.checks ?? []).map((check) => `check: ${check}\n`).join('')}`
+/** The stamp's text: the tree hash, then `apps:`, `preview:` and `at:` lines, a `check:` line for each of `checks`, and a `view:` line for each of `views` (a device view the gate took). */
+export const formatStamp = (stamp: GateStamp & { checks?: readonly string[]; views?: readonly string[] }): string =>
+  `${stamp.tree}\napps: ${[...stamp.apps].sort().join(', ')}\npreview: ${stamp.preview ?? ''}\nat: ${stamp.at ?? ''}\n${(stamp.checks ?? []).map((check) => `check: ${check}\n`).join('')}${(stamp.views ?? []).map((view) => `view: ${view}\n`).join('')}`
 
 /** A stamp's text read back; null when its first line is no git hash. A bare hash certifies no app. */
 export function parseStamp(text: string): GateStamp | null {

@@ -73,7 +73,7 @@ export type SigmaBuildConfig = {
   }
 }
 
-type Shape = 'string' | 'number' | 'string[]' | 'string{}' | 'string[]{}' | 'object' | { [key: string]: Shape | Shape[] } | ['nullable', Shape] | ['optional', Shape]
+type Shape = 'string' | 'number' | 'boolean' | 'string[]' | 'string{}' | 'string[]{}' | 'object' | { [key: string]: Shape | Shape[] } | ['nullable', Shape] | ['optional', Shape]
 
 const nullable = (shape: Shape): Shape => ['nullable', shape]
 /** A key that may be left out (a setting only one kind of app has). */
@@ -116,6 +116,7 @@ function shapeProblems(value: unknown, shape: Shape | Shape[] | string, at: stri
   }
   if (shape === 'string') return typeof value === 'string' ? [] : [`${at} must be a string`]
   if (shape === 'number') return typeof value === 'number' && Number.isFinite(value) ? [] : [`${at} must be a number`]
+  if (shape === 'boolean') return typeof value === 'boolean' ? [] : [`${at} must be true or false`]
   if (shape === 'string[]') return Array.isArray(value) && value.every((item) => typeof item === 'string') ? [] : [`${at} must be a list of strings`]
   if (shape === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value) ? [] : [`${at} must be an object`]
   if (shape === 'string{}') {
@@ -219,7 +220,7 @@ export type SigmaRoutesConfig = {
   scenarios: { name: string; pages: { route: string; params: Record<string, string[]> }[]; prepare: Record<string, unknown> | null }[]
 }
 
-const VIEW_SHAPES: Shape[] = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }) }]
+const VIEW_SHAPES: Shape[] = [{ name: 'string', label: 'string', device: 'string', screen: { width: 'number', height: 'number' }, statusBar: optional({ x: 'number', y: 'number', width: 'number', height: 'number' }), gate: optional('boolean') }]
 
 const CAPTURE_SHAPE: Shape = {
   devices: { ios: optional('string'), android: optional('string') },

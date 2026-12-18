@@ -254,7 +254,8 @@ node <plugin root>/tools/sigma/sigma.mjs views --hub <hub> [--app <name>] --writ
 4. **Write them:** `sigma views --write`. It refuses when the app's own screens would change too: run `sigma update` first.
 5. **Draw their frames** with the draw workflow, as any other.
 
-- **Only the screens have views,** on iOS: the component stories stay at the pinned size, and the gate captures the pinned device alone.
+- **Only the screens have views,** on iOS: the component stories stay at the pinned size.
+- **The gate captures the pinned device alone,** unless a view says `"gate": true`: see "The device views in the gate", below.
 - **A view's state is `<state>--<view>`,** and its references are its own. It has its own capture folder, `<capture folder>--<view>`.
 - **The app must be at the canvas's commit, with a clean tree:** a screen and its views show the same code.
 - **A capture that stopped goes on** with the same command. A screen that failed on a view is named with why on its page, and is asked again only when it changes or when `--only` names it. A frame it already had is kept.
@@ -541,6 +542,24 @@ A change to shared code reaches most of an app, and shows in little of it. So th
 - **Put the gate's note in the PR body:** what was checked, why, and how many were not.
 - **A picked state that changed lists nothing more.** When it makes you doubt another, name that one too in the next choice.
 - **Never pick to get a stamp,** and never write a `--why` you did not check in the code.
+
+### The device views in the gate
+
+A view the capture config marks `"gate": true` is checked by the gate too: a foldable iPhone closed, the same one open. Its spec is `docs/specs/2026-12-19-sigma-views-in-the-gate-design.md` in the plugin. A view without it is the canvas's alone.
+
+1. **It checks the screens the iPhone checks:** the own states and the ones you picked, when main's canvas draws them as screens. With `--full`, every screen of main's canvas.
+2. **It captures the views first,** before the iPhone, in each view's folder. Sigma reads which screen each view's device shows: the view it shows goes first.
+3. **When no view left is shown, it stops,** status `posture`, exit `1`, no stamp. It names each view, its size, and what the device shows, or why it cannot say.
+   - Set the posture with the simulator tool (`set_posture`: `closed` or `open`), or ask the owner to fold the device in the Simulator. Boot the device first if it is off.
+   - Then run the same command again. What the views took is kept, and nothing of the iPhone was captured yet.
+   - Two views on one device need one fold between them. A view on a device of its own, set once, needs none.
+4. **The before is main's canvas:** the view's frame there, when it stands beside the screen as that canvas has it. Otherwise the state has no before, and a note says so.
+5. **A view's state is judged as the iPhone's are.** One that ends failed, or that the view never took, fails the gate. `--allow-failed <state>--<view>` lets a known flake through, with a note.
+6. **It stamps,** with a `view:` line per view: how many screens it checked, how many changed. A note names each one that changed. `gate.json` in the view's folder keeps each state's before (its artboard and tree hash) and after (its picture and tree hash).
+
+- **Look at the picture of each view's state that changed,** as for the iPhone's. A change the PR did not mean is a regression.
+- **A screen the PR adds is not on main's canvas yet:** no view checks it, and a note says so.
+- **Never write `view.json` or `gate.json` by hand.** The gate records the PR's screen beside each state it took, so `canvas --pr` draws the PR's view frames.
 
 ### Commit the canvas: before the merge, and the refresh after
 
