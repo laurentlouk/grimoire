@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.133.0 — Sigma's gate checks the screens on the device views a project marks
+
+An owner wants each UI PR checked on a foldable iPhone, closed and open, as well as on the pinned iPhone. The canvas drew those views, but the gate captured the pinned device alone, so a PR that broke a screen only on one of them passed.
+
+- **A view joins the gate with `"gate": true`** in the capture config's `views`. A view without it is the canvas's alone, as before.
+- **It checks the screens the iPhone checks:** the own states of the changed code and the ones the AI picked, when main's canvas draws them as screens. With `--full`, every screen of main's canvas, and a stop that asks for `--full` says so.
+- **The before is main's canvas:** the view's frame, drawn beside the screen as that canvas has it. No baseline is recorded for a view. A state with no such frame is captured, and a note says it has no before.
+- **The views are captured first,** before the iPhone, the view the device shows first. When no view left is shown, the gate stops with no stamp. Its message names each view, its size, and what its device shows. Whoever runs it sets the posture (the simulator tool's `set_posture`, or by hand) and runs the same command again: what the views took is kept.
+- **A view's state is judged as the iPhone's are,** before the AI is asked to pick. One that ends failed, or that the view never took or took with no tree, fails the gate. `--allow-failed <state>--<view>` lets a known flake through.
+- **What it found:** a note per view names each screen that changed, and `gate.json` in the view's folder keeps the commit and each state's before and after. The stamp gets a `view:` line per view. `view.json` records the PR's screen beside each state, so `sigma canvas --pr` draws the PR's view frames.
+- **`sigma views --capture` and the gate share one way of making a view's folder ready** (`clearOnView`, `src/sigma/canvas/view-folder.ts`).
+
+The sigma skill has a new section, "The device views in the gate". Spec: `docs/specs/2026-12-19-sigma-views-in-the-gate-design.md`.
+
+Tests: `tools/sigma/tests/gate-views.test.mjs` is new, with 13 tests: the config, the stop for a fold and the run again, two devices with no stop, a device that is off, a view's state that fails, one never taken or with no tree, a failure before the AI picks, no before, a view not marked, no canvas, a picked screen and an earlier record deleted, `--full`, and the stop that asks for it. One eval case, not run against a model.
+
 ## 0.132.0 — Sigma is asked for, never required, and captures an app on the platforms its config pins
 
 An owner decided two things. First, one app's gate runs on iOS alone, but the capture config needed both devices, and the gate asked for every platform main's board held. Second, the PreToolUse hook blocked every UI PR without a stamp, whatever the person had decided. The owner's rule: Sigma is recommended, never required. Whoever steers the work is asked once, at the start, and the answer is final.

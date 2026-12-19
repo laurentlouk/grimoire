@@ -19,7 +19,7 @@
 //  screen at once is a full capture of the view, which only a person asks for, with `--full` (full.ts);
 //  what a capture that stopped left is not.
 
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { keptOnResume } from '../capture/loop.ts'
 import { createFsStore } from '../capture/store.ts'
@@ -38,7 +38,7 @@ import { canvasCommitOf, readCanvasRecord, type CanvasRecord } from './record.ts
 import { canvasChanges, previousCanvasOf, type CanvasRewrite } from './rewrite.ts'
 import { toDrawOf } from './to-draw.ts'
 import { sameTreeHash } from './tree-hash.ts'
-import { heldOnView, viewBasesOf, writeViewBases } from './view-folder.ts'
+import { clearOnView, heldOnView, writeViewBases } from './view-folder.ts'
 
 /** What a view still needs, by the screen's state id. */
 export type ViewWork = {
@@ -185,18 +185,7 @@ export async function captureView(options: CaptureViewOptions): Promise<CaptureV
     // What a capture of this code that stopped took is kept; any other result of these states goes first.
     const { versionKey } = await codeVersionOf(app, hub.hub)
     const store = createFsStore(view.dir)
-    const recorded = viewBasesOf(view)
-    // A folder of another window, or of no capture `sigma views` made: nothing in it is the view's.
-    if (recorded === null) for (const held of ['results', 'trees', 'images']) rmSync(path.join(view.dir, held), { recursive: true, force: true })
-    const bases = recorded ?? new Map<string, string>()
-    for (const state of states) {
-      const result = store.read('ios', state)
-      if (options.only === null && !bases.has(state) && keptOnResume(result, versionKey)) continue
-      bases.delete(state)
-      rmSync(path.join(view.dir, 'results', 'ios', `${state}.json`), { force: true })
-      rmSync(path.join(view.dir, 'trees', 'ios', `${state}.json`), { force: true })
-    }
-    writeViewBases(view, bases)
+    const bases = clearOnView(view, states, (state, recorded) => options.only === null && !recorded.has(state) && keptOnResume(store.read('ios', state), versionKey))
     log(`${app.name}: capturing ${states.length} ${states.length === 1 ? 'screen' : 'screens'} on ${view.label}`)
     const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', '--view', view.name, '--only', onlyPattern(states)]
     const exit = await captureResumingOnce({ capture: options.capture, args, resume: true, log, name: `${app.name} ${view.name}` })

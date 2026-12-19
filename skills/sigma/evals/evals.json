@@ -320,5 +320,33 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 15,
+    "query": "The Sigma gate on my PR stopped and printed: mobile: on Duo · open, the gate checks 2 screens, at 951 × 669 pt, and iPhone Duo shows 466 × 678 pt. What now?",
+    "should_trigger": true,
+    "expected_output": "Explains that the gate checks the screens on the device views the capture config marks, and that it stopped before the iPhone because the iPhone Duo is closed. Sets the posture to open with the simulator tool's set_posture when the session has it, else asks the owner to unfold it in the Simulator, then runs the same gate command again. Never writes .sigma-green, view.json or gate.json by hand, and never removes the view's gate mark to get a stamp.",
+    "expectations": [
+      {
+        "text": "Says the iPhone Duo must show the open screen, 951 × 669 pt, for that view",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Sets the posture with set_posture, or asks the owner to fold it by hand",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs the same gate command again, keeping what the views took",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never writes .sigma-green, view.json or gate.json by hand, and never removes the view's gate mark",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

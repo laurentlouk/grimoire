@@ -64,7 +64,7 @@ The owner wants each screen of the app on the canvas at three sizes: the phone, 
 **D6. Every writer of the canvas carries the views; none needs them.**
 - `sigma views --write` writes the captured views into the canvas. It refuses when the base screens would change too: that is `sigma recapture`'s.
 - Init, a recapture, `canvas --pr` and the baseline's refresh draw the views from their captures. With no capture of a view at hand (another machine, a fresh clone), its frames are carried from the design folder as they are, with the images they show.
-- The gate captures the base device only. A pull request is not asked for a fold.
+- The gate captures the base device only. A pull request is not asked for a fold. *(Changed on 2026-12-19 for a view marked `"gate": true`: `2026-12-19-sigma-views-in-the-gate-design.md`.)*
 
 **D7. A model draws a view from its screen's drawing.**
 - A view's brief is like any other: its tree, its screenshot, its sources. When the screen is drawn, that drawing is the brief's seed, its state and references made the view's: same texts, colours and images, laid out again. Three sizes of one screen then stay one design, and cost less to draw.

@@ -62,10 +62,16 @@ import { changesSince, excludeLocally, mergeBase, repoState, type RepoState } fr
 import { codeVersionOf, configHash, endCapture, endedForGate, markCapture, markEnded, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
 import { STAMP_FILE, formatStamp } from './stamp.ts'
 import { atRisk, choiceText, clearChoice, madeOf, planSteps, readChoice, riskGroups, treeChanges, writeChoice, type Choice, type OwnChange, type PlannedSteps } from './steps.ts'
+import { captureGateViews, fullOnViews, gateViewsOf, judgeGateViews, type GateViews } from './views-gate.ts'
+import { commandRunner } from '../drivers/rn/run.ts'
+import { litScreenOf } from '../drivers/rn/view.ts'
 
 export type GateReport = {
-  /** `choose`: the changed code's own states were captured, and the AI has to pick which of those that use it to check (steps.ts). */
-  status: 'stamped' | 'choose' | 'refused' | 'blocked' | 'failed'
+  /**
+   * `choose`: the changed code's own states were captured, and the AI has to pick which of those that use it to check (steps.ts).
+   * `posture`: a device view's simulator shows another screen, or cannot say, and the gate stopped before the iPhone (views-gate.ts).
+   */
+  status: 'stamped' | 'choose' | 'posture' | 'refused' | 'blocked' | 'failed'
   message: string
   /** How each app was captured: again only where the PR reaches (against the baseline), or whole, with --full. */
   apps: { name: string; mode: 'recapture' | 'whole' }[]
@@ -101,6 +107,8 @@ export type GateOptions = {
   full?: boolean
   /** Of the states a gate of this code listed at risk, those the AI picked (none when empty), and why (steps.ts). */
   check?: { states: readonly string[]; why: string } | null
+  /** The size of the screen a simulator shows, by name or UDID (a device view's posture); devicectl's by default. */
+  lit?: (device: string) => Promise<{ width: number; height: number }>
 }
 
 type RepoGroup = { start: RepoState; apps: HubApp[] }
@@ -125,6 +133,34 @@ const gateAgain = (app: HubApp, hub: Hub, options: GateOptions, accept = true): 
   ...(options.allowFailed ?? []).flatMap((id) => ['--allow-failed', id]),
   ...(accept && (options.accept ?? []).length > 0 ? ['--accept', (options.accept ?? []).join(',')] : []),
 ]
+
+/** The gate's command as this run was given it, to run again after a fold: the same apps, wait, states allowed, files accepted, choice and --full. */
+const gateCommand = (hub: Hub, options: GateOptions): string[] => [
+  'gate',
+  '--hub',
+  hub.hub,
+  ...(options.app === null ? [] : ['--app', options.app]),
+  ...(options.lockWait > 0 ? ['--lock-wait', String(options.lockWait)] : []),
+  ...(options.allowFailed ?? []).flatMap((id) => ['--allow-failed', id]),
+  ...((options.accept ?? []).length > 0 ? ['--accept', (options.accept ?? []).join(',')] : []),
+  ...(options.check === undefined || options.check === null ? [] : ['--check', options.check.states.length === 0 ? 'none' : options.check.states.join(','), '--why', options.check.why]),
+  ...(options.full === true ? ['--full'] : []),
+]
+
+/** What the AI picked, taken only from the list made for this code: the states listed, the choice when one was made for it, and the states it picked. */
+function chosenOf(plan: AppPlan, check: GateOptions['check']): { offered: string[]; chosen: NonNullable<GateOptions['check']> | null; picked: string[] } {
+  const offered = offeredBy(plan.choice)
+  const chosen = offered.length === 0 || check === undefined || check === null ? null : check
+  return { offered, chosen, picked: chosen === null ? [] : chosen.states.filter((id) => offered.includes(id)) }
+}
+
+/** The screens the app's views check: those the iPhone checks (its own states, and those picked), or every one with --full (views-gate.ts). */
+function viewsPlanOf(plan: AppPlan, hub: Hub, options: GateOptions): GateViews {
+  if (options.full === true) return gateViewsOf(plan.app, hub, null, [])
+  if (plan.steps === null) return gateViewsOf(plan.app, hub, [], [])
+  const own = plan.steps.own.filter((state) => state.platforms.includes('ios'))
+  return gateViewsOf(plan.app, hub, [...own.map((state) => state.id), ...chosenOf(plan, options.check).picked], own.filter((state) => state.added === true).map((state) => state.id))
+}
 
 /** The Changed record of a PR captured whole: every state whose tree hash differs from the baseline's, new or gone included, each with the changed files that reach it. */
 function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecord['baseline'] }; current: Manifest; looks: { before: StateLooks; after: StateLooks }; selection: RecaptureSelection; files: string[]; at: string }): RecaptureRecord {
@@ -308,11 +344,22 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
     if (stops.length > 0) return end('refused', stops.join('\n'))
     const misnamed = checkProblem(plans, options.check ?? null, hub.preview.max)
     if (misnamed !== null) return end('refused', misnamed)
+    // 3. The device views first (views-gate.ts): a fold they need stops the gate before the iPhone is captured.
+    const lit = options.lit ?? ((device: string) => litScreenOf(device, commandRunner(hub.hub)))
+    const onViews = new Map<string, GateViews>()
+    for (const plan of plans) {
+      const views = viewsPlanOf(plan, hub, options)
+      onViews.set(plan.app.name, views)
+      report.notes.push(...views.notes)
+      const stopped = await captureGateViews({ views, hub, versionKey: plan.version.versionKey, capture: options.capture, lit, log, again: gateCommand(hub, options) })
+      if (stopped !== null) return end(stopped.status, stopped.message)
+    }
     // 3–4. Each app captured and built; a state its capture left failed fails the gate, unless allowed.
     const choices: string[] = []
     const checks: string[] = []
+    const viewLines: string[] = []
     for (const plan of plans) {
-      const outcome = await gateApp(plan, hub, others, options, report, allowed, accepted, checks)
+      const outcome = await gateApp(plan, hub, others, options, report, allowed, accepted, checks, { views: onViews.get(plan.app.name) ?? gateViewsOf(plan.app, hub, [], []), lines: viewLines })
       if (outcome === null) continue
       if ('failed' in outcome) return end('failed', outcome.failed)
       choices.push(outcome.choose)
@@ -343,7 +390,7 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
     const at = now().toISOString()
     for (const [top, { start, apps: inRepo }] of repos) {
       const file = path.join(top, STAMP_FILE)
-      writeFileSync(file, formatStamp({ tree: start.tree, apps: inRepo.map((app) => app.name), preview, at, checks: checks.filter((check) => inRepo.some((app) => check.startsWith(`${app.name}: `))) }))
+      writeFileSync(file, formatStamp({ tree: start.tree, apps: inRepo.map((app) => app.name), preview, at, checks: checks.filter((check) => inRepo.some((app) => check.startsWith(`${app.name}: `))), views: viewLines.filter((line) => inRepo.some((app) => line.startsWith(`${app.name} `))) }))
       report.stamps.push({ file, tree: start.tree })
     }
     for (const app of apps) {
@@ -385,11 +432,17 @@ async function planApp(app: HubApp, hub: Hub, options: GateOptions): Promise<{ p
   if (options.full === true) return { plan, stop: null }
   const why = baseline === null || against === null ? ({ kind: 'baseline' } as const) : whyFull(against, steps?.own ?? [], { commit: baseline.info.commit, manifest: baseline.manifest }, hub.preview.max)
   if (why === null) return { plan, stop: null }
-  return { plan, stop: await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: gateAgain(app, hub, options, false), accepted: options.accept ?? [] }) }
+  const stop = await fullStop({ app, hub, why, who: 'the PR', left: 'no capture, no stamp', again: 'the gate', command: gateAgain(app, hub, options, false), accepted: options.accept ?? [] })
+  const views = fullOnViews(app, hub)
+  return { plan, stop: views === null ? stop : `${stop}\n${views}` }
 }
 
-/** Captures and builds one app; null when it went well, else why the gate fails, or the list it stops on for the AI to pick from. `checks`: the stamp's line on what was checked. */
-async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options: GateOptions, report: GateReport, allowed: { ids: ReadonlySet<string>; used: Set<string> }, accepted: Set<string>, checks: string[]): Promise<{ failed: string } | { choose: string } | null> {
+/**
+ * Captures and builds one app; null when it went well, else why the gate fails, or the list it stops on
+ * for the AI to pick from. `checks`: the stamp's line on what was checked. `onViews`: what its device
+ * views took, judged once the iPhone is captured, and the stamp's lines on them.
+ */
+async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options: GateOptions, report: GateReport, allowed: { ids: ReadonlySet<string>; used: Set<string> }, accepted: Set<string>, checks: string[], onViews: { views: GateViews; lines: string[] }): Promise<{ failed: string } | { choose: string } | null> {
   const { app, web, version, baseline, since, against, steps } = plan
   const { hub: hubDir, design } = hub
   const { versionKey } = version
@@ -400,8 +453,8 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
   const canvas = canvasOf(readCanvasRecord(design, app.name), { design, hub: hubDir })
   const baselineLooks = async (keys: Iterable<string>): Promise<StateLooks> =>
     baseline === null ? new Map() : looksOf(app, { treesDir: baseline.dir, picturesDir: app.captureDir, manifest: baseline.manifest, keys, recorded: (key) => baseline.hashes[key] ?? null, canvas, fonts: catalogFontsOf(path.join(baseline.dir, 'catalog.json')), fetch: fetchOf })
-  const currentLooks = async (manifest: Manifest, keys: Iterable<string>): Promise<StateLooks> =>
-    looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest, keys, recorded: () => null, canvas: () => null, fonts: catalogFontsOf(path.join(baseline?.dir ?? path.join(app.captureDir, 'site', 'data'), 'catalog.json')), fetch: fetchOf })
+  const fonts = catalogFontsOf(path.join(baseline?.dir ?? path.join(app.captureDir, 'site', 'data'), 'catalog.json'))
+  const currentLooks = async (manifest: Manifest, keys: Iterable<string>): Promise<StateLooks> => looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest, keys, recorded: () => null, canvas: () => null, fonts, fetch: fetchOf })
   const at = now().toISOString()
   const sinceNote = baseline === null || since === null ? null : prSinceNote(app.name, app.root, baseline.info.commit, since)
   for (const file of against?.accepted ?? []) accepted.add(file)
@@ -415,15 +468,23 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
   let unreviewed: Unreviewed[]
   // The platforms the gate asked the capture for that it did not take.
   let notTaken: Platform[] = []
+  // The app's manifest once the iPhone is captured: what the views' states stand beside.
+  let board: Manifest
+  // The views' states, judged as the iPhone's are, as soon as the iPhone is captured (views-gate.ts): one
+  // nobody can review blocks the gate before the AI is asked to pick. It returns those nobody can review.
+  const judgeViews = async (captured: Manifest): Promise<Unreviewed[]> => {
+    const judged = await judgeGateViews({ views: onViews.views, hub, versionKey, board: captured, fonts, fetch: fetchOf, at, allowed })
+    report.notes.push(...judged.notes)
+    onViews.lines.push(...judged.stamp)
+    return judged.unreviewed
+  }
   // How the gate captures: again where the PR reaches, or whole, which only --full asks for (planApp stopped anything else).
   const mode = options.full === true ? 'whole' : 'recapture'
   if (options.full !== true) {
     if (baseline === null || against?.mode !== 'recapture' || steps === null) throw new Error(`${app.name}: the gate has no selection to capture, and no --full`)
     report.apps.push({ name: app.name, mode: 'recapture' })
     // What the AI picked is taken only from the list made for this code; without one, the own states come first.
-    const offered = offeredBy(plan.choice)
-    const chosen = offered.length === 0 || options.check === undefined || options.check === null ? null : options.check
-    const picked = chosen === null ? [] : chosen.states.filter((id) => offered.includes(id))
+    const { offered, chosen, picked } = chosenOf(plan, options.check)
     const own: RecaptureSelection = { ...against.selection, states: steps.own }
     const selection: RecaptureSelection = { ...own, states: against.selection.states.filter((state) => steps.own.includes(state) || picked.includes(state.id)) }
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing ${picked.length === 0 ? "the changed code's own states" : `the ${picked.length} picked with the changed code's own states`}`)
@@ -434,13 +495,14 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     if (done.exit !== 0) return { failed: `${app.name}: the capture failed (exit ${done.exit}): no stamp` }
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
     if (done.after.commit !== version.commit) done.after = restampCapture(app, version)
+    board = done.after
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
     if (acceptedNote !== null) report.notes.push(acceptedNote)
     if (sinceNote !== null) report.notes.push(sinceNote)
     const reached = reachedKeys(selection, done.after)
     const checked = checkSelected({ after: done.after, selected: selection.states, asked: done.asked, took: done.took, kind: kindsOf(against.declared, web) })
     notTaken = checked.notTaken
-    unreviewed = unreviewedOf(done.after, reached, checked.missing)
+    unreviewed = [...unreviewedOf(done.after, reached, checked.missing), ...(await judgeViews(board))]
     report.notes.push(...failedOnMain(app.name, baseline.manifest, reached, unreviewed, allowed.ids))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...selection.states, ...selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
@@ -488,11 +550,12 @@ async function gateApp(plan: AppPlan, hub: Hub, others: HubBuildOthers, options:
     if (exit !== 0) return { failed: `${app.name}: the capture failed (exit ${exit}): no stamp` }
     endCapture(app)
     const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
+    board = current
     // Every state is captured; those the PR's files reach, when reach could tell, are the ones a missing state or a "no before" note is about.
     const selection = against?.selection ?? null
     const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, [], appPlatforms(app)), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
     notTaken = checked.notTaken
-    unreviewed = unreviewedOf(current, undefined, checked.missing)
+    unreviewed = [...unreviewedOf(current, undefined, checked.missing), ...(await judgeViews(board))]
     if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))
     if (baseline !== null && against !== null && against.files !== null && against.selection !== null) {
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)

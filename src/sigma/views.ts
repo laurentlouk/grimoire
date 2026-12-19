@@ -16,9 +16,10 @@ import type { Box } from './types.ts'
 /**
  * An extra screen each screen of the app is drawn at: a simulator, and its window in points, which
  * tells its posture. `statusBar`: the box the device draws its time and network in over the app, when
- * that is no band across the top (an open foldable's corner); the compare leaves it out.
+ * that is no band across the top (an open foldable's corner); the compare leaves it out. `gate`: the
+ * PR gate checks the app's screens on it too (gate/views-gate.ts).
  */
-export type DeviceView = { name: string; label: string; device: string; screen: { width: number; height: number }; statusBar?: Box }
+export type DeviceView = { name: string; label: string; device: string; screen: { width: number; height: number }; statusBar?: Box; gate?: boolean }
 
 /** A view, and the folder its captures land in. */
 export type ViewFolder = DeviceView & { dir: string }
@@ -54,10 +55,10 @@ export function viewStateOf(views: readonly ViewFolder[], id: string): { view: V
 export function viewFoldersOf(config: unknown, captureDir: string): ViewFolder[] {
   const views = typeof config === 'object' && config !== null ? (config as { views?: unknown }).views : undefined
   return (Array.isArray(views) ? views : []).flatMap((value: unknown): ViewFolder[] => {
-    const { name, label, device, screen, statusBar } = (typeof value === 'object' && value !== null ? value : {}) as Partial<DeviceView>
+    const { name, label, device, screen, statusBar, gate } = (typeof value === 'object' && value !== null ? value : {}) as Partial<DeviceView>
     if (typeof name !== 'string' || !VIEW_NAME.test(name) || typeof label !== 'string' || typeof device !== 'string') return []
     if (typeof screen?.width !== 'number' || typeof screen.height !== 'number') return []
-    return [{ name, label, device, screen: { width: screen.width, height: screen.height }, ...(isBox(statusBar) ? { statusBar } : {}), dir: path.resolve(viewDirOf(captureDir, name)) }]
+    return [{ name, label, device, screen: { width: screen.width, height: screen.height }, ...(isBox(statusBar) ? { statusBar } : {}), ...(gate === true ? { gate } : {}), dir: path.resolve(viewDirOf(captureDir, name)) }]
   })
 }
 
