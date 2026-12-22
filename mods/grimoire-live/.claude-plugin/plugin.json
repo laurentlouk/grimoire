@@ -1,6 +1,6 @@
 {
   "name": "grimoire-live",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A live view of grimoire beside the chat: the build loop's run in a pane, the run's cost on the status line, graph_diff's risk on its row, and the change reviews in a pane.",
   "author": { "name": "Laurent Loukopoulos", "url": "https://github.com/laurentlouk" },
   "license": "MIT",

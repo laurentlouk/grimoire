@@ -9,6 +9,7 @@
 //                                         [--tasks <file.json>] [--id <id>] [--title <t>] [--checkout <repo>=<dir>]…
 //                                         [--design <folder>] [--sigma <hub>]   (before takes these two too)
 //   node scripts/change-review.mjs ack    --root <project> --id <id> [--change <delta id>]… [--all] [--by <name>]
+//   node scripts/change-review.mjs open   --root <project> --id <id> [--kind before|recap] [--tab data|architecture|flows]
 //   node scripts/change-review.mjs list   --root <project> [--json]
 //
 // before   per slice of the plan (each batch that runs together): its tasks, and the changes the
@@ -26,6 +27,9 @@
 // ack      writes who acknowledged it and when: into the delta for its changes (the same
 //          acknowledgement the graph page writes: who, when, the change's hash), and the report's own
 //          ack.json for the report as a whole
+// open     opens the report's page in the browser, on one of its tabs when asked (grimoire-live's Open
+//          button under each drawing): through <kind>.<tab>.html beside it, since macOS's opener drops
+//          the anchor from a file: URL
 // Each report also gets its own page, before.html or recap.html (render.mjs VIEWS), opening on the change
 // drawn (screens, flow, data, architecture; the recap: the drift first), then the Data, Architecture
 // and User flows tabs with the delta drawn over them; and its drawings as standalone SVG files
@@ -602,6 +606,41 @@ export async function acknowledge({ root, id, changes = [], all = false, by = nu
   return { by: who, at, kinds, changes: written }
 }
 
+// The page's tabs (render.mjs VIEWS before and after), and the one each drawing's model is on
+export const PAGE_TABS = ['review', 'data', 'architecture', 'flows']
+export const TAB_OF = { tables: 'data', arch: 'architecture', flows: 'flows' }
+
+// The system's opener for a file: open on macOS, start on Windows, xdg-open elsewhere
+export function openerFor(platform = process.platform) {
+  if (platform === 'darwin') return (file) => ['open', file]
+  if (platform === 'win32') return (file) => ['cmd', '/c', 'start', '', file]
+  return (file) => ['xdg-open', file]
+}
+
+// Opens a report's page in the browser, on one of its tabs when asked. A tab is the page's own anchor
+// (before.html#data), and macOS's opener drops an anchor from a file: URL: so the tab goes through a
+// page of one line beside the report, <kind>.<tab>.html, that moves the browser to the anchor.
+// → { opened: the file handed to the opener, page }
+export function openReview({ root, id, kind = null, tab = null, run = (argv) => spawnSync(argv[0], argv.slice(1), { stdio: 'ignore', timeout: 10000 }), opener = openerFor() }) {
+  if (!ID.test(id || '')) throw new Error('--id names a report: letters, digits, . _ - only')
+  if (kind !== null && !KINDS.includes(kind)) throw new Error(`--kind is one of ${KINDS.join(', ')}`)
+  if (tab !== null && !PAGE_TABS.includes(tab)) throw new Error(`--tab is one of ${PAGE_TABS.join(', ')}`)
+  const dir = path.join(reportsDir(root), id)
+  // the kind asked for, else the newest page: the recap once the run ended
+  const k = kind || [...KINDS].reverse().find((x) => existsSync(path.join(dir, `${x}.html`)))
+  const page = k ? path.join(dir, `${k}.html`) : null
+  if (!page || !existsSync(page)) throw new Error(`no page for report ${id}${kind ? ` (${kind})` : ''} in ${reportsDir(root)}`)
+  let opened = page
+  if (tab && tab !== 'review') {
+    opened = path.join(dir, `${k}.${tab}.html`)
+    const to = `${k}.html#${tab}`
+    writeAtomic(opened, `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=${to}"><title>${k} · ${tab}</title><a href="${to}">${to}</a>\n`)
+  }
+  const r = run(opener(opened))
+  if (r && (r.error || r.status !== 0)) throw new Error(`the opener did not open ${opened}${r.error ? `: ${r.error.message}` : ` (exit ${r.status})`}`)
+  return { opened, page }
+}
+
 // Every report, newest first: [{ id, kinds, title, at, counts, drift, acked: { before?, recap? }, toAck }]
 export function listReports(root) {
   const dir = reportsDir(root)
@@ -673,6 +712,11 @@ async function main() {
     console.log(`acknowledged by ${r.by} at ${r.at}: ${r.changes.length ? `change(s) ${r.changes.join(', ')}` : `the ${r.kinds.join(' and ')} report`}`)
     return
   }
+  if (cmd === 'open') {
+    const r = openReview({ root, id: opt('id'), kind: opt('kind'), tab: opt('tab') })
+    console.log(`opened ${r.opened}`)
+    return
+  }
   if (cmd === 'list') {
     const list = listReports(root)
     if (a.includes('--json')) { console.log(JSON.stringify({ schema: SCHEMA, reports: list })); return }
@@ -680,7 +724,7 @@ async function main() {
     for (const r of list) console.log(`${r.id} · ${r.kind} · ${r.title} · ${r.counts.changes} change(s), ${r.drift.length} drift, ${r.toAck.length} to acknowledge${r.acked ? ` · acknowledged by ${r.acked.by}` : ''}`)
     return
   }
-  console.error('usage: change-review.mjs before|recap|ack|list --root <project> …')
+  console.error('usage: change-review.mjs before|recap|ack|open|list --root <project> …')
   process.exit(2)
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((e) => { console.error(`change-review: ${e.message}`); process.exit(1) })

@@ -25,13 +25,22 @@ It shows a change review, written by orchestrate and implement before and after 
 **Diagrams.** It draws the review's diagrams, standalone SVG files `change-review.mjs` writes beside the report:
 
 - the user flows map with the plan or the result over it (proposed states and steps as ghosts, built as planned, built differently, not in the plan);
-- the tables the review touches, with each planned column marked (to add, built, still to build, built differently, not in the plan).
+- the tables the review touches, with each planned column marked (to add, built, still to build, built differently, not in the plan);
+- the architecture, when the plan changes it.
 
-Each change's note is in its tooltip. The desktop app draws them as SVG; the terminal shows each one's description.
+The desktop app draws each one as a picture, as wide as the pane at most. The terminal shows each one's description.
+
+Under each diagram:
+
+- **Zoom in**, **Zoom out** and **Fit**. Zoomed in, the pane draws the part that shows across its whole width, sharp at any zoom.
+- **←**, **→**, **↑** and **↓** move what shows by half of it, while the diagram has more that way.
+- **Open the data model**, **Open the architecture** or **Open the user flows** opens the review's page on that tab, in the browser. The tab draws the whole model with the plan over it. There, the wheel zooms, a drag pans, and a click on a table or a component shows its details. The page's first tab draws the same diagrams, each change's note in its tooltip.
+
+The pane zooms in steps because the desktop app sizes a picture by itself. An interactive drawing would get a frame of 300 by 150 pixels, sized by nothing but a `width` and a `height` in pixels, which a pane cannot know.
 
 **Drift.** The drift is Markdown, each kind with what it means and what to do. The repository's text is escaped, so none of it becomes a link.
 
-**Acknowledging.** Each planned change has an **Acknowledge** button. The review has an **Acknowledge all**, and a button that opens its page (`before.html` or `recap.html`, with the system's opener: the desktop app draws a `file:` link as plain text). They run `change-review.mjs ack`, which writes the acknowledgement into the design's delta (who, when, the change's hash, as the graph page does) and into the review's `ack.json`.
+**Acknowledging.** Each planned change has an **Acknowledge** button. The review has an **Acknowledge all**, and a button that opens its page (`before.html` or `recap.html`). Opening runs `change-review.mjs open`, which hands the page to the system's opener, since the desktop app draws a `file:` link as plain text. A grimoire older than that command gets the page itself, on its first tab. They run `change-review.mjs ack`, which writes the acknowledgement into the design's delta (who, when, the change's hash, as the graph page does) and into the review's `ack.json`.
 
 **When it opens.** It is the one pane the mod opens unasked: once per new review (on a session's start, only one written in the last 2 hours). `/grimoire-changes` opens it any time.
 

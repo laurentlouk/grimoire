@@ -229,7 +229,7 @@ Each is one self-contained `.html`, apart from the code graph:
   - any user flows rule the plan would break, with its path.
 - **Built and drifted** (`recap.html`): written when the run ends. It shows what was built as planned, and what drifted: a planned change not built or built another way, a change nobody planned, a broken rule, a task that did not land. Each kind is explained with what to do, and the same models are drawn with the result over them.
 
-The `grimoire-live` mod pops the before and after reviews up in a pane, with a button to acknowledge each change and one to open the page.
+The `grimoire-live` mod pops the before and after reviews up in a pane, with a button to acknowledge each change and one to open the page. Its diagrams fill the pane, zoom in and pan, and each opens the page on the tab that draws its whole model (`change-review.mjs open --tab data|architecture|flows`).
 
 ### The data model, mapped and refined
 

@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { LiveSnapshot } from '../types'
 import { BIG, CLOSED, CORRUPT, FAILING, HALTED, OLD, RUNNING } from './fixtures/snapshots'
-import { diffSummary, reviewToOpen, statusLine, transitions } from './view'
+import { canMove, diffSummary, FIT, reviewToOpen, statusLine, stepView, svgBox, transitions, zoomedSvg } from './view'
 
 const NOW = '2026-11-21T12:00:00.000Z'
 const RUN: LiveSnapshot = {
@@ -287,6 +287,7 @@ test('the change review pane: the drift, each change with its button, and an ack
   world(on, WITH_REVIEW, seen, {
     other: (argv, box) => {
       if (!String(argv[1]).endsWith('change-review.mjs')) return null
+      if (argv[2] === 'open') return { exitCode: 0, stdout: 'opened /proj/.grimoire/changes/pay-1/recap.html\n', stderr: '' }
       box.snap = { ...WITH_REVIEW, changes: { open: 1, latest: { ...REVIEW.latest!, toAck: REVIEW.latest!.toAck.slice(1) } } }
       return { exitCode: 0, stdout: 'acknowledged by Ada at 2026-11-21T12:00:00.000Z: change(s) f-pay\n', stderr: '' }
     },
@@ -303,11 +304,17 @@ test('the change review pane: the drift, each change with its button, and an ack
     expect(md?.props.text).toContain('- flows f\\-pay: built differently') // the review's text escaped: nothing in it becomes markup
     expect(md?.props.text).toContain('label "you pay" → "you pay now"')
     expect((await pane.find({ type: 'Text', text: /flows · add step:cart->paid · built differently/ }))).toBeTruthy()
-    expect(await pane.findAll({ type: 'Button' })).toHaveLength(4) // each change, all, and the page (a button: the desktop app draws a file: link as text)
+    // each change, all, the page (a button: the desktop app draws a file: link as text), each diagram's
+    // model on the page; where the diagram is drawn, its zoom
+    expect((await pane.findAll({ type: 'Button' })).map((b: any) => b.props.label)).toEqual([
+      ...(surface === 'desktop' ? ['Zoom in'] : []), 'Open the user flows', 'Open the data model',
+      'Acknowledge', 'Acknowledge', 'Acknowledge all', 'Open the drift page',
+    ])
     if (surface === 'desktop') {
-      // the review's diagram drawn; a file outside the reviews is never read, only described
+      // the review's diagram drawn, a picture the pane's width (an interactive one gets a frame of
+      // 300 by 150); a file outside the reviews is never read, only described
       const svgs = await pane.findAll({ type: 'Svg' })
-      expect(svgs.map((x: any) => [x.props.alt, x.props.isInteractive])).toEqual([['shop, user flows: 1 planned and built; 1 built differently', true]])
+      expect(svgs.map((x: any) => [x.props.alt, !!x.props.isInteractive, x.props.width, x.props.height])).toEqual([['shop, user flows: 1 planned and built; 1 built differently', false, undefined, undefined]])
       expect((await pane.find({ type: 'Text', text: /^orders: 1 planned and built$/ }))).toBeTruthy()
     } else {
       // the terminal shows an Svg as its alt (the engine's own fallback); a diagram never read is described
@@ -321,10 +328,14 @@ test('the change review pane: the drift, each change with its button, and an ack
   await pane.unmount()
   const after = await $.ui.mount({ ...REVIEW_PANE, surface: 'desktop' })
   expect((await after.find({ type: 'Text', text: /^acknowledged by Ada/ }))).toBeTruthy()
-  expect(await after.findAll({ type: 'Button' })).toHaveLength(3)
+  expect((await after.findAll({ type: 'Button' })).filter((b: any) => /^Acknowledge/.test(b.props.label))).toHaveLength(2)
+  // the page, through grimoire's own script, in the review's own root
   await after.press({ key: 'open-page' })
-  expect(seen.argv.at(-1)).toEqual(['open', '/proj/.grimoire/changes/pay-1/recap.html'])
+  expect(seen.argv.at(-1)).toEqual(['node', '/opt/grimoire/scripts/change-review.mjs', 'open', '--root', '/main', '--id', 'pay-1', '--kind', 'recap'])
   await after.unmount()
+  const opened = await $.ui.mount({ ...REVIEW_PANE, surface: 'desktop' })
+  expect((await opened.find({ type: 'Text', text: /^opened \/proj\/\.grimoire\/changes\/pay-1\/recap\.html$/ }))?.props.color).toBe('success')
+  await opened.unmount()
 })
 
 test('the review the pane opens: once, new, and on a session\'s start only when fresh', async () => {
@@ -336,4 +347,95 @@ test('the review the pane opens: once, new, and on a session\'s start only when 
   expect(reviewToOpen(null, WITH_REVIEW, null, now + 3 * 3600e3)).toBeNull()
   const done = { ...WITH_REVIEW, changes: { open: 0, latest: { ...REVIEW.latest!, toAck: [], acked: { by: 'Ada', at: '2026-11-21T12:00:00.000Z' } } } }
   expect(reviewToOpen(RUN_70, done, null, now)).toBeNull()
+})
+
+// ── the change review's diagrams: the pane's width, zoomed in and panned, their model opened on the page ──
+const FLOWS_SVG = '/main/.grimoire/changes/pay-1/recap.flows-shop.svg'
+const svgOf = async (pane: any) => String((await pane.find({ type: 'Svg' }))?.props.source ?? '')
+const labels = async (pane: any) => (await pane.findAll({ type: 'Button' })).map((b: any) => b.props.label)
+
+test('a diagram zooms in, pans, and fits again: the part that shows drawn across the pane', async ($, on) => {
+  const seen = seenOf()
+  world(on, WITH_REVIEW, seen)
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'grimoire-changes', args: '' } as any)
+  const press = async (key: string) => { const pane = await $.ui.mount({ ...REVIEW_PANE, surface: 'desktop' }); await pane.press({ key }); await pane.unmount() }
+  const look = async () => { const pane = await $.ui.mount({ ...REVIEW_PANE, surface: 'desktop' }); const out = { svg: await svgOf(pane), buttons: await labels(pane), zoom: (await pane.find({ type: 'Text', text: /^×/ }))?.text ?? null }; await pane.unmount(); return out }
+  const whole = await look()
+  expect(whole.svg).toContain('viewBox="0 0 10 10"')
+  expect(whole.buttons.slice(0, 2)).toEqual(['Zoom in', 'Open the user flows'])
+  await press('zoom-in-0')
+  const z15 = await look()
+  expect(z15.svg).toMatch(/^<svg viewBox="1\.6667 1\.6667 6\.6667 6\.6667" height="10" width="10" xmlns=/)
+  expect(z15.zoom).toBe('×1.5')
+  expect(z15.buttons.slice(0, 8)).toEqual(['Zoom in', 'Zoom out', 'Fit', '←', '→', '↑', '↓', 'Open the user flows'])
+  await press('zoom-in-0')
+  await press('pan-left-0')
+  const left = await look()
+  expect(left.svg).toContain('viewBox="0 2.5 5 5"')
+  expect(left.buttons).not.toContain('←') // at the drawing's left edge
+  await press('fit-0')
+  const back = await look()
+  expect(back.svg).toBe(whole.svg)
+  expect(back.zoom).toBe(null)
+  expect(back.buttons).not.toContain('Fit')
+})
+
+test('a diagram\'s model opens on its tab of the page; an older grimoire opens the page itself', async ($, on) => {
+  const seen = seenOf()
+  let hasOpen = true
+  world(on, WITH_REVIEW, seen, {
+    other: (argv) => {
+      if (!String(argv[1]).endsWith('change-review.mjs')) return null
+      if (!hasOpen) return { exitCode: 2, stdout: '', stderr: 'usage: change-review.mjs before|recap|ack|list --root <project> …\n' }
+      return { exitCode: 0, stdout: 'opened /proj/.grimoire/changes/pay-1/recap.flows.html\n', stderr: '' }
+    },
+  })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'grimoire-changes', args: '' } as any)
+  // the terminal draws no Svg: no zoom, and each diagram's model still opens
+  const pane = await $.ui.mount({ ...REVIEW_PANE, surface: 'terminal' })
+  expect((await labels(pane)).slice(0, 2)).toEqual(['Open the user flows', 'Open the data model'])
+  await pane.press({ key: 'open-0' })
+  expect(seen.argv.at(-1)).toEqual(['node', '/opt/grimoire/scripts/change-review.mjs', 'open', '--root', '/main', '--id', 'pay-1', '--kind', 'recap', '--tab', 'flows'])
+  await pane.press({ key: 'open-1' })
+  expect(seen.argv.at(-1)?.slice(-2)).toEqual(['--tab', 'data'])
+  await pane.unmount()
+  hasOpen = false
+  const old = await $.ui.mount({ ...REVIEW_PANE, surface: 'terminal' })
+  await old.press({ key: 'open-0' })
+  expect(seen.argv.at(-1)).toEqual(['open', '/proj/.grimoire/changes/pay-1/recap.html'])
+  await old.unmount()
+  const said = await $.ui.mount({ ...REVIEW_PANE, surface: 'terminal' })
+  expect((await said.find({ type: 'Text', text: /^opened \/proj\/\.grimoire\/changes\/pay-1\/recap\.html$/ }))).toBeTruthy()
+  await said.unmount()
+})
+
+test('the plain functions: a drawing\'s box, a view\'s steps, the part that shows', async () => {
+  expect(svgBox('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2650 1338" width="2650" height="1338">')).toEqual({ x: 0, y: 0, w: 2650, h: 1338 })
+  expect(svgBox('<svg width="628px" height="736">')).toEqual({ x: 0, y: 0, w: 628, h: 736 })
+  // a share of the page or another unit is no box: the drawing is shown as it came
+  expect(svgBox('<svg width="100%" height="736">')).toBe(null)
+  expect(svgBox('<svg width="600pt" height="400pt">')).toBe(null)
+  expect(zoomedSvg('<svg width="100%" height="50%"><rect/></svg>', { zoom: 2, cx: 0.5, cy: 0.5 })).toBe(null)
+  // a small box keeps its precision: 1 by 1 at ×6
+  expect(zoomedSvg('<svg viewBox="0 0 1 1"><rect/></svg>', { zoom: 6, cx: 0.5, cy: 0.5 })).toContain('viewBox="0.4167 0.4167 0.1667 0.1667"')
+  expect(svgBox('<svg viewBox="0 0 0 10">')).toBe(null)
+  expect(svgBox('<g/>')).toBe(null)
+  // a zoom step keeps the centre; the last step stays; out to 1 is all of it
+  let v = FIT
+  for (const z of [1.5, 2, 3, 4, 6, 6]) { v = stepView(v, 'in'); expect(v.zoom).toBe(z) }
+  expect(stepView(stepView(stepView(FIT, 'in'), 'right'), 'out')).toEqual(FIT)
+  // a pan moves half of what shows, and never past the drawing's edge
+  const two = stepView(FIT, 'in')
+  const twice = stepView(two, 'in')
+  expect(stepView(twice, 'right')).toEqual({ zoom: 2, cx: 0.75, cy: 0.5 })
+  expect(stepView(stepView(twice, 'right'), 'right')).toEqual({ zoom: 2, cx: 0.75, cy: 0.5 })
+  expect(canMove(FIT)).toEqual({ left: false, right: false, up: false, down: false })
+  expect(canMove({ zoom: 2, cx: 0.75, cy: 0.5 })).toEqual({ left: true, right: false, up: true, down: true })
+  // the part that shows: a root whose label holds a `>` is read whole, and a `$` in it stays as written
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" aria-label="a > b $&" viewBox="0 0 200 100" width="200" height="100"><rect/></svg>'
+  expect(zoomedSvg(svg, FIT)).toBe(svg)
+  expect(zoomedSvg(svg, { zoom: 2, cx: 0.5, cy: 0.5 })).toBe('<svg viewBox="50 25 100 50" xmlns="http://www.w3.org/2000/svg" aria-label="a > b $&" width="200" height="100"><rect/></svg>')
+  expect(zoomedSvg('<svg><rect/></svg>', { zoom: 2, cx: 0.5, cy: 0.5 })).toBe(null)
 })

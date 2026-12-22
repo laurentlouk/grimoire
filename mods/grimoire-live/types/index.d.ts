@@ -59,11 +59,15 @@ export type LiveReview = {
   md: string
   // the review's own page (before.html or recap.html), when it was written
   page?: string | null
-  // its diagrams, standalone SVG files beside it: the user flows map and the tables, with the plan or the result over them
-  diagrams?: { kind: 'flows' | 'tables'; title: string; alt: string; file: string }[]
+  // its diagrams, standalone SVG files beside it: the user flows map, the tables and the architecture, with the plan or the result over them
+  diagrams?: { kind: 'flows' | 'tables' | 'arch'; title: string; alt: string; file: string }[]
   // what each kind of drift means and what to do (recap)
   explain?: Record<string, string>
 }
+
+// How a diagram is shown in the pane: zoomed in by `zoom` (1: all of it), around (cx, cy), each a share of
+// the drawing's width and height (hooks/view.ts)
+export type DiagramView = { zoom: number; cx: number; cy: number }
 
 export type LiveChanges = { open: number; latest: LiveReview | null }
 
@@ -89,6 +93,9 @@ declare module 'claude-code' {
       reviewShown: string | null
       // what the last acknowledgement said, shown in the pane until the next one
       reviewNote: string | null
+      // how each of the review's diagrams is shown (view.ts DiagramView), by its file: zoomed in, around
+      // which point; a diagram not in it shows whole
+      diagramViews: Shaped<Record<string, DiagramView>>
     }
   }
 }
