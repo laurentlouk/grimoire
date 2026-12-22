@@ -11,8 +11,9 @@
 //   - a pane, "grimoire changes": a change review (scripts/change-review.mjs), what a plan is about
 //     to change in the data model, the architecture and the user flows before it runs, or what
 //     drifted from it once it ran, with a button to acknowledge each planned change or the whole
-//     review. It is the one pane the mod opens unasked: once per new review, so what changed is read
-//     and acknowledged, not missed. /grimoire-changes opens it any time.
+//     review. Its diagrams are drawn the pane's width, zoom in and pan, and open the review's page on
+//     the tab that draws their whole model. It is the one pane the mod opens unasked: once per new
+//     review, so what changed is read and acknowledged, not missed. /grimoire-changes opens it any time.
 //
 // It draws nothing above the prompt: that band is left to the engine and to other mods (grimoire-voice
 // says there whether it listens or speaks).
@@ -24,8 +25,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { LiveSnapshot } from '../types'
-import { ago, changesSummary, costShare, costText, diffSummary, driftMarkdown, isChangesTool, isDiffTool, isReviewSvg, reviewKey, reviewLine, reviewTitle, reviewToOpen, statusLine, STATE_WORD, transitions } from './view'
+import type { LiveReview, LiveSnapshot } from '../types'
+import type { DiagramMove } from './view'
+import { ago, canMove, changesSummary, costShare, costText, diffSummary, driftMarkdown, FIT, isChangesTool, isDiffTool, isReviewSvg, reviewKey, reviewLine, reviewTitle, reviewToOpen, statusLine, STATE_WORD, stepView, TAB_OF, transitions, zoomedSvg, ZOOMS } from './view'
 
 const PANE = 'grimoire-run'
 const REVIEW = 'grimoire-changes'
@@ -34,6 +36,7 @@ const snapshot = atom({ plugin: 'grimoire-live', key: 'snapshot' } as const, nul
 const problem = atom({ plugin: 'grimoire-live', key: 'problem' } as const, null)
 const reviewShown = atom({ plugin: 'grimoire-live', key: 'reviewShown' } as const, null)
 const reviewNote = atom({ plugin: 'grimoire-live', key: 'reviewNote' } as const, null)
+const diagramViews = atom({ plugin: 'grimoire-live', key: 'diagramViews' } as const, {}, { shape: 'views-1' })
 // the plugin root the last poll found: the acknowledge buttons run its change-review.mjs
 let pluginRoot: string | null = null
 
@@ -147,15 +150,39 @@ async function pollOnce($: EngineInterface) {
   }
 }
 
-// An acknowledgement runs grimoire's own script (it writes the delta and the review's ack.json); the
-// pane says what it answered, then shows the review as the next poll reads it.
-// The review's page in the browser, through the system's opener (open on macOS, xdg-open elsewhere): the
-// mod runs where the files are, and the desktop app draws a file: link as plain text (it follows https: only)
-async function openPage($: EngineInterface, page: string) {
+// The review's page in the browser, on one of its tabs when asked (a diagram's Open button: the tab that
+// draws its whole model, zoomable). grimoire's own script opens it (change-review.mjs open, which reaches
+// the tab through a page of one line beside the review, since macOS's opener drops a file: URL's anchor).
+// A grimoire older than that command (its usage, exit 2) gets the page itself, through the system's
+// opener (open on macOS, xdg-open elsewhere): the mod runs where the files are, and the desktop app
+// draws a file: link as plain text (it follows https: only).
+async function openPage($: EngineInterface, r: LiveReview, tab: string | null) {
+  if (pluginRoot) {
+    try {
+      const cwd: string = await $.session.cwd()
+      const ran = await $.process.run(['node', `${pluginRoot}/scripts/change-review.mjs`, 'open', '--root', r.root || cwd, '--id', r.id, '--kind', r.kind, ...(tab ? ['--tab', tab] : [])], { timeoutMs: 15000 })
+      const said = String(ran.exitCode === 0 ? ran.stdout : ran.stderr).trim().split('\n')[0] ?? ''
+      if (ran.exitCode === 0) { await update($, reviewNote, () => said || 'opened'); return }
+      if (ran.exitCode !== 2) { await update($, reviewNote, () => `not opened: ${said || `exit ${ran.exitCode}`}`); return }
+    } catch {}
+  }
+  const page = r.page
+  if (!page) { await update($, reviewNote, () => 'not opened: the review has no page'); return }
   for (const opener of ['open', 'xdg-open']) {
-    try { const r = await $.process.run([opener, page], { timeoutMs: 10000 }); if (r.exitCode === 0) { await update($, reviewNote, () => `opened ${page}`); return } } catch {}
+    try { const ran = await $.process.run([opener, page], { timeoutMs: 10000 }); if (ran.exitCode === 0) { await update($, reviewNote, () => `opened ${page}`); return } } catch {}
   }
   await update($, reviewNote, () => `not opened: open ${page} in a browser`)
+}
+
+// A diagram's zoom or pan, kept for the diagrams of the review on show alone; a diagram back to all of it
+// leaves the list
+async function moveDiagram($: EngineInterface, file: string, move: DiagramMove) {
+  const shown = new Set(((await read($, snapshot))?.changes?.latest?.diagrams ?? []).map((d) => d.file))
+  await update($, diagramViews, (all) => {
+    const next = stepView(all[file] ?? FIT, move)
+    const kept = Object.fromEntries(Object.entries(all).filter(([f]) => f !== file && shown.has(f)))
+    return next.zoom === 1 ? kept : { ...kept, [file]: next }
+  })
 }
 
 // A review's diagram, read when the pane draws: the SVG text, or null (gone, unreadable, too large for
@@ -165,6 +192,8 @@ async function readSvg($: EngineInterface, file: string): Promise<string | null>
   try { const t = String(await $.fs.read(file)); return t.startsWith('<svg') && t.length <= 131072 ? t : null } catch { return null }
 }
 
+// An acknowledgement runs grimoire's own script (it writes the delta and the review's ack.json); the
+// pane says what it answered, then shows the review as the next poll reads it.
 async function acknowledge($: EngineInterface, id: string, change: string | null, reviewRoot: string | null) {
   const root = pluginRoot
   if (!root) { await update($, reviewNote, () => 'grimoire was not found: nothing written'); return }
@@ -283,6 +312,8 @@ export const register: Register = (on) => {
     const { Box, Text, Button, Markdown } = el
     // a surface without the element shows an Svg's alt; a diagram that could not be read is described in words
     const Svg = el.Svg ?? null
+    // the terminal draws an Svg as its alt (the engine's own fallback): nothing there to zoom
+    const zooms = Svg !== null && e.surface !== 'terminal'
     const snap = await read($, snapshot)
     const note = await read($, reviewNote)
     const r = snap?.changes?.latest ?? null
@@ -290,15 +321,22 @@ export const register: Register = (on) => {
     const open = snap?.changes?.open ?? 0
     if (e.props.placement === 'widget') return <Text wrap="truncate">{`${reviewTitle(r)} · ${r.toAck.length} to acknowledge`}</Text>
     const done = !!r.acked && r.toAck.length === 0
-    // its diagrams: read now, drawn as SVG where the surface has the element
-    const drawn = await Promise.all((r.diagrams ?? []).slice(0, 4).map(async (d) => ({ ...d, svg: Svg ? await readSvg($, d.file) : null })))
+    // its diagrams: read now, drawn as SVG where the surface has the element, as each one's view shows it
+    // (a picture the pane's width; zoomed in, the part that shows across it)
+    const views = await read($, diagramViews)
+    const drawn = await Promise.all((r.diagrams ?? []).slice(0, 4).map(async (d) => {
+      const view = views[d.file] ?? FIT
+      const svg = Svg ? await readSvg($, d.file) : null
+      return { ...d, view, svg: svg === null ? null : zoomedSvg(svg, view) ?? svg }
+    }))
+    const failed = !!note && /^not (written|opened)/.test(note)
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
           <Text bold wrap="truncate">{reviewTitle(r)}</Text>
           <Text dimColor wrap="truncate">{`${r.at.slice(0, 16).replace('T', ' ')}${r.delta ? ` · ${r.delta}` : ' · no delta'}${open > 1 ? ` · ${open} reviews open` : ''}`}</Text>
           <Text wrap="truncate">{reviewLine(r)}</Text>
-          {note ? <Text color={note.startsWith('not written') ? 'error' : 'success'} wrap="truncate">{note}</Text> : null}
+          {note ? <Text color={failed ? 'error' : 'success'} wrap="truncate">{note}</Text> : null}
           {done ? <Text color="success">{`Acknowledged by ${r.acked!.by}.`}</Text> : null}
         </Box>
         {r.kind === 'recap' ? (
@@ -307,12 +345,28 @@ export const register: Register = (on) => {
             {r.drift.length ? <Markdown key="drift" text={driftMarkdown(r)} /> : null}
           </Box>
         ) : null}
-        {drawn.map((d) => (
-          <Box flexDirection="column">
-            <Text bold wrap="truncate">{d.title}</Text>
-            {d.svg && Svg ? <Svg key={`svg-${d.kind}-${d.file}`} source={d.svg} alt={d.alt} isInteractive /> : <Text dimColor maxLines={3}>{d.alt}</Text>}
-          </Box>
-        ))}
+        {drawn.map((d, i) => {
+          const zoomed = d.view.zoom > 1
+          const can = canMove(d.view)
+          const tabOf = TAB_OF[d.kind]
+          return (
+            <Box flexDirection="column">
+              <Text bold wrap="truncate">{d.title}</Text>
+              <Box flexWrap="wrap" columnGap={1}>
+                {d.svg && zooms && d.view.zoom < ZOOMS[ZOOMS.length - 1]! ? <Button key={`zoom-in-${i}`} label="Zoom in" onPress={() => moveDiagram($, d.file, 'in')} /> : null}
+                {d.svg && zooms && zoomed ? <Button key={`zoom-out-${i}`} label="Zoom out" onPress={() => moveDiagram($, d.file, 'out')} /> : null}
+                {d.svg && zooms && zoomed ? <Button key={`fit-${i}`} label="Fit" onPress={() => moveDiagram($, d.file, 'fit')} /> : null}
+                {d.svg && zooms && can.left ? <Button key={`pan-left-${i}`} label="←" onPress={() => moveDiagram($, d.file, 'left')} /> : null}
+                {d.svg && zooms && can.right ? <Button key={`pan-right-${i}`} label="→" onPress={() => moveDiagram($, d.file, 'right')} /> : null}
+                {d.svg && zooms && can.up ? <Button key={`pan-up-${i}`} label="↑" onPress={() => moveDiagram($, d.file, 'up')} /> : null}
+                {d.svg && zooms && can.down ? <Button key={`pan-down-${i}`} label="↓" onPress={() => moveDiagram($, d.file, 'down')} /> : null}
+                {tabOf && r.page ? <Button key={`open-${i}`} label={tabOf.label} onPress={() => openPage($, r, tabOf.tab)} /> : null}
+                {zoomed ? <Text dimColor>{`×${d.view.zoom}`}</Text> : null}
+              </Box>
+              {d.svg && Svg ? <Svg key={`svg-${d.kind}-${i}`} source={d.svg} alt={d.alt} /> : <Text dimColor maxLines={3}>{d.alt}</Text>}
+            </Box>
+          )
+        })}
         {r.toAck.length ? (
           <Box flexDirection="column">
             <Text bold>{r.kind === 'before' ? 'What the plan changes' : 'Planned changes to acknowledge'}</Text>
@@ -335,7 +389,7 @@ export const register: Register = (on) => {
         ) : null}
         <Box>
           {!done ? <Button key="ack-all" label={r.toAck.length ? 'Acknowledge all' : 'Acknowledge the review'} onPress={() => acknowledge($, r.id, null, r.root ?? null)} /> : null}
-          {r.page ? <Button key="open-page" label={r.kind === 'before' ? 'Open the plan page' : 'Open the drift page'} onPress={() => openPage($, r.page!)} /> : null}
+          {r.page ? <Button key="open-page" label={r.kind === 'before' ? 'Open the plan page' : 'Open the drift page'} onPress={() => openPage($, r, null)} /> : null}
           <Text dimColor wrap="truncate">{` ${r.page ?? r.md}`}</Text>
         </Box>
       </Box>

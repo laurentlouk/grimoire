@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.133.1 — The change review's diagrams fill the pane, zoom, and open on their model
+
+The "grimoire changes" pane drew each diagram in a box of 300 by 150 pixels. A table or an architecture was too small to read, and nothing zoomed in or opened it.
+
+The cause: the desktop app draws an interactive SVG in a frame sized only by a `width` and a `height` in pixels. Without them, the frame keeps the browser's default size. A pane cannot know its own width in pixels.
+
+grimoire-live 0.4.0:
+
+- **Each diagram is a picture as wide as the pane** at most (the app's own sizing of an image). A wide architecture fills the pane, and the tables show at their own size, where both were shrunk into 300 by 150 pixels.
+- **The per-change tooltips are on the page now.** A picture shows no tooltip, and the page's first tab draws the same diagrams with them.
+- **Zoom in, Zoom out and Fit.** Zoomed in, the pane draws the part that shows across its whole width: the SVG's `viewBox` set to that part, sharp at any zoom (`hooks/view.ts`: `svgBox`, `stepView`, `zoomedSvg`).
+- **←, →, ↑ and ↓** move what shows by half of it, while the diagram has more that way.
+- **Open the data model, the architecture or the user flows** opens the review's page on that tab, where the wheel zooms and a drag pans over the whole model with the plan drawn on it.
+- The terminal shows each diagram's description, as before, and its Open button.
+
+`change-review.mjs open --root <project> --id <id> [--kind before|recap] [--tab data|architecture|flows]` opens a review's page in the browser. macOS's opener drops the anchor from a `file:` URL, so a tab goes through `<kind>.<tab>.html` beside the report, a page of one line that moves the browser to the anchor. Both Open buttons run it. A grimoire older than this command gets the page itself.
+
+Tests: 2 new mod tests (zoom and pan, open on a tab with the older grimoire's fallback), 1 of plain functions, and the review pane's test updated. `scripts/change-review.test.mjs` section 6: 12 checks of `open`.
+
 ## 0.133.0 — Sigma's gate checks the screens on the device views a project marks
 
 An owner wants each UI PR checked on a foldable iPhone, closed and open, as well as on the pinned iPhone. The canvas drew those views, but the gate captured the pinned device alone, so a PR that broke a screen only on one of them passed.

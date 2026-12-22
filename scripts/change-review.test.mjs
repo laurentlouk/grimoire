@@ -697,5 +697,37 @@ console.log('\n5b · pruning never takes an index being written')
   } finally { rmSync(CK, { recursive: true, force: true }) }
 }
 
+console.log('\n6 · open: the page in the browser, on a tab through a page of one line beside it')
+{
+  const { openReview, openerFor, TAB_OF } = await import('./change-review.mjs')
+  const ROOT = mkdtempSync(path.join(tmpdir(), 'cr-open-'))
+  try {
+    const dir = path.join(ROOT, '.grimoire', 'changes', 'pay-1')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'before.html'), '<!doctype html>before')
+    const ran = []
+    const run = (argv) => { ran.push(argv); return { status: 0 } }
+    const opener = openerFor('darwin')
+    const plain = openReview({ root: ROOT, id: 'pay-1', run, opener })
+    eq([plain.opened, ran.at(-1)], [path.join(dir, 'before.html'), ['open', path.join(dir, 'before.html')]], 'no tab: the page itself, through the system\'s opener')
+    const onTab = openReview({ root: ROOT, id: 'pay-1', kind: 'before', tab: TAB_OF.arch, run, opener })
+    const shim = path.join(dir, 'before.architecture.html')
+    eq([onTab.opened, ran.at(-1)], [shim, ['open', shim]], 'a tab: the page of one line beside it is what the opener gets')
+    ok(readFileSync(shim, 'utf8').includes('<meta http-equiv="refresh" content="0; url=before.html#architecture">'), '… which moves the browser to the page\'s anchor for the tab (the drawing\'s model: tables → data, arch → architecture)')
+    eq(openReview({ root: ROOT, id: 'pay-1', tab: 'review', run, opener }).opened, path.join(dir, 'before.html'), 'the review tab is what the page opens on: no page of its own')
+    writeFileSync(path.join(dir, 'recap.html'), '<!doctype html>recap')
+    eq(openReview({ root: ROOT, id: 'pay-1', run, opener }).opened, path.join(dir, 'recap.html'), 'no kind: the newest page, the recap once the run ended')
+    eq([openerFor('linux')('/f.html'), openerFor('win32')('/f.html')], [['xdg-open', '/f.html'], ['cmd', '/c', 'start', '', '/f.html']], 'the opener elsewhere: xdg-open, start')
+    const refused = (args, re, m) => { try { openReview({ root: ROOT, run, opener, ...args }); ok(false, m) } catch (e) { ok(re.test(e.message), `${m} (${e.message})`) } }
+    refused({ id: '../pay-1' }, /--id names a report/, 'an id that leaves the reports is refused')
+    refused({ id: 'pay-1', tab: 'files' }, /--tab is one of review, data, architecture, flows/, 'a tab the page has not is refused')
+    refused({ id: 'pay-1', kind: 'after' }, /--kind is one of before, recap/, 'a kind that is no report is refused')
+    refused({ id: 'pay-2' }, /no page for report pay-2/, 'a report with no page says so')
+    refused({ id: 'pay-1', run: () => ({ status: 1 }) }, /the opener did not open .*recap\.html \(exit 1\)/, 'an opener that fails says so')
+    const cli = spawnSync(process.execPath, [path.join(HERE, 'change-review.mjs'), 'open', '--root', ROOT, '--id', 'pay-1', '--tab', 'nope'], { encoding: 'utf8' })
+    ok(cli.status === 1 && /--tab is one of/.test(cli.stderr), 'the command line says what is wrong and exits 1, opening nothing')
+  } finally { rmSync(ROOT, { recursive: true, force: true }) }
+}
+
 console.log(`\n${PASS} passed, ${FAIL} failed`)
 process.exit(FAIL ? 1 : 0)

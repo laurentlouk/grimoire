@@ -1,6 +1,6 @@
 // grimoire-live · what the drawings say, as plain functions of the snapshot (no `$`), so the
 // tests read them without a surface.
-import type { LiveReview, LiveRun, LiveSnapshot } from '../types'
+import type { DiagramView, LiveReview, LiveRun, LiveSnapshot } from '../types'
 
 export const RUNNING = new Set(['running', 'resuming', 'started'])
 
@@ -160,6 +160,89 @@ export function driftMarkdown(r: LiveReview): string {
 
 // A diagram the pane may read: a standalone SVG a change review wrote beside its report
 export const isReviewSvg = (p: string) => p.startsWith('/') && p.endsWith('.svg') && p.includes('/.grimoire/changes/') && !/(^|\/)\.\.?(\/|$)/.test(p)
+
+// ── a diagram's zoom ──
+// The desktop app draws an Svg as a picture the width of the pane at most, at its own size; and in a
+// frame of 300 by 150 pixels when it is interactive, sized by nothing it is given but `width` and
+// `height`, which a pane cannot know in pixels. So the pane draws a picture, and zooms by drawing a part
+// of it: the root's viewBox set to the part that shows, its size left as it is.
+
+// The drawing's box, in its own units: the root's viewBox, else its width and height; null without them.
+export type SvgBox = { x: number; y: number; w: number; h: number }
+// the root's opening tag, its quoted values read whole (a `>` inside one does not end it)
+const ROOT_TAG = /<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/
+export function svgBox(svg: string): SvgBox | null {
+  const tag = ROOT_TAG.exec(svg)?.[0]
+  if (!tag) return null
+  const attr = (name: string) => new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`).exec(tag)?.[1] ?? null
+  const vb = (attr('viewBox') ?? '').trim().split(/[\s,]+/).map(Number)
+  if (vb.length === 4 && vb.every(Number.isFinite) && vb[2]! > 0 && vb[3]! > 0) return { x: vb[0]!, y: vb[1]!, w: vb[2]!, h: vb[3]! }
+  // a size in user units (a number, or px) alone: a share of the page (%) or another unit says nothing
+  // of the drawing's own box
+  const size = (v: string | null) => (v !== null && /^\s*[\d.]+(?:px)?\s*$/.test(v) ? Number.parseFloat(v) : NaN)
+  const w = size(attr('width')), h = size(attr('height'))
+  return w > 0 && h > 0 ? { x: 0, y: 0, w, h } : null
+}
+
+// How a diagram is shown (types DiagramView): zoomed in by `zoom` (1: all of it), around the point
+// (cx, cy), each a share of the drawing's width and height.
+export const FIT: DiagramView = { zoom: 1, cx: 0.5, cy: 0.5 }
+export const ZOOMS = [1, 1.5, 2, 3, 4, 6]
+export type DiagramMove = 'in' | 'out' | 'fit' | 'left' | 'right' | 'up' | 'down'
+
+// The centre kept where the part that shows stays inside the drawing
+const clampView = (v: DiagramView): DiagramView => {
+  const half = 0.5 / v.zoom
+  const keep = (c: number) => Math.min(1 - half, Math.max(half, c))
+  return { zoom: v.zoom, cx: keep(v.cx), cy: keep(v.cy) }
+}
+
+// The view after a press: a zoom step in or out about the centre, all of it, or half of what shows
+// moved one way.
+export function stepView(v: DiagramView, move: DiagramMove): DiagramView {
+  if (move === 'fit') return FIT
+  if (move === 'in' || move === 'out') {
+    const zoom = move === 'in' ? ZOOMS.find((z) => z > v.zoom) ?? v.zoom : [...ZOOMS].reverse().find((z) => z < v.zoom) ?? 1
+    return zoom === 1 ? FIT : clampView({ ...v, zoom })
+  }
+  const step = 0.5 / v.zoom
+  const [dx, dy] = move === 'left' ? [-step, 0] : move === 'right' ? [step, 0] : move === 'up' ? [0, -step] : [0, step]
+  return clampView({ ...v, cx: v.cx + dx, cy: v.cy + dy })
+}
+
+// Which ways a zoomed view can still move: none at the drawing's edge
+export function canMove(v: DiagramView): Record<'left' | 'right' | 'up' | 'down', boolean> {
+  const half = 0.5 / v.zoom, e = 1e-9
+  return { left: v.cx - half > e, right: v.cx + half < 1 - e, up: v.cy - half > e, down: v.cy + half < 1 - e }
+}
+
+// four decimals: a viewBox of 1 by 1 shown at ×6 still off by less than a thousandth of what shows
+const num = (n: number) => String(Math.round(n * 1e4) / 1e4)
+
+// The diagram as the view shows it: the part of the drawing that shows as its root's viewBox, its width
+// and height kept (written from the box when the root had none), so the picture keeps its size and
+// draws that part across it. The whole drawing, as it came, at zoom 1; null when it has no box.
+export function zoomedSvg(svg: string, v: DiagramView): string | null {
+  const box = svgBox(svg)
+  const tag = ROOT_TAG.exec(svg)?.[0]
+  if (!box || !tag) return null
+  if (v.zoom <= 1) return svg
+  const c = clampView(v), w = box.w / c.zoom, h = box.h / c.zoom
+  const vb = [box.x + c.cx * box.w - w / 2, box.y + c.cy * box.h - h / 2, w, h].map(num).join(' ')
+  let next = tag.replace(/\sviewBox\s*=\s*["'][^"']*["']/, '')
+  if (!/\swidth\s*=/.test(next)) next = next.replace(/^<svg\b/, `<svg width="${num(box.w)}"`)
+  if (!/\sheight\s*=/.test(next)) next = next.replace(/^<svg\b/, `<svg height="${num(box.h)}"`)
+  next = next.replace(/^<svg\b/, `<svg viewBox="${vb}"`)
+  return svg.replace(tag, () => next)
+}
+
+// The page's tab that draws a diagram's whole model, with the plan over it (change-review.mjs TAB_OF),
+// and what its button says
+export const TAB_OF: Record<string, { tab: string; label: string }> = {
+  tables: { tab: 'data', label: 'Open the data model' },
+  arch: { tab: 'architecture', label: 'Open the architecture' },
+  flows: { tab: 'flows', label: 'Open the user flows' },
+}
 
 // graph_changes' answer with a delta, read from its text: each part's summary (the data model, the
 // architecture, the user flows), summed. Null without a delta (no summary line to read).
