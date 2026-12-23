@@ -30,7 +30,7 @@ Optional: `runBranchPrefix` and `mergeWaitMin`. `/grimoire:orchestrate` checks t
 
 **Off by default.** A repository without `branchModel` runs exactly as before. Four runs without it (a lone task, two parallel lanes under a gate, a chain over two repositories with the tracker on, a merge conflict and its replan) give the same prompts, schemas and results on this engine and on 0.134.0's, dispatch for dispatch.
 
-Tests: `workflows/tests/project-branches.test.mjs`, 73 checks:
+Tests: `workflows/tests/project-branches.test.mjs`, 76 checks:
 
 - off by default, and a project repository beside one that is not;
 - a two-task project end to end: lanes, issue PRs, the base merge, the guard, the full gate, the final PR's closing lines, the tracker moves;

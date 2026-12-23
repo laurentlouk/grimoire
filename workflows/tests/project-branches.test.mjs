@@ -68,7 +68,7 @@ const withStatus = (inner) => (label, p, o, calls) => (/^status#\d+$/.test(label
   ok(pr.includes('gh pr create --base project/proj-700 --head issue/proj-700/proj-1') && pr.includes('Part of PROJ-1') && pr.includes('titled `[PROJ-1] Title of PROJ-1`'), 'its PR goes into the run branch, titled with the ticket, and says Part of PROJ-1')
   ok(pr.includes('--state merged --json url'), 'an issue already merged has its PR looked up')
   ok(pr.includes('exit 2 (no such branch) → cut it') && pr.includes('another non-zero exit → ERROR'), 'only a missing branch is cut; a failed read is an error')
-  ok(pr.includes(`gh pr merge <url> --auto --merge --match-head-commit <the full SHA of \`git -C repositories/api/.worktrees/api--proj-1 rev-parse ${heads['PROJ-1']}\`>`) && pr.includes('30 minutes at most'), 'its merge is queued with a merge commit, on the reviewed head in full, within mergeWaitMin')
+  ok(pr.includes(`Take the lane tip's full SHA: \`git -C repositories/api/.worktrees/api--proj-1 rev-parse ${heads['PROJ-1']}\`. Queue the merge: \`gh pr merge <url> --auto --merge --match-head-commit <that SHA>\``) && pr.includes('30 minutes at most'), 'its merge is queued with a merge commit, on the reviewed head in full, within mergeWaitMin')
   ok(pr.includes('merge --ff-only origin/project/proj-700'), "the checkout's run branch is fast-forwarded to origin's")
   eq(calls.find((c) => c.label === 'issue-pr:PROJ-1').opts.model, 'sonnet', 'the step runs on sonnet')
 
@@ -84,6 +84,7 @@ const withStatus = (inner) => (label, p, o, calls) => (/^status#\d+$/.test(label
   const gp = prompt('gate:api')
   ok(gp.includes("FINAL PR into `origin/main`") && gp.includes('`Closes <KEY>`'), "the gate writes the project's final PR, closing every issue with the keyword")
   ok(gp.includes(`PROJ-1 (issue PR ${PR(11)})`) && gp.includes(`PROJ-2 (issue PR ${PR(12)})`), 'it lists each issue PR')
+  ok(gp.includes('gh pr list --base project/proj-700 --state merged --limit 500') && guard && guard.prompt.includes('gh pr list --base project/proj-700 --state merged --limit 500'), "the gate and the guard can list every merged issue PR, an earlier session's included")
   ok(gp.includes('make e2e'), 'the full gate runs once, on the final tree')
 
   const ship = calls.filter((c) => /^ship:/.test(c.label)).pop()
@@ -212,6 +213,11 @@ const withStatus = (inner) => (label, p, o, calls) => (/^status#\d+$/.test(label
   const { prompt: p3 } = await run('P15c · the prefix issue/: the lane goes flat', [T('PROJ-1')], respond(), { args: { ...ARGS, trackerStatus: false, repos: [{ ...PROJ, runBranchPrefix: 'issue/' }] } })
   const lane = (/on branch `([^`]+)`; run branch `issue\/proj-700`/.exec(p3('impl:PROJ-1')) || [])[1] || ''
   ok(lane && !lane.startsWith('issue/'), `the lane never starts with the run branch's prefix (${lane})`)
+  const { prompt: p4 } = await run('P15d · a run branch named outright in the lanes\' namespace: the lane goes flat', [T('PROJ-1')], respond(), { args: { ...ARGS, trackerStatus: false, repos: [{ ...PROJ, runBranch: 'issue/proj-700' }] } })
+  ok(p4('impl:PROJ-1').includes('on branch `lane-proj-700--proj-1`; run branch `issue/proj-700`'), 'a lane beside issue/proj-700, never under it')
+  const { logs: l5 } = await run('P15e · a prefix git would refuse: a component ending in . or .lock', [T('PROJ-1')], respond(), { args: { ...ARGS, trackerStatus: false, repos: [{ ...PROJ, runBranchPrefix: 'feat.' }] } })
+  const { logs: l6 } = await run('P15f · …or .lock', [T('PROJ-1')], respond(), { args: { ...ARGS, trackerStatus: false, repos: [{ ...PROJ, runBranchPrefix: 'x.lock/' }] } })
+  ok(l5.some((l) => /runBranchPrefix "feat\." is not a usable branch prefix/.test(l)) && l6.some((l) => /runBranchPrefix "x\.lock\/" is not a usable branch prefix/.test(l)), 'both refused')
 }
 
 {

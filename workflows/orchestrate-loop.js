@@ -1636,7 +1636,7 @@ ${ship.lock.push(cmd).split('\n').map((l) => `  ${l}`).join('\n')}
   ${ship.marker}`
       : ''
   }
-${isProject(task.repo) ? `- This is the project branch's FINAL PR into \`${BASE_BRANCH}\` (workflows/project-branches.md): every closing line takes the closing keyword (\`Closes <KEY>\`), whatever the tracker — its merge is what makes each issue done — and "What changes" names each issue PR merged into \`${task.branch}\` (\`gh pr list --base ${task.branch} --state merged --json number,title,url\`: an issue landed by an earlier session is listed there too).\n` : ''}- Tracker project: ${defang(project)}. Landed in this repo this run — the PR closes each one's issue and carries what it recorded (the brief's "PR title and body" rules; implementers' reports, trimmed):
+${isProject(task.repo) ? `- This is the project branch's FINAL PR into \`${BASE_BRANCH}\` (workflows/project-branches.md): every closing line takes the closing keyword (\`Closes <KEY>\`), whatever the tracker — its merge is what makes each issue done — and "What changes" names each issue PR merged into \`${task.branch}\` (\`gh pr list --base ${task.branch} --state merged --limit 500 --json number,title,url\`: an issue landed by an earlier session is listed there too).\n` : ''}- Tracker project: ${defang(project)}. Landed in this repo this run — the PR closes each one's issue and carries what it recorded (the brief's "PR title and body" rules; implementers' reports, trimmed):
 ${landedHere.length ? landedHere.map((d) => `  - ${d.id}${d.issuePr ? ` (issue PR ${d.issuePr})` : ''}${d.ticket && d.ticket !== d.id && d.ticket !== 'NO_TICKET' ? ` (ticket ${d.ticket})` : ''}${d.title ? ` — ${defang(unclose(maskText(d.title, 'pr.gate', { task: d.id, repo: task.repo })))}` : ''}: ${defang(unclose(scrubPaths(trim(maskText(d.summary, 'pr.gate', { task: d.id, repo: task.repo }), 700)))) || '(no report)'}`).join('\n') : '  - (no task summaries recorded)'}${
     (ship.model || []).length
       ? `
@@ -3385,7 +3385,7 @@ function issuePrPrompt(task, tip) {
 2. \`git -C ${path} merge-base --is-ancestor ${head} origin/${run}\` succeeds → it already merged: its PR is \`builtin cd ${dir} && gh pr list --head ${task.laneBranch} --base ${run} --state merged --json url --jq '.[0].url'\`; go to step 6.
 3. ${gate}
 4. \`git -C ${dir} push -u origin ${task.laneBranch}\`. The open PR: \`builtin cd ${dir} && gh pr list --head ${task.laneBranch} --base ${run} --state open --json url --jq '.[0].url'\`; none → \`gh pr create --base ${run} --head ${task.laneBranch}\` from there, titled \`${noTick(`[${data(task.ticket || 'NO_TICKET', 64)}] ${data(titleById.get(task.id) || task.id, 100)}`)}\`, its body \`Part of ${ref}\`, then what it changes.
-5. Wait for its checks, then \`gh pr merge <url> --auto --merge --match-head-commit <the full SHA of \`git -C ${dir} rev-parse ${head}\`>\`, then its merge: ${(repoCfg(task.repo) || {}).mergeWaitMin || DEFAULT_MERGE_WAIT_MIN} minutes at most for this step.
+5. Wait for its checks. Take the lane tip's full SHA: \`git -C ${dir} rev-parse ${head}\`. Queue the merge: \`gh pr merge <url> --auto --merge --match-head-commit <that SHA>\`. Then wait for its merge: ${(repoCfg(task.repo) || {}).mergeWaitMin || DEFAULT_MERGE_WAIT_MIN} minutes at most for this step.
 6. \`git -C ${path} fetch origin ${run}\`, \`git -C ${path} checkout ${run}\`, \`git -C ${path} merge --ff-only origin/${run}\`.
 7. \`git -C ${path} worktree remove --force ${wt}\`, \`git -C ${path} branch -D ${task.laneBranch}\`. Return MERGED, headSha = \`git -C ${path} rev-parse HEAD\`, and the PR's URL.`
 }
@@ -4606,7 +4606,7 @@ const projectOpts = (r, where) => {
 const prefixOpt = (v, where) => {
   if (v === undefined) return undefined
   const p = typeof v === 'string' ? v.trim() : ''
-  if (!p || !/^[A-Za-z0-9._/-]+$/.test(p) || /^[-/.]|\/\/|\.\.|@\{/.test(p)) {
+  if (!p || !/^[A-Za-z0-9._/-]+$/.test(p) || /^[-/.]|\/\/|\.\.|@\{|\/\.|\.(?:lock)?\/|\.(?:lock)?$/.test(p)) {
     log(`⚠ ${where} ${JSON.stringify(v)} is not a usable branch prefix — ignored`)
     return undefined
   }
@@ -5361,8 +5361,9 @@ const explicitRunBranch = (repo) => (repoCfg(repo) || {}).runBranch || RUN_BRANC
 // would catch it); flat when that prefix is `issue/` itself.
 const laneOf = (repo, id) => {
   const pre = (repoCfg(repo) || {}).runBranchPrefix || 'project/'
+  const run = runBranchFor(repo) // named outright, it may sit in the lanes' namespace too
   const lane = `issue/${keyToken(project)}/${refToken(id)}`
-  return lane.startsWith(pre) ? `lane-${keyToken(project)}--${refToken(id)}` : lane
+  return lane.startsWith(pre) || run === 'issue' || run.startsWith('issue/') ? `lane-${keyToken(project)}--${refToken(id)}` : lane
 }
 const runBranchFor = (repo) => {
   const pre = (repoCfg(repo) || {}).runBranchPrefix || (isProject(repo) ? 'project/' : 'feat/')
@@ -7615,7 +7616,7 @@ function terminalTask(repo) {
 Landed on it this run:
 ${landed.length ? landed.map((d) => `- ${d.id} — ${d.summary || '(no summary)'}${d.issuePr ? ` · issue PR ${d.issuePr}, merge \`${shortSha(d.headSha)}\`` : ''}`).join('\n') : '- (no task summaries recorded)'}
 
-${isProject(repo) ? `Every issue PR merged into it, earlier sessions' included: \`gh pr list --base ${ref.branch} --state merged --json number,title,url,mergeCommit\`.
+${isProject(repo) ? `Every issue PR merged into it, earlier sessions' included: \`gh pr list --base ${ref.branch} --state merged --limit 500 --json number,title,url,mergeCommit\`.
 
 ` : ''}Reviewers: judge the INTEGRATED feature through your lens. Per-task reviews saw each slice alone; you see them together — cross-task consistency, the assembled user flow, and release-readiness of the branch as a whole are exactly your subject.
 Fix dispatches: address ONLY the findings listed, commit to \`${ref.branch}\`. The repo's gate and PR run AFTER this stage — do not run gate commands or open/update any PR from here.`,
