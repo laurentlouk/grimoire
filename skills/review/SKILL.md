@@ -185,6 +185,37 @@ It works in a worktree of its own, which it removes. Add `--setup '<command>'` w
 
 It is evidence, never a failed review by itself. The loop does the same and counts it (`redProof` in its result).
 
+## Project branches
+
+A repository with `branchModel: "project"` lands a project's issues as small PRs into the project branch, then one final PR into the base (`workflows/project-branches.md`). Tell them apart by the PR's base: `project/<key>` (the repo's `runBranchPrefix`), or the base itself.
+
+**An issue PR** (into the project branch):
+
+- It gets the gates above, the full panel included, on its own diff: `merge-base(<project branch>, HEAD)..HEAD`. That diff is one issue, which is what makes it easy to review.
+- Its local gate is the repo's `gate.targeted`. Never ask for the full gate on it: the final PR runs that.
+- On PASS, with every thread resolved, queue its merge: `gh pr merge <url> --auto --merge`. `branchModel: "project"` is the opt-in for these merges (below). The checks of the auto-merge section apply, on `project/**`.
+- Once it merges, its issue stays in review. If the tracker's automation moved it to done, whoever lands it (the orchestrator, or `land`) moves it back to in review: that tracker needs a rule per target branch (`workflows/project-branches.md`, "Tracker states").
+
+**The final PR** (the project branch into the base):
+
+1. **The base is merged in first.** Check that the base is an ancestor of the PR's head (`git merge-base --is-ancestor origin/<base> <head>`). If not, merge it into the project branch before anything is reviewed.
+2. **The merged-tree guard.** One reviewer through the `merged-tree` lens (`workflows/personas/merged-tree.md`), on the whole merged tree against the base. Give it the list of the issue PRs merged into the branch, with each one's merge commit.
+3. **The terminal lenses that fit the repo** (reliability, privacy, slop, and on a UI repo human interface, accessibility, store review), on the same tree.
+4. **Never review each issue again.** Each passed its own panel.
+5. **The full gate runs on the merged tree,** after the last fix.
+
+Every finding is fixed, on the project branch, as for any change. Whoever merges it uses `--merge`, never a squash.
+
+**A revert PR into the base** may skip the full gate under the project's exemption:
+
+```bash
+node <plugin root>/scripts/revert-check.mjs --repo <checkout> --base origin/<base> --head <the PR's head> \
+  --config grimoire.config.json --name <repo>
+```
+
+- `REVERT ok …`: the full gate may be skipped. Its required CI checks still run and must pass. Put the `REVERT ok` line in the PR description.
+- `REVERT no …`: it is reviewed and gated like any other change.
+
 ## On PASS
 
 The PR is ready once every review thread on it, from bots and humans alike, has an explicit resolution:
@@ -201,7 +232,7 @@ A missing Sigma stamp is never a finding: Sigma runs only when the person who st
 
 ## Auto-merge, opt-in per repository
 
-By default a person merges every PR.
+By default a person merges every PR. The opt-ins below are the exceptions.
 
 A repository may opt in with `autoMerge` on its `repos[]` entry in `grimoire.config.json`:
 
@@ -210,7 +241,9 @@ A repository may opt in with `autoMerge` on its `repos[]` entry in `grimoire.con
 
 It is off when absent or `false`. `setup` asks the user, and never turns it on by itself.
 
-Under it, queue the merge with `gh pr merge <url> --auto --<method>`, the repo's `mergeMethod` (`squash` by default), and only when all of these hold:
+A project-branch repository (`branchModel: "project"`) is opted in for one more kind of PR: its issue PRs into the project branch. They never reach the base. Its final PR into the base follows `autoMerge` like any PR.
+
+Under it, queue the merge with `gh pr merge <url> --auto --<method>`, the repo's `mergeMethod` (`squash` by default). A project-branch repository's PRs always take `--merge`: a squash would erase the issue merges a revert needs. Queue it only when all of these hold:
 
 - the review passed with no blocker or major left;
 - every thread is resolved;

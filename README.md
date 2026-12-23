@@ -418,6 +418,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`memory/`](memory/README.md) | Harness and per-agent stores: small, capped, declarative facts |
 | [`AGENTS.md`](AGENTS.md) | The roster and the three learning stores |
 | [`workflows/`](workflows/README.md) | `orchestrate-loop.js` (engine, tested), `briefs/` and `personas/` (everything a dispatched agent reads) |
+| [`workflows/project-branches.md`](workflows/project-branches.md) | Small PRs per issue into one branch per project, one final PR to the base with the full gate: when to use it, the forge and tracker settings it needs, revert and re-land, and the revert exemption (`scripts/revert-check.mjs`) |
 | [`hooks/`](hooks/README.md) | the session-start hint and briefing headline, the `PreToolUse` guard, the pick gate and pick record, and the graph refresh after each subagent |
 | [`tools/graph/`](tools/graph/README.md) | the code graph: indexer, MCP server (`.mcp.json`), CLI, the page and its local server, research-only; `lsp plugin` and `lsp check` for the language servers beside it |
 | [`tools/reel/`](tools/reel) | the video engine: a storyboard rendered into an MP4, video in's and video out's facts, a native iOS flow filmed, the review page (`reel serve`) |

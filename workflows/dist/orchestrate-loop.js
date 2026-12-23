@@ -145,6 +145,7 @@ const REVIEW_PANEL = [
   { id: 'runtime', name: 'Runtime Verifier', stage: 'terminal', appliesTo: ['runnable'] },
   { id: 'slop', name: 'Slop & Structure Reviewer', stage: 'terminal', appliesTo: '*' },
   { id: 'contract', name: 'Cross-Repo Contract Checker', stage: 'quality', appliesTo: [] },
+  { id: 'merged-tree', name: 'Merged-Tree Guard', stage: 'terminal', appliesTo: [] },
 ]
 
 const RUNTIME_NAME = REVIEW_PANEL.find((p) => p.id === 'runtime').name
@@ -7737,4 +7738,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 0dcf0581bbcd8da7118db6f4c09a6090a69157c726baa417acb0dbc5607e3905 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 a6ff2442238166fa595e3cba8dde3230c6ebd2b1db751f6787ed13ea65666aac · do not edit: scripts/build-engine.mjs

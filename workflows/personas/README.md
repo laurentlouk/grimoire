@@ -12,7 +12,10 @@ One file per persona.
 | `quality` | per task | the build-safety core a dependent task would inherit |
 | `terminal` | once per repo, at project end | the whole integrated branch |
 
-A persona whose `appliesTo` is empty (`contract`) is never drawn by tag. The STRICT policy promotes it into a task's quality stage (`policies.promote`, see `workflows/policies.md`).
+A persona whose `appliesTo` is empty is never drawn by tag:
+
+- `contract`: the STRICT policy promotes it into a task's quality stage (`policies.promote`, see `workflows/policies.md`).
+- `merged-tree`: the final review of a project branch draws it, once the base is merged in (`workflows/project-branches.md`).
 
 ## Tags, not names
 

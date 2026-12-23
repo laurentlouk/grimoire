@@ -217,6 +217,9 @@ const REVIEW_PANEL = [
   // no repo draws it by tag: STRICT promotes it into a contract-shaped task's quality stage
   // (policies.promote.contract, or a dependency on another repo's task), both sides read
   { id: 'contract', name: 'Cross-Repo Contract Checker', stage: 'quality', appliesTo: [] },
+  // no repo draws it by tag: the final review of a project branch (workflows/project-branches.md),
+  // once the base is merged in, judges the issues together and against the base
+  { id: 'merged-tree', name: 'Merged-Tree Guard', stage: 'terminal', appliesTo: [] },
 ]
 
 const RUNTIME_NAME = REVIEW_PANEL.find((p) => p.id === 'runtime').name
