@@ -3376,7 +3376,7 @@ function issuePrPrompt(task, tip) {
   const gate = !t || !str(t.run) ? 'Run no targeted gate: this repo has no `gate.targeted`, so CI on the PR is the check.'
     : skip ? `Run no targeted gate: it does not apply, the task touches no path matching ${pats.map((p) => `\`${noTick(p)}\``).join(', ')}.`
     : `Run the targeted gate ONCE, in the lane: \`builtin cd ${dir} && ${t.run}\`${t.stamp ? `; green writes \`${t.stamp}\` == the lane's \`git rev-parse 'HEAD^{tree}'\`` : ''}${t.note ? `. Before it: ${t.note}` : ''}.`
-  const head = asSha(tip) || task.laneBranch
+  const head = asSha(tip) // the reviewed tip: integrateLane never dispatches this step without one
   // tracker text is data: masked, one line, no comment marker, no closing keyword, capped
   const data = (v, n) => trim(defang(unclose(maskText(String(v || ''), 'issuepr.title', { task: task.id, repo: task.repo }))).replace(/\s+/g, ' ').trim(), n)
   const ref = noTick(data(trackerRefOf(task), 64))
@@ -3384,7 +3384,7 @@ function issuePrPrompt(task, tip) {
 1. \`git -C ${path} fetch origin\`. Then \`git -C ${path} ls-remote --exit-code --heads origin ${run}\`: exit 2 (no such branch) → cut it, \`git -C ${path} push origin refs/heads/${run}:refs/heads/${run}\`; another non-zero exit → ERROR.
 2. \`git -C ${path} merge-base --is-ancestor ${head} origin/${run}\` succeeds → it already merged: its PR is \`builtin cd ${dir} && gh pr list --head ${task.laneBranch} --base ${run} --state merged --json url --jq '.[0].url'\`; go to step 6.
 3. ${gate}
-4. \`git -C ${dir} push -u origin ${task.laneBranch}\`. The open PR: \`builtin cd ${dir} && gh pr list --head ${task.laneBranch} --base ${run} --state open --json url --jq '.[0].url'\`; none → \`gh pr create --base ${run} --head ${task.laneBranch}\` from there, titled \`${noTick(`[${data(task.ticket || 'NO_TICKET', 64)}] ${data(titleById.get(task.id) || task.id, 100)}`)}\`, its body \`Part of ${ref}\`, then what it changes.
+4. \`git -C ${dir} push -u origin ${task.laneBranch}\`. The open PR: \`builtin cd ${dir} && gh pr list --head ${task.laneBranch} --base ${run} --state open --json url --jq '.[0].url'\`; none → from there, exactly as quoted: \`gh pr create --base ${run} --head ${task.laneBranch} --title ${shq(noTick(`[${data(task.ticket || 'NO_TICKET', 64)}] ${data(titleById.get(task.id) || task.id, 100)}`))} --body-file <your body file>\`. The body file starts with the line \`Part of ${ref}\`, then says what it changes.
 5. Wait for its checks. Take the lane tip's full SHA: \`git -C ${dir} rev-parse ${head}\`. Queue the merge: \`gh pr merge <url> --auto --merge --match-head-commit <that SHA>\`. Then wait for its merge: ${(repoCfg(task.repo) || {}).mergeWaitMin || DEFAULT_MERGE_WAIT_MIN} minutes at most for this step.
 6. \`git -C ${path} fetch origin ${run}\`, \`git -C ${path} checkout ${run}\`, \`git -C ${path} merge --ff-only origin/${run}\`.
 7. \`git -C ${path} worktree remove --force ${wt}\`, \`git -C ${path} branch -D ${task.laneBranch}\`. Return MERGED, headSha = \`git -C ${path} rev-parse HEAD\`, and the PR's URL.`
@@ -6591,6 +6591,11 @@ const mergeQueues = {} // repo → tail of that repo's integration chain
 // never shipped, and when every integrate of a run omitted it nothing was pushed, even on a halt.
 function integrateLane(task, tip) {
   const pr = isProject(task.repo) // the lane lands through its issue PR (issuePrPrompt)
+  // its merge is pinned to the head the panel passed: without one, nothing is opened or merged
+  if (pr && !asSha(tip)) {
+    emit('integrate', { task: task.id, status: 'ERROR', pr: null })
+    return Promise.resolve({ status: 'ERROR', headSha: '', prUrl: '', detail: 'no reviewed head SHA was reported for the lane, so its issue PR is not opened: the merge is pinned to the head the panel passed' })
+  }
   const dispatch = (again) =>
     agentT(pr && !again ? issuePrPrompt(task, tip) : integratePrompt(task, again), {
       label: `${pr && !again ? 'issue-pr' : 'integrate'}:${task.id}${again ? '~head' : ''}`,

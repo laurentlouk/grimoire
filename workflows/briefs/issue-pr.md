@@ -18,7 +18,7 @@ Issue PRs are serialized per repo, and implementers work in their own worktrees,
    - Never change code to make it pass, and never write its stamp by hand.
 4. **Push the lane, then its PR.**
    - Push the lane branch: fast-forward only, never `--force`, never `--no-verify`.
-   - Reuse the PR already open for the lane into the run branch. Otherwise open it, from the lane's worktree, with the title the header gives.
+   - Reuse the PR already open for the lane into the run branch. Otherwise open it, from the lane's worktree, with the header's `gh pr create` command exactly as quoted. The title is tracker text: never retype it, unquote it or build a command around it.
    - Its body starts with the header's `Part of <KEY>` line, then says in a few lines what the change does. **Never a closing keyword** (close, fix, resolve and their forms): the project's final PR closes the issue.
 5. **Wait for its checks, then queue the merge.**
    - Wait for every check on the PR to finish, in chunks of at most 4 minutes. Read `gh pr checks <url>`.

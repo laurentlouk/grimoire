@@ -11,7 +11,7 @@
   2. finds an issue already merged, so nothing lands twice after a restart;
   3. runs the repository's `gate.targeted` in the lane (its `when.pathsMatching` against the task's own files);
   4. pushes the lane and opens its PR into the run branch, `Part of <KEY>`, never a closing keyword;
-  5. waits for its checks, queues `gh pr merge --auto --merge` on the reviewed head, and waits for the merge, within `mergeWaitMin` (30 minutes by default);
+  5. waits for its checks, queues `gh pr merge --auto --merge` pinned to the reviewed head, and waits for the merge, within `mergeWaitMin` (30 minutes by default). A lane with no reviewed head SHA opens no PR;
   6. fast-forwards the checkout's run branch to origin's. The landed head is the merge commit.
 - **A failed issue PR:** a targeted gate or a check that failed is `ISSUE_PR_FAILED`, a code failure the replanner sees with the PR. One not merged in time, or conflicting, is `MERGE_CONFLICT`, as before. The lane, its branch and the PR stay, and a retry resumes them.
 - **The final wave:** `base-merge:<repo>` (`workflows/briefs/base-merge.md`) first merges the base into the project branch and pushes it. A merge it cannot make ends the slot `SHIP_FAILED`, for a person. Then come the sweep, with the merged-tree guard beside the repository's lenses, the full gate and the final PR, as before.
@@ -30,7 +30,7 @@ Optional: `runBranchPrefix` and `mergeWaitMin`. `/grimoire:orchestrate` checks t
 
 **Off by default.** A repository without `branchModel` runs exactly as before. Four runs without it (a lone task, two parallel lanes under a gate, a chain over two repositories with the tracker on, a merge conflict and its replan) give the same prompts, schemas and results on this engine and on 0.134.0's, dispatch for dispatch.
 
-Tests: `workflows/tests/project-branches.test.mjs`, 76 checks:
+Tests: `workflows/tests/project-branches.test.mjs`, 78 checks:
 
 - off by default, and a project repository beside one that is not;
 - a two-task project end to end: lanes, issue PRs, the base merge, the guard, the full gate, the final PR's closing lines, the tracker moves;
@@ -40,7 +40,8 @@ Tests: `workflows/tests/project-branches.test.mjs`, 76 checks:
 - `deliver: 'end'`;
 - a targeted gate's `when`, and one with nothing known of what the task touched;
 - the time limit of a step that waits on purpose;
-- a tracker title kept to one line of data;
+- a tracker title kept to one line of data, and quoted whole in its `gh pr create`: a shell prints it and runs none of it;
+- no reviewed head SHA: no issue PR is opened;
 - the prefix (without its slash, unusable, one that would hold the lane), an explicit branch, a squash refused, an unknown model, a task with no ticket;
 - the two briefs.
 
