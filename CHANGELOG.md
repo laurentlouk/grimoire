@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.135.1 — Project branches, after the live run: GitHub issue refs keep their #, and the final PR carries the project's key
+
+A live run of 0.135.0 on the loop sandbox built a three-issue project with GitHub Issues as the tracker:
+
+- three issue PRs merged into `project/<key>`, each after its targeted gate and its CI;
+- one final PR into the run's base, after the base merge, the final review with the merged-tree guard, and the full gate;
+- the run killed right after its first issue PR merged, before any checkpoint or draft PR recorded it, then resumed by state. That issue landed once, from its merged PR: no second PR, no second merge.
+
+It showed two defects:
+
+- **A GitHub issue ref lost its `#`.** Hydration gave the ticket bare (`96` for the task `#96`). The issue PR was titled `[96]` and said `Part of 96`, and the draft final PR's lines read `Closes 96`. None of them link or close anything. In a project-branch repository, the ref now takes its `#` back from the task id: `[#96]`, `Part of #96`, `Closes #96`. A repository without `branchModel` is unchanged.
+- **The final PR was tagged with its last task's ticket** (`[97] …`). A project branch's final PR is the project's, so its title tag is now the project's key.
+
+And one rule, from the forge's side: **an account that bypasses the rules can merge with a method the forge forbids.** An organization admin's `gh pr merge --auto --squash` was accepted against a ruleset's allowed merge methods. So the merge commit rests on the loop's own `--merge`, which it already passes for every PR into `project/**` and every final PR: `workflows/project-branches.md` says so now.
+
+The project's key in the title tag is kept to one line of at most 64 characters: a project text with no key is its whole wording. The push-failure note and the gate's list of landed tasks show the same refs as the closing lines.
+
+Tests: `workflows/tests/project-branches.test.mjs`, 89 checks. They cover:
+
+- a GitHub issue whose ticket came back bare;
+- an `owner/repo#N` issue with a bare ticket;
+- a tracker key, left as it is;
+- digits beside an id that is no issue number, left alone;
+- the same task in a repository that is not a project branch;
+- the final PR's tag for a key, an `owner/repo#N` project, and a project with no key.
+
 ## 0.135.0 — The build loop's project-branch mode: one issue PR per task, the full gate once
 
 0.134.0 shipped the project-branch model and taught `implement` and `review` to follow it. The build loop still landed every task on its run branch with a local merge, and opened one PR per repository at the end. Now a repository with `branchModel: "project"` builds the project as the model says, under `/grimoire:orchestrate`.

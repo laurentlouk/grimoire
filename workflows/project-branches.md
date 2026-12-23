@@ -39,6 +39,7 @@ A head branch of an issue PR never starts with the project prefix: a rule on `pr
 - **An issue PR** merges by `gh pr merge <url> --auto --merge` once its review has passed. GitHub merges it when the project branch's required checks pass. Turning on `branchModel: "project"` is the opt-in for these merges: they go into the project branch, never the base, and nothing deploys from it.
 - **The final PR** into the base merges as any PR does. A person merges it, unless the repository opts into auto-merge (`autoMerge: "all"`, `review`'s "Auto-merge, opt-in per repository").
 - **Both merge with a merge commit,** whatever `mergeMethod` says. A squash would erase the issue merges a revert needs.
+- **The merge command says `--merge` itself.** The loop passes it for every PR into `project/**` and for every final PR, never the repository's default, and `land` hands the person a merge command with it. An account that bypasses the rules (an organization admin) can merge with a method the forge's allowed merge methods forbid, so the forge alone does not hold it.
 
 ## Before a final PR merges: no PR into the project branch is open
 
