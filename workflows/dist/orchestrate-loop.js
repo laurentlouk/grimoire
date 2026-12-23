@@ -2189,7 +2189,7 @@ function shipPrompt(repo, plan) {
   const H = [
     'set -u',
     `DL=\${GRIMOIRE_SHIP_DEADLINE:-${SHIP_DEADLINE_SEC}}; case "$DL" in ''|*[!0-9]*) DL=${SHIP_DEADLINE_SEC} ;; esac; LW=\${GRIMOIRE_SHIP_LOCK_WAIT:-${SHIP_LOCK_WAIT_SEC}}; case "$LW" in ''|*[!0-9]*) LW=${SHIP_LOCK_WAIT_SEC} ;; esac`,
-    ...(plan.push ? [`PT=\${GRIMOIRE_SHIP_PUSH:-${SHIP_PUSH_SEC}}; case "$PT" in ''|*[!0-9]*) PT=${SHIP_PUSH_SEC} ;; esac; [ "$PT" -ge 1 ] || PT=${SHIP_PUSH_SEC}`] : []),
+    ...(plan.push ? [`PT=\${GRIMOIRE_SHIP_PUSH:-${SHIP_PUSH_SEC}}; case "$PT" in ''|*[!0-9]*|0*) PT=${SHIP_PUSH_SEC} ;; esac`] : []),
     'GIT_TERMINAL_PROMPT=0; GH_PROMPT_DISABLED=1; export GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED',
     SHIP_HELPERS,
   ]
@@ -7895,4 +7895,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 4b8d5e46b50b33c835cf6bdd9302155ce7c97f5d5157da544420de7dc78a81ee · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 750008ec2f3164f331eda5db0d4b0165d7a1a9fc9bc46a49b840c9eb55ed664a · do not edit: scripts/build-engine.mjs

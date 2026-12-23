@@ -2801,7 +2801,7 @@ function shipPrompt(repo, plan) {
   const H = [
     'set -u',
     `DL=\${GRIMOIRE_SHIP_DEADLINE:-${SHIP_DEADLINE_SEC}}; case "$DL" in ''|*[!0-9]*) DL=${SHIP_DEADLINE_SEC} ;; esac; LW=\${GRIMOIRE_SHIP_LOCK_WAIT:-${SHIP_LOCK_WAIT_SEC}}; case "$LW" in ''|*[!0-9]*) LW=${SHIP_LOCK_WAIT_SEC} ;; esac`,
-    ...(plan.push ? [`PT=\${GRIMOIRE_SHIP_PUSH:-${SHIP_PUSH_SEC}}; case "$PT" in ''|*[!0-9]*) PT=${SHIP_PUSH_SEC} ;; esac; [ "$PT" -ge 1 ] || PT=${SHIP_PUSH_SEC}`] : []),
+    ...(plan.push ? [`PT=\${GRIMOIRE_SHIP_PUSH:-${SHIP_PUSH_SEC}}; case "$PT" in ''|*[!0-9]*|0*) PT=${SHIP_PUSH_SEC} ;; esac`] : []),
     'GIT_TERMINAL_PROMPT=0; GH_PROMPT_DISABLED=1; export GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED',
     SHIP_HELPERS,
   ]

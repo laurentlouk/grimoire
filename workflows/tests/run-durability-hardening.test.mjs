@@ -525,7 +525,9 @@ await guard('H-8', async () => {
   await sleep(500)
   for (const { shell, out, s } of runs) {
     const left = alive(shell)
-    ok(/^WARN no perl, timeout or gtimeout here: each fetch and gh call runs in the background and is killed at its time limit$/m.test(out) && out.includes('BRANCH repo=api local=none remote=none sync=missing fetch=failed') && s < 60, `${shell}: warned; the hung fetch reads fetch=failed, killed at its 2-s limit, never the 60-s deadline (${s.toFixed(1)} s)`)
+    // no time is checked: a fetch never killed would hold the job past the watchdog (65 s), and the
+    // BRANCH line would be missing. Which limit each call gets is H-8c's, on a fixed clock
+    ok(/^WARN no perl, timeout or gtimeout here: each fetch and gh call runs in the background and is killed at its time limit$/m.test(out) && out.includes('BRANCH repo=api local=none remote=none sync=missing fetch=failed'), `${shell}: warned; the hung fetch was killed and reads fetch=failed (${s.toFixed(1)} s)`)
     ok(left.length === 0, `${shell}: no git fetch or git-remote-http left running (${left.length})`)
   }
   spawnSync('pkill', ['-f', `127.0.0.1:${port}/hung-`])
@@ -537,22 +539,33 @@ await guard('H-8b', async () => {
   section('H-8b · without perl or timeout, the limit is read from the clock: naps a loaded machine stretches never stretch it')
   // The clock is the test's, and it moves only when a 1-s nap is taken: `date +%s` answers T + K × the
   // naps so far, and `sleep 1` writes the nap down and returns at once. So a loaded machine (K = 3, each
-  // nap takes 3 s) runs the same as an idle one (K = 1), and nothing here waits on the wall clock.
-  // Counting naps took 3 in both (2 to reach the 2-s limit, 1 before the KILL); reading the clock takes
-  // 2 when each nap is 3 s. With no clock at all (date fails, so now gives 0), the naps are counted.
+  // nap takes 3 s) runs the same as an idle one (K = 1), and nothing here waits on the wall clock. The
+  // limit is 2 s, one more added since the clock counts whole seconds: the kill comes at T + 3, then one
+  // nap before the KILL. So 2 naps when each takes 3 s, 4 when each takes 1 s. Counting naps took 3 in
+  // both. With no clock at the start, or a read that gives none, the naps are counted: 3.
   const script = await reconcileScript(repoAt(fresh('r8b')), [])
   const fns = ['now', 'tk'].map((n) => (new RegExp(`^${n}\\(\\) \\{.*\\}$`, 'm').exec(script) || [''])[0]).concat((/^bgto\(\) \{[\s\S]*?\n\}$/m.exec(script) || [''])[0])
   ok(fns.every(Boolean), 'now, tk and bgto are in the reconcile script')
   const realSleep = which('sleep'), EPOCH = Math.floor(Date.now() / 1000)
-  const kinds = [[3, 'each nap takes 3 s', 2], [1, 'each nap takes 1 s', 3], [0, 'no clock', 3]]
-  const cases = SHELLS.flatMap((shell) => kinds.map(([K, what, want]) => ({ shell, K, what, want })))
-  const results = await Promise.all(cases.map(({ shell, K }, i) => {
-    const C = fresh('napclock'), NAPS = join(C, 'naps'), tag = 6080 + i
+  // what `date +%s` answers, by how many times it was read before (r): none is a failure (now gives 0)
+  const kinds = [
+    ['each nap takes 3 s', 2, (r, at) => at(3)],
+    ['each nap takes 1 s', 4, (r, at) => at(1)],
+    ['no clock', 3, () => 'exit 1'],
+    ['a clock that stops answering after its first read', 3, (r, at) => `[ "${r}" -eq 0 ] || exit 1; ${at(1)}`],
+    ['no clock at the start, then one', 3, (r, at) => `[ "${r}" -eq 0 ] && exit 1; ${at(1)}`],
+  ]
+  const cases = SHELLS.flatMap((shell) => kinds.map(([what, want, answer]) => ({ shell, what, want, answer })))
+  const results = await Promise.all(cases.map(({ shell, answer }, i) => {
+    const C = fresh('napclock'), NAPS = join(C, 'naps'), READS = join(C, 'reads'), tag = 6080 + i
     writeFileSync(NAPS, '')
+    writeFileSync(READS, '')
+    const at = (K) => `echo $(( ${EPOCH} + ${K} * $(wc -l < '${NAPS}') )); exit 0`
     writeFileSync(join(C, 'date'), [
       '#!/bin/sh',
       'for a in "$@"; do [ "$a" = +%s ] || continue',
-      K ? `  echo $(( ${EPOCH} + ${K} * $(wc -l < '${NAPS}') )); exit 0` : '  exit 1',
+      `  r=$(( $(wc -l < '${READS}') )); echo read >> '${READS}'`,
+      `  ${answer('$r', at)}`,
       'done',
       `exec ${which('date')} "$@"`,
     ].join('\n') + '\n')
@@ -575,6 +588,36 @@ await guard('H-8b', async () => {
     const { out, naps, left } = results[i]
     ok(out === 'rc=142' && naps === want && !left, `${shell} · ${what}: killed after ${naps} nap(s) (expected ${want}), exit 142, nothing left${out === 'rc=142' ? '' : ` (got ${JSON.stringify(out)})`}`)
   })
+})
+
+// ══════════════ H-8c · the limit each fetch and gh call gets, on a fixed clock ══════════════
+await guard('H-8c', async () => {
+  section('H-8c · each fetch and gh call gets the step limit (GRIMOIRE_RECONCILE_STEP, 30 s), never past the deadline, never under 1 s — with perl, timeout or neither')
+  // `to` as the script has it, on a clock fixed at 1000, with perl, timeout and bgto replaced by
+  // functions that print the limit they were given: nothing runs, nothing is timed
+  const script = await reconcileScript(repoAt(fresh('r8c')), [])
+  const toFn = (/^to\(\) \{.*\}$/m.exec(script) || [''])[0]
+  const head = [(/^RO=.*$/m.exec(script) || [''])[0], (/^case "\$DL" in .*$/m.exec(script) || [''])[0]]
+  ok(!!toFn && head.every(Boolean) && /ST=\$\{GRIMOIRE_RECONCILE_STEP:-30\}/.test(head[0]), 'to, and the deadline and step limit it reads, are in the reconcile script')
+  const limit = (shell, env, spent, TO) => spawnSync(which(shell), ['-c', [
+    ...head,
+    'now() { echo 1000; }',
+    'perl() { echo "$3"; }', 'timeout() { echo "$1"; }', 'bgto() { echo "$1"; }',
+    `T0=$(( 1000 - ${spent} )); TO=${TO}`,
+    toFn,
+    'to git fetch',
+  ].join('\n')], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } }).stdout.trim()
+  const want = [
+    ['the step limit set to 2 s, a 60-s deadline', { GRIMOIRE_RECONCILE_DEADLINE: '60', GRIMOIRE_RECONCILE_STEP: '2' }, 0, '2'],
+    ['the defaults (30 s a call, 90 s in all)', {}, 0, '30'],
+    ['a step limit that is no number: the default', { GRIMOIRE_RECONCILE_STEP: 'x' }, 0, '30'],
+    ['85 s of the 90 spent: what is left', {}, 85, '5'],
+    ['the deadline passed: never under 1 s', {}, 95, '1'],
+  ]
+  for (const shell of SHELLS) {
+    const got = want.map(([, env, spent]) => ['perl', 'timeout', "''"].map((TO) => limit(shell, env, spent, TO)))
+    want.forEach(([what, , , w], i) => ok(got[i].every((g) => g === w), `${shell} · ${what}: ${w} s with perl, with timeout and in the background${got[i].every((g) => g === w) ? '' : ` (got ${JSON.stringify(got[i])})`}`))
+  }
 })
 
 // ══════════════ H-9 · a runId of dots never names the run directory ══════════════

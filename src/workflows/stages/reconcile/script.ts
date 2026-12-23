@@ -48,11 +48,14 @@ if command -v perl >/dev/null 2>&1; then TO=perl; elif command -v timeout >/dev/
 to() { _s=$(( DL - $(now) + T0 )); [ "$_s" -gt "$ST" ] && _s=$ST; [ "$_s" -lt 1 ] && _s=1; case "$TO" in perl) ${perlGroupTo} "$_s" "$@" ;; timeout|gtimeout) "$TO" "$_s" "$@" ;; *) bgto "$_s" "$@" ;; esac; }
 tk() { for _c in $(pgrep -P "$1" 2>/dev/null); do tk "$_c" "$2"; done; kill -"$2" "$1" 2>/dev/null; }
 bgto() { # <seconds> <command…>, with no perl or timeout: in the background, its own process group where job control allows (set -m), killed at the limit with that group (else its process tree), so no fetch or git-remote-http outlives it
-# the limit is read from the clock: on a loaded machine each 1-s nap takes longer, and counting naps stretched it past the deadline. With no clock (now gives 0), the naps are counted
+# the limit is read from the clock: on a loaded machine each 1-s nap takes longer, and counting naps stretched it past the deadline. The clock counts whole seconds, so one more is added: the limit is never cut short.
+# With no clock at the start, or a read that gives none (now prints 0), the naps are counted instead
 _b=$1; shift; (set -m) 2>/dev/null && set -m 2>/dev/null
-_e=$(( $(now) + _b )); "$@" </dev/null & _p=$!; _w=0
+_e=$(now); [ "$_e" -gt 0 ] && _e=$((_e + _b + 1)); "$@" </dev/null & _p=$!; _w=0
 while kill -0 "$_p" 2>/dev/null; do
-  if [ "$(now)" -ge "$_e" ] || { [ "$_e" -eq "$_b" ] && [ "$_w" -ge "$_b" ]; }; then kill -TERM -- -"$_p" 2>/dev/null || tk "$_p" TERM; sleep 1; kill -KILL -- -"$_p" 2>/dev/null || tk "$_p" KILL; wait "$_p" 2>/dev/null; return 142; fi
+  _t=$(now); _x=0
+  if [ "$_e" -gt 0 ] && [ "$_t" -gt 0 ]; then [ "$_t" -ge "$_e" ] && _x=1; elif [ "$_w" -ge "$_b" ]; then _x=1; fi
+  if [ "$_x" = 1 ]; then kill -TERM -- -"$_p" 2>/dev/null || tk "$_p" TERM; sleep 1; kill -KILL -- -"$_p" 2>/dev/null || tk "$_p" KILL; wait "$_p" 2>/dev/null; return 142; fi
   sleep 1; _w=$((_w + 1))
 done
 wait "$_p"
