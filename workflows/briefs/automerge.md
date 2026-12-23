@@ -14,7 +14,8 @@ For a project branch's final PR (`workflows/project-branches.md`), the script al
 - stops while any PR into the project branch is open, or when it cannot list them;
 - waits for the required checks within its deadline, then lists the open PRs again, right before the merge;
 - merges at once or not at all: a merge GitHub would only queue is cancelled (`gh pr merge --disable-auto`), and it stops with `step=pending`;
-- says so when a queued merge could not be cancelled (`step=queued`).
+- says so when a queued merge could not be cancelled, or the PR may sit in a merge queue (`step=queued`);
+- stops when the base merges through a merge queue (`step=merge-queue`): such a merge never happens at once.
 
 **Your whole job is one Bash call.** Run the script exactly as given, from the orchestrating workspace root, with the Bash tool's timeout at its maximum (600000 ms). Then report what it printed. The script stops itself before that limit.
 
@@ -28,7 +29,8 @@ For a project branch's final PR (`workflows/project-branches.md`), the script al
   - `draft`, `foreign`, `head`, `state`: the PR is not the one the gate certified, or not open. Never mark it ready, push or rebase.
   - `open-prs`: PRs into the project branch are still open, or could not be listed. Never close or merge them.
   - `pending`: the final PR's required checks had not passed in time, or GitHub would only queue it. None is queued. Never wait and re-run.
-  - `queued`: a merge GitHub queued could not be cancelled. Never retry: the loop tells a person to cancel it.
+  - `queued`: a merge GitHub queued could not be cancelled, or the PR may be in a merge queue. Never retry: the loop tells a person to cancel it.
+  - `merge-queue`: the base merges through a merge queue. Never queue the PR in it.
   - `merge`, `view`, `verify`, `gh`: gh or GitHub refused or could not be read. Never retry.
 - **Run no other command**: no git, no gh, no build, no test. Push nothing, edit no PR, close nothing.
 - **Never `cd`**: it may be aliased in this shell. The script uses a guarded `cd`.

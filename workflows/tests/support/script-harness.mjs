@@ -147,6 +147,8 @@ if (op === 'pr checks') {
   const r = spawnSync('jq', ['-r', opt('--jq') || '.'], { input: rd('checks', '[]'), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0)
 }
 // the base branch's rules (\`rules\`, JSON, default none) and classic protection (\`protection\`, JSON, or a 404)
+// GraphQL: whether the PR sits in a merge queue (\`inqueue\`: true | false, default false; \`failgraphql\`: it cannot be read)
+if (a[0] === 'api' && a[1] === 'graphql') { log('graphql'); if (rd('failgraphql')) { process.stderr.write('HTTP 502\\n'); process.exit(1) } process.stdout.write(rd('inqueue', 'false').trim() + '\\n'); process.exit(0) }
 if (a[0] === 'api') {
   const p = a[1] || '', jq = opt('--jq')
   const json = p.includes('/rules/branches/') ? rd('rules', '[]') : p.endsWith('/protection/required_status_checks') ? rd('protection') : ''

@@ -57,7 +57,7 @@ It must print nothing. The reason:
 Two more rules follow from it:
 
 - **An issue PR left open never keeps a queued merge.** Whoever gives up waiting on one cancels its merge: `gh pr merge <url> --disable-auto`.
-- **A final PR merges at once, or not at all.** A merge left queued runs later, with no one to check the project branch again. Queue `--auto` only when GitHub merges it on the spot, every required check passed, and cancel it otherwise.
+- **A final PR merges at once, or not at all.** A merge left queued runs later, with no one to check the project branch again. Queue `--auto` only when GitHub merges it on the spot, every required check passed, and cancel it otherwise. A base that merges through a merge queue never merges at once: merge its final PR by hand, after the check.
 
 ## When to use it, and when to go straight to the base
 

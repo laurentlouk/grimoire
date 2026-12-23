@@ -3104,7 +3104,9 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
     ...(pj
       ? [
           `# a project branch: cancel any queued merge, then read what is true: merged, none queued, or still queued (or unreadable)`,
-          `am_dequeue() { (cdir "$P" && to 30 gh pr merge "$U" --disable-auto) >/dev/null 2>&1; Q=$( (cdir "$P" && to 30 gh pr view "$U" --json state,autoMergeRequest --jq ${shq(jqAfter)}) 2>/dev/null) || Q=; case "$Q" in MERGED*) echo merged ;; *" false") echo none ;; *) echo queued ;; esac; }`,
+          `# a merge queue (a ruleset's merge_queue) is not autoMergeRequest: "none" needs both read false, else it is "queued"`,
+          `am_inmq() { (cdir "$P" && to 30 gh api graphql -f query=${shq('query($u:URI!){resource(url:$u){... on PullRequest{isInMergeQueue}}}')} -f u="$U" --jq .data.resource.isInMergeQueue) 2>/dev/null; }`,
+          `am_dequeue() { (cdir "$P" && to 30 gh pr merge "$U" --disable-auto) >/dev/null 2>&1; Q=$( (cdir "$P" && to 30 gh pr view "$U" --json state,autoMergeRequest --jq ${shq(jqAfter)}) 2>/dev/null) || Q=; case "$Q" in MERGED*) echo merged ;; *" false") [ "$(am_inmq)" = false ] && echo none || echo queued ;; *) echo queued ;; esac; }`,
         ]
       : []),
     `# a certified head, whole: a 40-hex sha as it is, a shorter one resolved in the checkout (an ambiguous one resolves to nothing)`,
@@ -3124,6 +3126,7 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
     '  else',
     `    # 2 · the base branch requires CI: a ruleset's required checks, else classic protection's`,
     `    RC=$( (cdir "$P" && to 30 gh api "repos/{owner}/{repo}/rules/branches/$BR" --jq ${shq(jqRules)}) 2>/dev/null) || RC=0`,
+    ...(pj ? [`    MQ=$( (cdir "$P" && to 30 gh api "repos/{owner}/{repo}/rules/branches/$BR" --jq ${shq('[.[] | select(.type == "merge_queue")] | length')}) 2>/dev/null) || MQ=0; case "$MQ" in ''|*[!0-9]*) MQ=0 ;; esac`] : []),
     "    case \"$RC\" in ''|*[!0-9]*) RC=0 ;; esac",
     `    if [ "$RC" = 0 ]; then RC=$( (cdir "$P" && to 30 gh api "repos/{owner}/{repo}/branches/$BR/protection/required_status_checks" --jq ${shq(jqClassic)}) 2>/dev/null) || RC=0; case "$RC" in ''|*[!0-9]*) RC=0 ;; esac; fi`,
     `    # 3 · gh merges at once a PR GitHub calls mergeable now (CLEAN, HAS_HOOKS, UNSTABLE). Before every required check`,
@@ -3139,7 +3142,7 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
           '      BY=0; case "$MS" in CLEAN|HAS_HOOKS|UNSTABLE) [ "$NP" -lt "$RC" ] && BY=1 ;; esac; fi',
         ]
       : []),
-    '    if [ "$RC" = 0 ]; then echo "AUTOMERGE ok=0 url=$U step=checks"',
+    ...(pj ? ['    if [ "$MQ" != 0 ]; then echo "AUTOMERGE ok=0 url=$U step=merge-queue"', '    elif [ "$RC" = 0 ]; then echo "AUTOMERGE ok=0 url=$U step=checks"'] : ['    if [ "$RC" = 0 ]; then echo "AUTOMERGE ok=0 url=$U step=checks"']),
     '    elif [ "$BY" = 1 ]; then echo "AUTOMERGE ok=0 url=$U step=bypass"',
     ...(pj ? ['    elif [ "$NP" -lt "$RC" ]; then echo "AUTOMERGE ok=0 url=$U step=pending"; echo "its required checks had not all passed within the step"', ...openPrs('    ')] : []),
     `    # 4 · queue it, pinned to the head checked above; then read what GitHub did`,
@@ -9687,6 +9690,7 @@ const AUTO_MERGE_REFUSED = {
   bypass: 'GitHub would merge it now, before its required checks passed, because the account that merges can bypass the rules: merge it by hand once CI is green',
   'open-prs': 'PRs into the project branch are still open (or could not be listed): merging this one deletes the branch and moves them onto the base. Merge or close each first, then merge it by hand, checking again right before',
   pending: 'its required checks had not passed within the step, or GitHub would only have queued it, and a merge left queued would run with no one to check the project branch again: none is queued. Merge it by hand once it can merge at once, after checking that no PR into the project branch is open',
+  'merge-queue': "the base merges through a merge queue, so a project branch's final PR cannot merge at once, with the open PRs checked right before: merge it by hand, after checking that no PR into the project branch is open",
   queued: 'a merge GitHub queued could not be cancelled: cancel it by hand (`gh pr merge <url> --disable-auto`), or make sure no PR into the project branch is open before it runs',
 }
 async function queueAutoMerge(repo) {
