@@ -10,6 +10,8 @@ The team follows the run on the tracker. As the loop works, it moves each issue 
 
 **Done** is not yours: the pull request's closing lines close the issue when it merges. Never move an issue to done, and never close one.
 
+In a project-branch repository (`workflows/project-branches.md`), an issue lands when its issue PR merges into the project branch. It is in review then, never done: it is done once the project's final PR merges into the base. An issue the tracker's own automation moved to done on that merge goes back to in review.
+
 ## Match the tracker's states by kind
 
 This works with every tracker: Linear, Jira, GitHub Issues, or any other the project uses. Use the tracker's own tool or MCP, the one the header's tool hints name.

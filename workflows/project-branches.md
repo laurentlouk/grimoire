@@ -71,7 +71,7 @@ Per repository, in `grimoire.config.json`:
 | `gate.revertExempt` | `{ until: "YYYY-MM-DD" }`: a pure revert PR into the base may skip the full gate until that day (below) |
 | `mergeMethod` | not read for either kind of PR: both merge with a merge commit |
 
-`implement` and `review` read these keys. The build loop does not read them yet: it lands every task on its run branch, as before.
+`implement`, `review` and the build loop read these keys. The loop also reads `mergeWaitMin` (30 by default): how long an issue PR's step waits for its checks and its merge.
 
 A targeted gate picks its tests from the files that changed, never from a share chosen by hand:
 
@@ -173,6 +173,14 @@ Its first line is the verdict:
 | `REVERT no <check>: <why>` | exit 1: run the full gate, as for any other change |
 
 A gate hook that holds the PR until the full gate has passed can call it first.
+
+## In the build loop
+
+A repository with `branchModel: "project"` builds this way under `/grimoire:orchestrate` (`workflows/README.md`, "Project branches"):
+
+1. Every task runs in its own lane, cut from the project branch.
+2. Once its review passes, its issue PR step runs the targeted gate, opens its PR, waits for its checks and its merge, and brings the checkout's project branch to origin's.
+3. Once every task has landed, the base is merged into the project branch. Then come the final review with the merged-tree guard, the full gate, and the final PR into the base.
 
 ## In a session
 

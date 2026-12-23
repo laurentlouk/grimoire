@@ -177,6 +177,7 @@
         "summary": "Each landed task reaches the draft PR at once.",
         "steps": [
           { "id": "integrate", "tagline": "merge a parallel lane into the run branch", "brief": "integrate", "agents": ["<repo>-engineer"] },
+          { "id": "issue-pr", "tagline": "project branches: the lane's own PR, merged once its checks pass", "brief": "issue-pr", "agents": ["<repo>-engineer"] },
           { "id": "ship", "tagline": "push the landed work, update the draft PR", "brief": "ship", "agents": ["scribe"] },
           { "id": "journal", "tagline": "write down every decision, and why", "brief": "journal", "agents": ["scribe"] }
         ]
@@ -192,6 +193,7 @@
         "name": "7 · Finish the run",
         "summary": "Once every task has landed, repositories in parallel.",
         "steps": [
+          { "id": "base-merge", "tagline": "project branches: the base merged in before the final review", "brief": "base-merge", "agents": ["<repo>-engineer"] },
           { "id": "sweep", "tagline": "release lenses over the whole run branch", "brief": "review", "agents": ["reviewer"] },
           { "id": "sync", "tagline": "bring the design's delta into the run branch", "brief": "ship", "agents": ["scribe"] },
           { "id": "gate", "tagline": "run the gate once, mark the PR ready", "brief": "gate", "agents": ["<repo>-engineer"] },

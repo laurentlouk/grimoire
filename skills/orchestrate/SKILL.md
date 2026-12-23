@@ -283,6 +283,12 @@ Then confirm, in this session, what an unattended run cannot fix on its own, one
   (`timeout` is not on stock macOS; exit 142 means it hung.) A password manager's signing agent that is locked or waits for an approval hangs every implementer and the gate. Have the user unlock it now, and keep it unlocked for the length of the run.
 - **Push works.** `perl -e 'alarm 30; exec @ARGV' git -C <path> ls-remote --exit-code origin HEAD` checks the network plus the credential helper or SSH agent (a locked agent hangs here too). For the draft PR, `gh auth status`.
 - **The project's own prerequisites.** Run each `environmentChecks[].run` once (a browser the tests drive, a local service, a licence).
+- **A project-branch repo's forge**, for each repo with `branchModel: "project"` (`workflows/project-branches.md`, "What the forge needs"). Without these, the run fails at its first issue PR, hours in:
+  - `gh api repos/<owner>/<repo>/rules/branches/<its project branch>` lists a `required_status_checks` rule, or the branch protection that covers `project/**` requires checks;
+  - `gh api repos/<owner>/<repo> --jq '.allow_auto_merge, .allow_merge_commit'` prints `true` twice;
+  - the identity the run uses may push to the project branch directly: a bypass of those rules.
+
+  Tell the user what is missing and how to set it, and launch once they have. Say also that each task lands as its own issue PR into the project branch, and the repo gets one final PR into the base.
 
 The engine runs the same checks at start, and refuses with `environment_unavailable`, naming each failed check and its fix. Checking here lets the user fix it while still at the keyboard; overnight, nobody can.
 

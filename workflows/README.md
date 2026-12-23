@@ -164,9 +164,10 @@ point of requiring the artifacts.
 | `check` | — | a quick command (`npm test -- --changed`) the FAST guard runs (below) |
 | `laneSetup` | — | a shell line run when a parallel lane's worktree is created (below) |
 | `autoMerge` | `false` | `'all'`: at the run's end, queue `gh pr merge --auto` on this repo's ready PR (below). `'explore'` is the `review` skill's: the loop queues nothing for it |
-| `mergeMethod` | `'squash'` | `merge \| squash \| rebase`: the method the auto-merge queues |
-
-`branchModel`, `runBranchPrefix`, `gate.targeted` and `gate.revertExempt` are read by `implement` and `review` (`workflows/project-branches.md`). The loop does not read them yet: it lands every task on its run branch, as before.
+| `mergeMethod` | `'squash'` | `merge \| squash \| rebase`: the method the auto-merge queues (`merge` under `branchModel: 'project'`, whatever is set) |
+| `branchModel` | — | `'project'`: each task lands as its own issue PR into the run branch, the project branch, and only the final PR runs the full gate ("Project branches" below). Absent: as before |
+| `runBranchPrefix` | `'feat/'`, `'project/'` under `branchModel` | the derived run branch's prefix |
+| `mergeWaitMin` | `30` | under `branchModel`: how long an issue PR's step waits for its checks and its merge |
 
 More on some fields:
 
@@ -214,6 +215,8 @@ gate: {
   when: { pathsMatching: ['native/'] }, // optional: only gate when the RUN touched a match
 }
 ```
+
+`gate.targeted` (`{ run, stamp?, note?, when? }`, shaped like the gate) is the gate before each issue PR under `branchModel: 'project'`. Its `when.pathsMatching` is matched against what that one task touched. `gate.revertExempt` is read by `scripts/revert-check.mjs`, never by the loop (`workflows/project-branches.md`).
 
 `when.pathsMatching` is evaluated against everything the run touched **in that repo**:
 planned `files`, plus the `filesChanged` every implementer and every review fix reported.
@@ -567,6 +570,10 @@ The engine reads the rest:
   adds to them.
 - With `claim`, hydration's claim is the in-progress move, and the release leaves a blocked
   issue blocked.
+- Under `branchModel: 'project'`, an issue lands when its issue PR merges into the project branch:
+  it moves to **in review** then, never Done. Done comes with the final PR's merge into the base,
+  whose closing lines take the closing keyword for every issue, whatever the tracker. Check the
+  tracker's own GitHub automation per target branch (`workflows/project-branches.md`).
 
 #### Journal and saved state
 
@@ -922,6 +929,28 @@ a ready PR.
 It is tried twice (`seal:<repo>~r1`). A seal that never succeeds is logged, not a failure of
 the slot. It costs at most a resume on another machine (this machine's `run.json` still holds
 the state).
+
+### Project branches
+
+A repo with `branchModel: 'project'` lands each task as a small PR into its project branch, and
+runs the full gate only on the final PR (`workflows/project-branches.md`). Off by default: a repo
+without the key runs exactly as above.
+
+| Step | Under `branchModel: 'project'` |
+| ---- | ------------------------------ |
+| Run branch | `project/<key>`, with no repo suffix (`runBranchPrefix` changes the prefix; `runBranch` names it outright, a milestone's for instance) |
+| Dispatch | every task runs in its own lane, on a branch `<key>/<task>` that never starts with the project prefix; the lane is cut from the run branch, which is created from origin's or the base when missing |
+| Landing | `issue-pr:<task>` (`briefs/issue-pr.md`) replaces the integrate step, serialized per repo: it cuts the project branch on origin when missing, runs `gate.targeted` in the lane, pushes the lane, opens its PR into the run branch (`Part of <KEY>`, never a closing keyword), waits for its checks, queues `gh pr merge --auto --merge`, waits for the merge, then fast-forwards the checkout's run branch to origin's. The landed head is the merge commit. Its soft time limit is at least `mergeWaitMin` + 30 minutes |
+| A failed issue PR | its targeted gate or a check failed: `ISSUE_PR_FAILED`, a code failure the replanner sees; not merged within `mergeWaitMin`, a conflict or an error: `MERGE_CONFLICT`, as before. The lane, its branch and the PR stay: a retry of the task resumes them |
+| Ships | as before: the push is a no-op, origin already holds the merge; the draft final PR lists each task with its issue PR |
+| Final wave | `base-merge:<repo>` (`briefs/base-merge.md`) first merges the base into the run branch and pushes it; one it cannot merge ends the slot `SHIP_FAILED`, for a person. Then the sweep, with the `merged-tree` guard beside the repo's lenses, the full gate and the final PR, as before. Its closing lines take `Closes <KEY>` for every issue |
+| Auto-merge | the final PR follows `autoMerge`, with a merge commit |
+| Resume | a landed task is found as before (the state marker, the checkpoint). One whose issue PR merged after the run stopped is redone in its lane, finds its work already there, and its issue PR step finds the merge: nothing lands twice |
+
+The forge has to allow it: CI and required checks on `project/**`, merge commits and auto-merge,
+no up-to-date rule on `project/**`, and pushes to the project branch for the identity the loop
+runs as (its creation, the merge of the base, the sweep's fixes). One it refuses fails the step
+that needed it, with the reason.
 
 ## Why it is shaped this way
 

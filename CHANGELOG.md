@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.135.0 — The build loop's project-branch mode: one issue PR per task, the full gate once
+
+0.134.0 shipped the project-branch model and taught `implement` and `review` to follow it. The build loop still landed every task on its run branch with a local merge, and opened one PR per repository at the end. Now a repository with `branchModel: "project"` builds the project as the model says, under `/grimoire:orchestrate`.
+
+- **The run branch is the project branch,** `project/<key>`, with no repository suffix. `runBranchPrefix` changes the prefix, and `runBranch` names it outright, a milestone's for instance.
+- **Every task runs in its own lane,** on a branch `<key>/<task>` that never starts with the project prefix. The lane is cut from the run branch, created from origin's or the base when missing.
+- **An issue PR replaces the integrate step.** Once a lane's review passes, `issue-pr:<task>` (`workflows/briefs/issue-pr.md`), serialized per repository:
+  1. cuts the project branch on origin when it is missing;
+  2. finds an issue already merged, so nothing lands twice after a restart;
+  3. runs the repository's `gate.targeted` in the lane (its `when.pathsMatching` against the task's own files);
+  4. pushes the lane and opens its PR into the run branch, `Part of <KEY>`, never a closing keyword;
+  5. waits for its checks, queues `gh pr merge --auto --merge` on the reviewed head, and waits for the merge, within `mergeWaitMin` (30 minutes by default);
+  6. fast-forwards the checkout's run branch to origin's. The landed head is the merge commit.
+- **A failed issue PR:** a targeted gate or a check that failed is `ISSUE_PR_FAILED`, a code failure the replanner sees with the PR. One not merged in time, or conflicting, is `MERGE_CONFLICT`, as before. The lane, its branch and the PR stay, and a retry resumes them.
+- **The final wave:** `base-merge:<repo>` (`workflows/briefs/base-merge.md`) first merges the base into the project branch and pushes it. A merge it cannot make ends the slot `SHIP_FAILED`, for a person. Then come the sweep, with the merged-tree guard beside the repository's lenses, the full gate and the final PR, as before.
+- **The final PR closes every issue** with the closing keyword (`Closes <KEY>`), whatever the tracker, and names each issue PR. It merges with a merge commit: `mergeMethod` is read as `merge`, with a warning for any other.
+- **Tracker states:** an issue moves to in review when its issue PR merges into the project branch, never to done. Done comes with the final PR's merge. The status brief puts back in review an issue the tracker's own automation moved to done.
+
+**How to turn it on**, per repository in `grimoire.config.json`:
+
+```json
+{ "name": "api", "branchModel": "project", "gate": { "run": "make e2e", "targeted": { "run": "make test-affected" } } }
+```
+
+Optional: `runBranchPrefix` and `mergeWaitMin`. `/grimoire:orchestrate` checks the forge before an execute run, beside signing and push, and launches once it is ready. The forge needs CI and required checks on `project/**`, merge commits and auto-merge allowed, no up-to-date rule there, and pushes to the project branch for the identity the loop runs as (`workflows/project-branches.md`, "What the forge needs"). Check the tracker's GitHub automation per target branch too.
+
+**Off by default.** A repository without `branchModel` runs exactly as before. Four runs without it (a lone task, two parallel lanes under a gate, a chain over two repositories with the tracker on, a merge conflict and its replan) give the same prompts, schemas and results on this engine and on 0.134.0's, dispatch for dispatch.
+
+- **`orchestrate`** checks a project-branch repository's forge before an execute run: required checks on the project branch, auto-merge and merge commits allowed, and pushes for the run's identity. It says each task lands as its own issue PR, and the repository gets one final PR.
+
+Tests: `workflows/tests/project-branches.test.mjs`, 46 checks:
+
+- off by default;
+- a two-task project end to end: lanes, issue PRs, the base merge, the guard, the full gate, the final PR's closing lines, the tracker moves;
+- a failing check, replanned;
+- a PR not merged in time;
+- a base that does not merge;
+- a targeted gate's `when`;
+- the prefix, an explicit branch, a squash refused, an unknown model;
+- the two briefs.
+
+Evals: `orchestrate` 20.
+
 ## 0.134.0 — Project branches: small PRs per issue, one final PR with the full gate
 
 A project with many issues in a repository whose full gate is slow paid that gate on every PR. Smaller PRs would have multiplied the full runs. Project branches split the two: each issue lands as a small PR into the project's branch, tested by a targeted gate, and only the project's final PR into the base runs the full gate.
