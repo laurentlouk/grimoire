@@ -24,7 +24,7 @@ main ─────────────────────────
    - CI runs on it, as on any PR.
    - The repository's targeted gate runs before it opens: the tests the issue's changes reach (`gate.targeted`).
    - The full review panel reviews it. That is where review is easy: the diff is one issue.
-   - It merges with a merge commit once its checks pass.
+   - It merges with a merge commit once its checks pass ("Who merges", below).
 3. **One final PR per repository, from the project branch to the base.**
    - The base is merged into the project branch first.
    - Then the full gate and every local gate that applies to the cumulative diff.
@@ -32,7 +32,13 @@ main ─────────────────────────
    - It merges with a merge commit, so each issue's merge stays on the base and can be reverted on its own.
 4. **Deploy stays at the base's merge.** A project reaches production as one merge.
 
-A head branch of an issue PR never starts with the project prefix. A rule on `project/**` would catch it too.
+A head branch of an issue PR never starts with the project prefix: a rule on `project/**` would apply to it as well.
+
+## Who merges
+
+- **An issue PR** merges by `gh pr merge <url> --auto --merge` once its review has passed. GitHub merges it when the project branch's required checks pass. Turning on `branchModel: "project"` is the opt-in for these merges: they go into the project branch, never the base, and nothing deploys from it.
+- **The final PR** into the base merges as any PR does. A person merges it, unless the repository opts into auto-merge (`autoMerge: "all"`, `review`'s "Auto-merge, opt-in per repository").
+- **Both merge with a merge commit,** whatever `mergeMethod` says. A squash would erase the issue merges a revert needs.
 
 ## When to use it, and when to go straight to the base
 
@@ -49,7 +55,7 @@ The choice is per repository. One project can use a project branch in its backen
 
 When the project has milestones, give each milestone its own project branch and its own final PR. That bounds the drift, the conflicts and what a revert takes back.
 
-1. Name the branch after the milestone: `project/<key>-<milestone>`.
+1. Name the branch after the milestone: `project/<key>-<milestone>`, the milestone's name lower-cased the same way as the key.
 2. Build the milestone's issues into it, and open its final PR.
 3. Delete the branch once its final PR has merged. Recut the next milestone's branch from the base.
 
@@ -63,7 +69,9 @@ Per repository, in `grimoire.config.json`:
 | `runBranchPrefix` | the project branch's prefix; `project/` by default |
 | `gate.targeted` | `{ run, stamp?, note?, when? }`: the gate before each issue PR, shaped like `gate` itself. `run` picks the tests the issue's changes reach. `when.pathsMatching` limits it to issues that touch a match |
 | `gate.revertExempt` | `{ until: "YYYY-MM-DD" }`: a pure revert PR into the base may skip the full gate until that day (below) |
-| `mergeMethod` | the final PR merges with a merge commit: `merge` |
+| `mergeMethod` | not read for either kind of PR: both merge with a merge commit |
+
+`implement` and `review` read these keys. The build loop does not read them yet: it lands every task on its run branch, as before.
 
 A targeted gate picks its tests from the files that changed, never from a share chosen by hand:
 
@@ -77,12 +85,12 @@ A targeted gate picks its tests from the files that changed, never from a share 
   "name": "api",
   "branchModel": "project",
   "gate": {
+    "kind": "command",
     "run": "make e2e",
     "stamp": "tests/e2e/.green",
     "targeted": { "run": "make test-affected", "stamp": "tests/e2e/.affected-green" },
     "revertExempt": { "until": "2027-03-31" }
-  },
-  "mergeMethod": "merge"
+  }
 }
 ```
 
@@ -92,7 +100,7 @@ Check each before the first project runs. A missing one fails at the first issue
 
 - **CI on PRs into the project branch.** Every workflow that runs on PRs into the base also runs on PRs into `project/**`.
 - **Required checks on `project/**`.** The same ones as the base. Without them, auto-merge has nothing to wait for and merges at once.
-- **Merge commits allowed.**
+- **Merge commits allowed,** and auto-merge allowed in the repository's settings: `gh pr merge --auto` fails without it.
 - **Branches need not be up to date before merging,** on `project/**`. Otherwise every issue PR waits for a rebase onto the one merged before it.
 - **The identity that builds may push the project branch directly.** It does so three times: when it cuts the branch, when it merges the base in before the final gate, and for the final review's own fixes. A rule that requires checks on every push needs a bypass for that identity.
 
@@ -103,7 +111,8 @@ An issue is **Done only once its code is on the base.**
 | Event | The issue's state |
 | --- | --- |
 | its implementer starts | in progress |
-| its issue PR merges into the project branch | in review (a started state, never done) |
+| its issue PR opens | in review |
+| its issue PR merges into the project branch | still in review (a started state, never done) |
 | the project's final PR merges into the base | Done |
 
 - **The issue PR never closes its issue.** Its description says `Part of <KEY>`, a linking word that closes nothing.
@@ -147,9 +156,9 @@ A pure revert PR into the base may skip the repository's full local gate when al
 
 1. **It is the exact inverse of one merge.** One commit, which `git revert -m 1` wrote, changing nothing else.
 2. **CI stays required.** The base's required checks run on it, as on any PR.
-3. **The project's exemption has not expired.** `gate.revertExempt.until` sets the last day. Revisit it when the product gets users.
+3. **The project's exemption has not expired.** `gate.revertExempt.until` sets the last day: set it to the last day the project wants the shortcut. The day is the machine's local date, so a laptop and a CI runner in another time zone can disagree for a few hours.
 
-`scripts/revert-check.mjs` checks the first and the third:
+`scripts/revert-check.mjs` checks the first and the third. It also checks that the one commit the branch reverts is a merge the base holds, and not one that merged the base into a branch: reverting that would undo the base's own commits. It recomputes the revert and compares trees, so a whitespace change or a line put back elsewhere fails it. A revert branch the base was merged into since is judged from that merge on.
 
 ```bash
 node <plugin root>/scripts/revert-check.mjs --repo <checkout> --base origin/main --head <the PR's head> \

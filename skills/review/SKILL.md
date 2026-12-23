@@ -193,7 +193,8 @@ A repository with `branchModel: "project"` lands a project's issues as small PRs
 
 - It gets the gates above, the full panel included, on its own diff: `merge-base(<project branch>, HEAD)..HEAD`. That diff is one issue, which is what makes it easy to review.
 - Its local gate is the repo's `gate.targeted`. Never ask for the full gate on it: the final PR runs that.
-- On PASS, with every thread resolved, it merges by `gh pr merge <url> --auto --merge`. The checks of the auto-merge section below apply, on `project/**`. The repo's `autoMerge` governs the final PR only.
+- On PASS, with every thread resolved, queue its merge: `gh pr merge <url> --auto --merge`. `branchModel: "project"` is the opt-in for these merges (below). The checks of the auto-merge section apply, on `project/**`.
+- Once it merges, its issue stays in review. If the tracker's automation moved it to done, move it back to in review: that tracker needs a rule per target branch (`workflows/project-branches.md`, "Tracker states").
 
 **The final PR** (the project branch into the base):
 
@@ -203,7 +204,7 @@ A repository with `branchModel: "project"` lands a project's issues as small PRs
 4. **Never review each issue again.** Each passed its own panel.
 5. **The full gate runs on the merged tree,** after the last fix.
 
-Every finding is fixed, on the project branch, as for any change.
+Every finding is fixed, on the project branch, as for any change. Whoever merges it uses `--merge`, never a squash.
 
 **A revert PR into the base** may skip the full gate under the project's exemption:
 
@@ -240,7 +241,9 @@ A repository may opt in with `autoMerge` on its `repos[]` entry in `grimoire.con
 
 It is off when absent or `false`. `setup` asks the user, and never turns it on by itself.
 
-Under it, queue the merge with `gh pr merge <url> --auto --<method>`, the repo's `mergeMethod` (`squash` by default). A project branch's final PR always takes `--merge`: a squash would erase the issue merges a revert needs. Queue it only when all of these hold:
+A project-branch repository (`branchModel: "project"`) is opted in for one more kind of PR: its issue PRs into the project branch. They never reach the base. Its final PR into the base follows `autoMerge` like any PR.
+
+Under it, queue the merge with `gh pr merge <url> --auto --<method>`, the repo's `mergeMethod` (`squash` by default). A project-branch repository's PRs always take `--merge`: a squash would erase the issue merges a revert needs. Queue it only when all of these hold:
 
 - the review passed with no blocker or major left;
 - every thread is resolved;

@@ -40,9 +40,9 @@ function revertBranch(r, name = 'revert', more = null) {
   if (more) more()
   r.git('checkout', '-q', 'main')
 }
-const run = (r, head, more = []) => spawnSync(process.execPath, [CLI, '--repo', r.dir, '--base', 'main', '--head', head, ...more], { encoding: 'utf8', env: ENV })
+const run = (r, head, more = [], today = '2027-01-15') => spawnSync(process.execPath, [CLI, '--repo', r.dir, '--base', 'main', '--head', head, ...more], { encoding: 'utf8', env: { ...ENV, GRIMOIRE_REVERT_CHECK_TODAY: today } })
 const first = (p) => p.stdout.split('\n')[0]
-const UNTIL = ['--until', '2027-03-31', '--today', '2027-01-15']
+const UNTIL = ['--until', '2027-03-31']
 
 console.log('\n── an exact revert of one merge, inside the exemption')
 {
@@ -85,11 +85,11 @@ console.log('\n── only part of the merge undone')
   ok(first(run(r, 'partial', UNTIL)).startsWith('REVERT no inverse:'), 'refused: b.txt keeps the merge')
 }
 
-console.log('\n── a second commit on the branch')
+console.log('\n── a second commit of its own on the branch')
 {
   const r = repo()
   revertBranch(r, 'revert', () => r.commit({ 'c.txt': 'new\n' }, 'and a fix'))
-  eq(first(run(r, 'revert', UNTIL)), 'REVERT no commits: the branch holds 2 commits on top of main; a revert holds one', 'refused: two commits')
+  ok(first(run(r, 'revert', UNTIL)).startsWith('REVERT no inverse:'), 'refused: a second commit adds a file')
 }
 
 console.log('\n── a revert of a plain commit, not of a merge')
@@ -129,20 +129,113 @@ console.log('\n── a merge the base does not hold')
   eq(first(run(r, 'revert-side', UNTIL)), `REVERT no merge: ${sideMerge.slice(0, 12)} is not on main`, 'refused: off the base')
 }
 
+console.log('\n── a whitespace change of its own, or a line put back elsewhere')
+{
+  const r = repo()
+  revertBranch(r, 'indent', () => {
+    writeFileSync(join(r.dir, 'a.txt'), r.lines('a').replace('a5\n', '  a5\n'))
+    r.git('commit', '-q', '-a', '--amend', '--no-edit')
+  })
+  ok(first(run(r, 'indent', UNTIL)).startsWith('REVERT no inverse:'), 'refused: the line is put back indented')
+  revertBranch(r, 'moved', () => {
+    writeFileSync(join(r.dir, 'a.txt'), r.lines('a').replace('a5\n', '').replace('a8\n', 'a8\na5\n'))
+    r.git('commit', '-q', '-a', '--amend', '--no-edit')
+  })
+  ok(first(run(r, 'moved', UNTIL)).startsWith('REVERT no inverse:'), 'refused: the line is put back three lines lower')
+}
+
+console.log('\n── a binary file the merge changed, put back exactly')
+{
+  const r = repo()
+  r.git('checkout', '-q', '-b', 'bin')
+  writeFileSync(join(r.dir, 'logo.bin'), Buffer.from([0, 1, 2, 255, 0, 7]))
+  r.git('add', '-A')
+  r.git('commit', '-q', '-m', 'binary')
+  r.git('checkout', '-q', 'main')
+  r.git('merge', '-q', '--no-ff', '-m', 'Merge bin', 'bin')
+  const merge = r.git('rev-parse', 'HEAD')
+  r.git('checkout', '-q', '-b', 'revert-bin', 'main')
+  r.git('revert', '--no-edit', '-m', '1', merge)
+  r.git('checkout', '-q', 'main')
+  eq(first(run(r, 'revert-bin', UNTIL)), `REVERT ok merge=${merge} until=2027-03-31`, 'accepted')
+}
+
+console.log('\n── an octopus merge reverted against its first parent')
+{
+  const r = repo()
+  for (const b of ['o1', 'o2']) {
+    r.git('checkout', '-q', '-b', b, 'main')
+    r.commit({ [`${b}.txt`]: `${b}\n` }, b)
+  }
+  r.git('checkout', '-q', 'main')
+  r.git('merge', '-q', '--no-ff', '-m', 'Merge o1 and o2', 'o1', 'o2')
+  const octo = r.git('rev-parse', 'HEAD')
+  eq(r.git('rev-list', '--parents', '-n', '1', octo).split(' ').length, 4, 'the merge has three parents')
+  r.git('checkout', '-q', '-b', 'revert-octo', 'main')
+  r.git('revert', '--no-edit', '-m', '1', octo)
+  r.git('checkout', '-q', 'main')
+  eq(first(run(r, 'revert-octo', UNTIL)), `REVERT ok merge=${octo} until=2027-03-31`, 'accepted')
+}
+
+console.log('\n── an issue merge inside a project branch, now on the base')
+{
+  const r = repo()
+  r.git('checkout', '-q', '-b', 'project/shop-12', 'main')
+  r.git('checkout', '-q', '-b', 'shop-12/shop-31')
+  r.commit({ 'c.txt': 'issue 31\n' }, 'issue 31')
+  r.git('checkout', '-q', 'project/shop-12')
+  r.git('merge', '-q', '--no-ff', '-m', 'Merge issue 31', 'shop-12/shop-31')
+  const issue = r.git('rev-parse', 'HEAD')
+  r.commit({ 'd.txt': 'on main meanwhile\n' }, 'main moves')
+  r.git('checkout', '-q', 'main')
+  r.commit({ 'e.txt': 'main\n' }, 'main moves')
+  r.git('checkout', '-q', 'project/shop-12')
+  r.git('merge', '-q', '--no-ff', '-m', 'Merge main into project/shop-12', 'main')
+  const back = r.git('rev-parse', 'HEAD')
+  r.git('checkout', '-q', 'main')
+  r.git('merge', '-q', '--no-ff', '-m', 'Merge project/shop-12', 'project/shop-12')
+  r.git('checkout', '-q', '-b', 'revert-issue', 'main')
+  r.git('revert', '--no-edit', '-m', '1', issue)
+  r.git('checkout', '-q', '-b', 'revert-back', 'main')
+  r.git('revert', '--no-edit', '-m', '1', back)
+  r.git('checkout', '-q', 'main')
+  eq(first(run(r, 'revert-issue', UNTIL)), `REVERT ok merge=${issue} until=2027-03-31`, 'one issue\'s merge: accepted')
+  ok(first(run(r, 'revert-back', UNTIL)).startsWith(`REVERT no merge: ${back.slice(0, 12)} merged main`), 'the merge of main into the project branch: refused, it would undo main\'s own commits')
+}
+
+console.log('\n── a revert branch the base was merged into since')
+{
+  const r = repo()
+  revertBranch(r)
+  r.commit({ 'f.txt': 'later on main\n' }, 'main moves after the revert branch')
+  r.git('checkout', '-q', 'revert')
+  r.git('merge', '-q', '--no-ff', '-m', 'Merge main into revert', 'main')
+  r.git('checkout', '-q', 'main')
+  eq(first(run(r, 'revert', UNTIL)), `REVERT ok merge=${r.merge} until=2027-03-31`, 'judged from the merge of the base on')
+}
+
+console.log('\n── a branch that reverts two commits')
+{
+  const r = repo()
+  const plain = r.commit({ 'c.txt': 'c\n' }, 'plain')
+  revertBranch(r, 'two', () => r.git('revert', '--no-edit', plain))
+  ok(first(run(r, 'two', UNTIL)).startsWith('REVERT no message: the branch reverts 2 commits'), 'refused: one revert PR undoes one merge')
+}
+
 console.log('\n── the exemption')
 {
   const r = repo()
   revertBranch(r)
-  eq(first(run(r, 'revert', ['--until', '2027-03-31', '--today', '2027-04-01'])), 'REVERT no exemption: it expired on 2027-03-31', 'expired the day after')
-  ok(first(run(r, 'revert', ['--until', '2027-03-31', '--today', '2027-03-31'])).startsWith('REVERT ok'), 'still valid on its last day')
-  ok(first(run(r, 'revert', ['--today', '2027-01-15'])).startsWith('REVERT no exemption: none configured'), 'none given')
-  eq(first(run(r, 'revert', ['--until', '2027-02-30', '--today', '2027-01-15'])), 'REVERT no exemption: until "2027-02-30" is not a date (YYYY-MM-DD)', 'a date that does not exist')
+  eq(first(run(r, 'revert', UNTIL, '2027-04-01')), 'REVERT no exemption: it expired on 2027-03-31', 'expired the day after')
+  ok(first(run(r, 'revert', UNTIL, '2027-03-31')).startsWith('REVERT ok'), 'still valid on its last day')
+  ok(first(run(r, 'revert')).startsWith('REVERT no exemption: none configured'), 'none given')
+  eq(first(run(r, 'revert', ['--until', '2027-02-30'])), 'REVERT no exemption: until "2027-02-30" is not a date (YYYY-MM-DD)', 'a date that does not exist')
 
   const cfg = join(r.dir, 'grimoire.config.json')
   writeFileSync(cfg, JSON.stringify({ repos: [{ name: 'api', gate: { run: 'make e2e', revertExempt: { until: '2027-03-31' } } }, { name: 'web', gate: { run: 'npm test' } }] }))
-  ok(first(run(r, 'revert', ['--config', cfg, '--name', 'api', '--today', '2027-01-15'])).startsWith('REVERT ok'), 'read from the repository\'s config entry')
-  eq(first(run(r, 'revert', ['--config', cfg, '--name', 'web', '--today', '2027-01-15'])), 'REVERT no exemption: repos[web].gate.revertExempt.until is not set', 'a repository with none')
-  ok(first(run(r, 'revert', ['--config', cfg, '--name', 'cli', '--today', '2027-01-15'])).startsWith('REVERT no exemption: ') && /no repos\[\] entry named "cli"/.test(first(run(r, 'revert', ['--config', cfg, '--name', 'cli', '--today', '2027-01-15']))), 'an unknown repository')
+  ok(first(run(r, 'revert', ['--config', cfg, '--name', 'api'])).startsWith('REVERT ok'), 'read from the repository\'s config entry')
+  eq(first(run(r, 'revert', ['--config', cfg, '--name', 'web'])), 'REVERT no exemption: repos[web].gate.revertExempt.until is not set', 'a repository with none')
+  ok(first(run(r, 'revert', ['--config', cfg, '--name', 'cli'])).startsWith('REVERT no exemption: ') && /no repos\[\] entry named "cli"/.test(first(run(r, 'revert', ['--config', cfg, '--name', 'cli']))), 'an unknown repository')
 }
 
 console.log('\n── a bad command line')
@@ -151,6 +244,9 @@ console.log('\n── a bad command line')
   eq(run(r, 'main;rm', UNTIL).status, 2, 'a revision with a shell character')
   eq(spawnSync(process.execPath, [CLI, '--repo', r.dir, '--base', 'main'], { encoding: 'utf8' }).status, 2, '--head missing')
   eq(run(r, 'main', ['--config', 'x.json']).status, 2, '--config without --name')
+  eq(run(r, 'main', ['--until', '2027-03-31', '--config', 'x.json', '--name', 'api']).status, 2, '--until with --config and --name')
+  eq(run(r, 'main', UNTIL, '2027-13-01').status, 2, 'a test date that is not one')
+  eq(spawnSync(process.execPath, [CLI, '--repo', r.dir, '--base', 'main', '--head', 'main', '--today', '2027-01-01'], { encoding: 'utf8' }).status, 2, 'no --today on the command line')
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)

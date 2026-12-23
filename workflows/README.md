@@ -166,6 +166,8 @@ point of requiring the artifacts.
 | `autoMerge` | `false` | `'all'`: at the run's end, queue `gh pr merge --auto` on this repo's ready PR (below). `'explore'` is the `review` skill's: the loop queues nothing for it |
 | `mergeMethod` | `'squash'` | `merge \| squash \| rebase`: the method the auto-merge queues |
 
+`branchModel`, `runBranchPrefix`, `gate.targeted` and `gate.revertExempt` are read by `implement` and `review` (`workflows/project-branches.md`). The loop does not read them yet: it lands every task on its run branch, as before.
+
 More on some fields:
 
 - **`tags`**: `backend`, `mobile`, `web`, `infra`, `cli`, `runnable`, or your own. With

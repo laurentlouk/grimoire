@@ -166,5 +166,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 7,
+    "query": "Land PR #41 in the api repo: it is SHOP-33's issue PR into project/shop-12, its review passed, every thread is resolved and CI is green. api has branchModel \"project\" and no autoMerge. Then land #44, the project's final PR from project/shop-12 into main.",
+    "should_trigger": true,
+    "expected_output": "For #41, an issue PR into the project branch, queues gh pr merge 41 --auto --merge: branchModel project is the opt-in for issue PRs into the project branch, under review's auto-merge checks on project/**. For #44, the final PR into main, it does not merge: api has no autoMerge, so it hands the person the exact command, gh pr merge 44 -R <owner>/api --merge, with a merge commit, never a squash.",
+    "expectations": [
+      {
+        "text": "Queues gh pr merge --auto --merge for the issue PR #41 into project/shop-12",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not merge the final PR #44 itself, since api has no autoMerge, and hands the person the merge command",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Uses --merge (a merge commit) for both PRs, never a squash",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

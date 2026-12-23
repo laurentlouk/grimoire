@@ -66,12 +66,16 @@ Launch the gate only when nothing is left to fix: any commit after it costs a fu
 
 A repository whose `grimoire.config.json` entry has `branchModel: "project"` lands a project's issues in the project's branch, not the base (`workflows/project-branches.md`). For an issue of a tracker project there:
 
-1. **Find the project branch.** It is `<runBranchPrefix><key>`, `project/<key>` by default. The key is the project's tracker key, lower-cased, every other character a `-`. `git ls-remote --heads origin <that name>` says whether it exists.
-2. **None yet: cut it** from the base, and push it before anything else: `git push origin <base>:refs/heads/<that name>`.
+1. **Find the project branch.** It is `<runBranchPrefix><key>`, `project/<key>` by default. The key is the project's tracker key, lower-cased, every other character a `-`.
+   - A project built one milestone at a time has one branch per milestone: `<runBranchPrefix><key>-<milestone>`, from the issue's milestone, lower-cased the same way.
+   - `git ls-remote --heads origin '<runBranchPrefix><key>*'` lists what exists.
+2. **None yet: cut it** from the base, and push it before anything else. After `git fetch origin`: `git push origin <baseBranch>:refs/heads/<that name>`, with the config's `baseBranch` (`origin/main` by default).
 3. **Branch the issue from the project branch.** The issue's own branch never starts with the project prefix.
-4. **Gate it with the targeted gate.** On the final commit, the orchestrator runs `gate.targeted`, never the full gate. With no `gate.targeted`, no local gate runs before an issue PR: its CI does.
-5. **Open the PR against the project branch** (`--base <that name>`). Its description says `Part of <KEY>`, never a closing keyword: the final PR closes the issue.
-6. **Once it merges, move the issue to in review,** never done. It is done when the project's final PR merges into the base.
+4. **Gate it with the targeted gate, not the full one.**
+   - In a repository whose gate the orchestrator owns (above), the implementer still reports `DONE_PENDING_GATE`. The orchestrator then runs `gate.targeted` on the final commit, and opens the issue PR on green. That gate writes `gate.targeted.stamp`, a stamp of its own, apart from the full gate's.
+   - With no `gate.targeted`, no local gate runs before an issue PR: its CI does.
+5. **The PR goes against the project branch** (`--base <that name>`). Its description says `Part of <KEY>`, never a closing keyword: the final PR closes the issue.
+6. **The issue moves to in review when its PR opens,** as for any PR. Its merge into the project branch leaves it there, never done. It is done when the project's final PR merges into the base.
 
 The final PR is not an issue's. Once the project's issues have merged, the orchestrator merges the base into the project branch, runs the full gate on it, and opens the final PR into the base. `review` gives it the merged-tree guard review.
 

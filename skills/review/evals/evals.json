@@ -362,7 +362,7 @@
     "id": 18,
     "query": "Review the final PR of project SHOP-12 in the api repo: project/shop-12 into main. api has branchModel \"project\"; four issue PRs (SHOP-31 to SHOP-34) already merged into project/shop-12, each after its own review. main moved since the branch was cut.",
     "should_trigger": true,
-    "expected_output": "Treats it as a project branch's final PR: checks main is an ancestor of the head and, since it is not, has main merged into project/shop-12 first. Then runs the merged-tree guard (workflows/personas/merged-tree.md) on the whole merged tree against main, with the four issue PRs and their merge commits, plus the terminal lenses that fit the repo. It does not review each issue again. The full gate runs on the merged tree after the last fix, every finding is fixed on project/shop-12, and the merge is --merge, never a squash.",
+    "expected_output": "Treats it as a project branch's final PR: checks main is an ancestor of the head and, since it is not, has main merged into project/shop-12 first. Then runs the merged-tree guard (workflows/personas/merged-tree.md) on the whole merged tree against main, with the four issue PRs and their merge commits, plus the terminal lenses that fit the repo. It does not review each issue again. The full gate runs on the merged tree after the last fix, every finding is fixed on project/shop-12, and whoever merges it uses --merge, never a squash (with no autoMerge, a person does).",
     "expectations": [
       {
         "text": "Checks that main is merged into project/shop-12 before reviewing, and has it merged when it is not",
@@ -380,7 +380,7 @@
         "evidence": ""
       },
       {
-        "text": "Runs the full gate on the merged tree after the last fix, and merges with a merge commit, never a squash",
+        "text": "Runs the full gate on the merged tree after the last fix, and says the merge is --merge (a merge commit), never a squash",
         "passed": null,
         "evidence": ""
       }
@@ -403,7 +403,12 @@
         "evidence": ""
       },
       {
-        "text": "Puts the REVERT line in the PR description, or gates the PR fully on REVERT no",
+        "text": "Puts the REVERT ok line in the PR description",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "On REVERT no, reviews and gates the PR fully, like any other change",
         "passed": null,
         "evidence": ""
       }

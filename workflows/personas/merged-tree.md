@@ -14,7 +14,7 @@ Each issue of the project was reviewed and tested on its own PR, against the pro
    - the merge of the base resolved a conflict: read each resolved hunk as new code;
    - the base renamed, removed or changed what an issue calls, imports or migrates;
    - the base and an issue each changed the same rule or schema.
-3. **What the targeted gates could not prove.** Each issue ran only the tests its own changes reach. Name each path the project changed that no issue's targeted gate covered, when the full gate will not cover it either (a test that does not exist).
+3. **What no test covers.** Each issue ran only the tests its own changes reach. Name each path the project changed that no test covers: no issue's targeted gate ran one for it, and the full gate has none either.
 
 Read the list of issue PRs the header gives, and the merge commit of each, to tell one issue's change from another's.
 
