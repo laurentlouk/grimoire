@@ -944,7 +944,7 @@ without the key runs exactly as above.
 | A failed issue PR | its targeted gate or a check failed: `ISSUE_PR_FAILED`, a code failure the replanner sees; not merged within `mergeWaitMin`, a conflict or an error: `MERGE_CONFLICT`, as before. The lane, its branch and the PR stay: a retry of the task resumes them |
 | Ships | as before: the push is a no-op, origin already holds the merge; the draft final PR lists each task with its issue PR |
 | Final wave | `base-merge:<repo>` (`briefs/base-merge.md`) first merges the base into the run branch and pushes it; one it cannot merge ends the slot `SHIP_FAILED`, for a person. Then the sweep, with the `merged-tree` guard beside the repo's lenses, the full gate and the final PR, as before. Its closing lines take `Closes <KEY>` for every issue |
-| Auto-merge | the final PR follows `autoMerge`, with a merge commit |
+| Auto-merge | the final PR follows `autoMerge`, with a merge commit, and only while no PR into the project branch is open: the step lists them (fail closed), waits for the required checks within its deadline, lists them again right before, and merges at once or not at all (`step=open-prs`, `step=pending`). An issue PR left open never keeps a queued merge |
 | Resume | a landed task is found as before (the state marker, the checkpoint). One whose issue PR merged after the run stopped is redone in its lane, finds its work already there, and its issue PR step finds the merge: nothing lands twice |
 
 The forge has to allow it: CI and required checks on `project/**`, merge commits and auto-merge,

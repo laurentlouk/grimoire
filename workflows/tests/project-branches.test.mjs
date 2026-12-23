@@ -71,6 +71,7 @@ const withStatus = (inner) => (label, p, o, calls) => (/^status#\d+$/.test(label
   ok(pr.includes('exit 2 (no such branch) → cut it') && pr.includes('another non-zero exit → ERROR'), 'only a missing branch is cut; a failed read is an error')
   ok(pr.includes(`Take the lane tip's full SHA: \`git -C repositories/api/.worktrees/api--proj-1 rev-parse ${heads['PROJ-1']}\`. Queue the merge: \`gh pr merge <url> --auto --merge --match-head-commit <that SHA>\``) && pr.includes('30 minutes at most'), 'its merge is queued with a merge commit, on the reviewed head in full, within mergeWaitMin')
   ok(pr.includes('merge --ff-only origin/project/proj-700'), "the checkout's run branch is fast-forwarded to origin's")
+  ok(pr.includes('`gh pr merge <url> --disable-auto` first, so a PR left open never merges by itself'), 'a queued merge is cancelled before any return but MERGED')
   eq(calls.find((c) => c.label === 'issue-pr:PROJ-1').opts.model, 'sonnet', 'the step runs on sonnet')
 
   const bi = labels.indexOf('base-merge:api')

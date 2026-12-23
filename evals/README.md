@@ -29,7 +29,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | graph | 8 | 1 | 3 | 4 |
 | help | 3 | 1 | 1 | 1 |
 | implement | 12 | 1 | 1 | 10 |
-| land | 7 | 1 | 1 | 5 |
+| land | 8 | 1 | 1 | 6 |
 | launch-agent | 5 | 1 | 1 | 3 |
 | logs | 7 | 1 | 1 | 5 |
 | manager | 11 | 1 | 1 | 9 |

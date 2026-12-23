@@ -115,6 +115,8 @@ if (rd('faillist') && op === 'pr list') { log('list-failed'); process.stderr.wri
 const url = rd('url').trim()
 const delay = Number(rd('delay', '0'))
 if (delay && (op === 'pr edit' || op === 'pr ready')) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay) }
+// the PRs open into a base (\`baseprs\`, JSON of {number}, default none): a project branch's final merge checks them
+if (op === 'pr list' && opt('--base') && !opt('--head')) { log('list-base ' + opt('--base')); const r = spawnSync('jq', ['-r', opt('--jq') || '.'], { input: rd('baseprs', '[]'), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0) }
 if (op === 'pr list') { const h = opt('--head'), head = rd('head').trim(); if (url && rd('state', 'OPEN').trim() === 'OPEN' && !(h && head && h !== head)) process.stdout.write(url + '\\n'); process.exit(0) }
 if (op === 'pr create') { wr('url', 'https://github.com/x/y/pull/9'); wr('head', opt('--head') || ''); wr('draft', a.includes('--draft') ? 'true' : 'false'); wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('create'); process.stdout.write('https://github.com/x/y/pull/9\\n'); process.exit(0) }
 if (op === 'pr edit') { wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('edit'); process.exit(0) }

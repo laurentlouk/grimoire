@@ -30,7 +30,7 @@ main ─────────────────────────
    - Then the full gate and every local gate that applies to the cumulative diff.
    - A guard review covers the merged tree: each issue's tests proved only that issue's own premise.
    - It merges with a merge commit, so each issue's merge stays on the base and can be reverted on its own.
-4. **Deploy stays at the base's merge.** A project reaches production as one merge.
+4. **Deploy stays at the base's merge.** A project reaches production as one merge. A host that builds a preview per branch builds one for each push to `project/**`, which is harmless: production still deploys from the base alone.
 
 A head branch of an issue PR never starts with the project prefix: a rule on `project/**` would apply to it as well.
 
@@ -39,6 +39,25 @@ A head branch of an issue PR never starts with the project prefix: a rule on `pr
 - **An issue PR** merges by `gh pr merge <url> --auto --merge` once its review has passed. GitHub merges it when the project branch's required checks pass. Turning on `branchModel: "project"` is the opt-in for these merges: they go into the project branch, never the base, and nothing deploys from it.
 - **The final PR** into the base merges as any PR does. A person merges it, unless the repository opts into auto-merge (`autoMerge: "all"`, `review`'s "Auto-merge, opt-in per repository").
 - **Both merge with a merge commit,** whatever `mergeMethod` says. A squash would erase the issue merges a revert needs.
+
+## Before a final PR merges: no PR into the project branch is open
+
+**A final PR merges only while no PR into its project branch is open.** Merge or close each one first, then check again right before the merge:
+
+```bash
+gh pr list --base <project branch> --state open
+```
+
+It must print nothing. The reason:
+
+- A repository with `delete_branch_on_merge` deletes the project branch when its final PR merges.
+- GitHub then moves every PR still open into that branch onto the base.
+- An issue PR whose merge was queued would merge into the base on its own, without the full gate.
+
+Two more rules follow from it:
+
+- **An issue PR left open never keeps a queued merge.** Whoever gives up waiting on one cancels its merge: `gh pr merge <url> --disable-auto`.
+- **A final PR merges at once, or not at all.** A merge left queued runs later, with no one to check the project branch again. Queue `--auto` only when GitHub merges it on the spot, every required check passed, and cancel it otherwise.
 
 ## When to use it, and when to go straight to the base
 

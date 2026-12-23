@@ -13,9 +13,15 @@
   4. pushes the lane and opens its PR into the run branch, `Part of <KEY>`, never a closing keyword;
   5. waits for its checks, queues `gh pr merge --auto --merge` pinned to the reviewed head, and waits for the merge, within `mergeWaitMin` (30 minutes by default). A lane with no reviewed head SHA opens no PR;
   6. fast-forwards the checkout's run branch to origin's. The landed head is the merge commit.
-- **A failed issue PR:** a targeted gate or a check that failed is `ISSUE_PR_FAILED`, a code failure the replanner sees with the PR. One not merged in time, or conflicting, is `MERGE_CONFLICT`, as before. The lane, its branch and the PR stay, and a retry resumes them.
+- **A failed issue PR:** a targeted gate or a check that failed is `ISSUE_PR_FAILED`, a code failure the replanner sees with the PR. One not merged in time, or conflicting, is `MERGE_CONFLICT`, as before. The lane, its branch and the PR stay, and a retry resumes them. Once a merge is queued, any return but merged cancels it first (`gh pr merge --disable-auto`), so a PR left open never merges by itself.
 - **The final wave:** `base-merge:<repo>` (`workflows/briefs/base-merge.md`) first merges the base into the project branch and pushes it. A merge it cannot make ends the slot `SHIP_FAILED`, for a person. Then come the sweep, with the merged-tree guard beside the repository's lenses, the full gate and the final PR, as before.
 - **The final PR closes every issue** with the closing keyword (`Closes <KEY>`), whatever the tracker, and names each issue PR. It merges with a merge commit: `mergeMethod` is read as `merge`, with a warning for any other.
+- **A final PR merges only while no PR into its project branch is open** (`workflows/project-branches.md`, "Before a final PR merges"). With `delete_branch_on_merge`, its merge deletes the project branch, and GitHub moves every PR still open into it onto the base, a queued merge with it. So under `autoMerge: "all"`, the end-of-run merge of a project branch's final PR:
+  1. stops while any PR into the project branch is open, or when it cannot list them (`step=open-prs`, the PRs named);
+  2. waits for the required checks within its deadline, then lists the open PRs again, right before the merge;
+  3. merges at once or not at all. A merge GitHub would only queue is cancelled (`step=pending`), since nothing would check the branch again before it ran.
+
+  `land` and `review` state the same precondition, and `land` checks it before it hands over a final PR's merge.
 - **Tracker states:** an issue moves to in review when its issue PR merges into the project branch, never to done. Done comes with the final PR's merge. The status brief puts back in review an issue the tracker's own automation moved to done.
 - **`orchestrate`** checks a project-branch repository's forge before an execute run: required checks on the project branch, auto-merge and merge commits allowed, and pushes for the run's identity. It says each task lands as its own issue PR, and the repository gets one final PR.
 - **The logs and the cost report** know the two new steps: `/grimoire:logs` shows a lane's issue PR and the base merge, and the cost report books `issue-pr` and `base-merge` as engine steps, never as review lenses.
@@ -26,11 +32,23 @@
 { "name": "api", "branchModel": "project", "gate": { "run": "make e2e", "targeted": { "run": "make test-affected" } } }
 ```
 
-Optional: `runBranchPrefix` and `mergeWaitMin`. `/grimoire:orchestrate` checks the forge before an execute run, beside signing and push, and launches once it is ready. The forge needs CI and required checks on `project/**`, merge commits and auto-merge allowed, no up-to-date rule there, and pushes to the project branch for the identity the loop runs as (`workflows/project-branches.md`, "What the forge needs"). Check the tracker's GitHub automation per target branch too.
+Optional: `runBranchPrefix` and `mergeWaitMin`. `/grimoire:orchestrate` checks the forge before an execute run, beside signing and push, and launches once it is ready.
+
+What the project around it has to match (`workflows/project-branches.md`):
+
+- **The forge (rulesets, CI):**
+  - CI on every PR into `project/**`, and the base's required checks required on `project/**` too;
+  - merge commits and auto-merge allowed, and no "up to date before merging" rule on `project/**`;
+  - a bypass for the identity the loop runs as. It pushes the project branch directly three times: when it cuts it, when it merges the base in before the final review, and for the final review's fixes.
+  - Issue PR heads are `issue/<key>/<task>`. They never start with `project/`, so a rule on `refs/heads/project/**` does not catch them.
+- **Gate hooks:** the targeted gate runs in the lane's worktree. Then `gh pr create --base project/<key> --head issue/<key>/<task>` runs from that same worktree, so a hook that reads the PR's base sees the project branch and the lane's stamp. The full gate runs once, in the final slot, before the final PR is marked ready.
+- **The tracker:** an issue PR's title is `[<KEY>] <title>`, and its body says `Part of <KEY>`. A tracker that closes issues when a linked PR merges needs a rule per target branch: on Linear, a branch-specific rule for `^project/`, set to a started state or no action. The final PR closes every issue with `Closes <KEY>`.
+- **Deploys:** nothing changes. A host that builds a preview per branch builds one for each push to `project/**`; production still deploys from the base alone.
+- **Merging a final PR by hand:** only while `gh pr list --base <project branch> --state open` prints nothing, checked right before the merge, with `--merge`.
 
 **Off by default.** A repository without `branchModel` runs exactly as before. Four runs without it (a lone task, two parallel lanes under a gate, a chain over two repositories with the tracker on, a merge conflict and its replan) give the same prompts, schemas and results on this engine and on 0.134.0's, dispatch for dispatch.
 
-Tests: `workflows/tests/project-branches.test.mjs`, 78 checks:
+Tests: `workflows/tests/project-branches.test.mjs`, 79 checks:
 
 - off by default, and a project repository beside one that is not;
 - a two-task project end to end: lanes, issue PRs, the base merge, the guard, the full gate, the final PR's closing lines, the tracker moves;
@@ -45,9 +63,9 @@ Tests: `workflows/tests/project-branches.test.mjs`, 78 checks:
 - the prefix (without its slash, unusable, one that would hold the lane), an explicit branch, a squash refused, an unknown model, a task with no ticket;
 - the two briefs.
 
-`scripts/economy/economy.test.mjs` books both new steps as engine steps.
+`scripts/economy/economy.test.mjs` books both new steps as engine steps. `workflows/tests/auto-merge-0960.test.mjs` runs the final PR's merge script for real, in bash, zsh and dash, against a fake gh: PRs still open into the project branch, a list it cannot read, checks still pending after the wait, a merge GitHub would only queue (cancelled), and a merge at once with the open PRs checked twice.
 
-Evals: `orchestrate` 20.
+Evals: `orchestrate` 20, `land` 8.
 
 ## 0.134.0 — Project branches: small PRs per issue, one final PR with the full gate
 

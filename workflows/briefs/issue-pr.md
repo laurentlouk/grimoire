@@ -29,6 +29,7 @@ Issue PRs are serialized per repo, and implementers work in their own worktrees,
    - `gh` refuses `--auto` because auto-merge is off in the repository's settings → return **NOT_MERGED**, naming that setting.
    - Then wait until the PR reads `MERGED` (`gh pr view <url> --json state,mergeStateStatus`).
    - Past the header's limit for this step, it has not merged → return **NOT_MERGED** with its `mergeStateStatus` and what it still waits for (a review, a check, the base's rules). The PR stays open: a retry of the task resumes it.
+   - **Once the merge is queued, cancel it before any return but MERGED:** `gh pr merge <url> --disable-auto`. A PR left open must never merge by itself. When the project's final PR merges, the project branch is deleted, GitHub moves every PR still open into it onto the base, and a queued merge would follow it there.
    - GitHub reports it conflicting with the run branch → return **CONFLICT** with the paths.
 6. **Fast-forward the run branch** of the shared checkout to origin's, as the header gives it. A fast-forward that is refused means the checkout's run branch holds commits origin lacks: return **ERROR** with what git said. Never merge, rebase or reset it.
 7. **Clean up, then return.** Remove the lane's worktree and local branch, as the header gives it. Return **MERGED** with `headSha` and the PR's URL. `headSha` is required: a landing without it is never shipped.
@@ -38,7 +39,7 @@ Issue PRs are serialized per repo, and implementers work in their own worktrees,
 - **Never resolve a conflict, and never edit a file.** This diff passed review as it is. Rewriting it here would ship unreviewed code.
 - **Never merge the PR by hand,** with a squash, or around a failing check. The merge is GitHub's, with a merge commit, once the checks pass.
 - **Never push the run branch** except to cut it in step 1. The issue PR's merge is what moves it.
-- **Leave everything in place on any return but MERGED:** the lane's worktree, its branch and the PR. A retry of the same task resumes them.
+- **Leave everything in place on any return but MERGED:** the lane's worktree, its branch and the PR, its queued merge cancelled. A retry of the same task resumes them.
 - **Never babysit a command.** Wait in chunks of at most 4 minutes, never in a loop with no end.
 
 ## What to return

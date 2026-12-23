@@ -243,7 +243,7 @@ It is off when absent or `false`. `setup` asks the user, and never turns it on b
 
 A project-branch repository (`branchModel: "project"`) is opted in for one more kind of PR: its issue PRs into the project branch. They never reach the base. Its final PR into the base follows `autoMerge` like any PR.
 
-Under it, queue the merge with `gh pr merge <url> --auto --<method>`, the repo's `mergeMethod` (`squash` by default). A project-branch repository's PRs always take `--merge`: a squash would erase the issue merges a revert needs. Queue it only when all of these hold:
+Under it, queue the merge with `gh pr merge <url> --auto --<method>`, the repo's `mergeMethod` (`squash` by default). A project-branch repository's PRs always take `--merge`: a squash would erase the issue merges a revert needs. A project branch's final PR also needs no PR into its project branch open, checked right before, and it merges at once or is not queued (`workflows/project-branches.md`, "Before a final PR merges"). Queue it only when all of these hold:
 
 - the review passed with no blocker or major left;
 - every thread is resolved;
