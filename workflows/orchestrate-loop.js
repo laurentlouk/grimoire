@@ -7912,6 +7912,7 @@ const issueRefOf = (d) => {
   const r = String(trackerRefOf(d)), id = String(d.id || '')
   return /^\d+$/.test(r) && /^(?:[\w.-]+\/[\w.-]+)?#\d+$/.test(id) && id.endsWith(`#${r}`) ? id : r
 }
+const refIn = (d, repo) => (isProject(repo) ? issueRefOf(d) : trackerRefOf(d)) // a repo's ref of a landed task, in its PR
 // GitHub/GitLab issue refs get the closing keyword (one per line); a Jira or Linear key stands alone.
 // A project branch's final PR closes every issue it carries with the keyword, whatever the tracker.
 const closingRef = (ref, repo) => (/^([\w.-]+\/[\w.-]+)?#\d+$/.test(ref) || (repo && isProject(repo)) ? `Closes ${ref}` : ref)
@@ -7965,7 +7966,7 @@ function landedLines(repo, withSummary, pushed = null) {
     .map((d) => {
       const title = titleById.get(d.id) || ''
       const local = !!pushed && !pushed.has(d.id)
-      const ref = isProject(repo) ? issueRefOf(d) : trackerRefOf(d)
+      const ref = refIn(d, repo)
       return `- ${local ? ref : closingRef(ref, str(d.ticket) && d.ticket !== 'NO_TICKET' ? repo : null)}${title ? ` — ${unclose(trim(maskText(title, 'pr.body', { task: d.id, repo }), 100))}` : ''} · ${d.headSha ? `\`${shortSha(d.headSha)}\`` : 'head SHA not reported'} · passed spec and quality review${d.issuePr ? ` · ${d.issuePr}` : ''}${local ? ' · **landed locally, not yet pushed**' : ''}${withSummary && d.summary ? `\n  ${unclose(trim(maskText(d.summary, 'pr.body', { task: d.id, repo }), 240))}` : ''}`
     })
 }
@@ -8128,7 +8129,7 @@ function pushFailedNote(repo, head) {
   const local = doneTasks.filter((d) => d.repo === repo && !st.pushedIds.has(d.id))
   const text = [
     `⚠ **The grimoire loop could not push \`${shortSha(head)}\` to \`${runBranchFor(repo)}\`.** ${remoteAt(repo)}, and this description still shows what it holds. Landed on this machine only, until a push succeeds (the next landing, the terminal slot or a halt):`,
-    ...local.map((d) => `- ${trackerRefOf(d)}${titleById.get(d.id) ? ` — ${trim(maskText(titleById.get(d.id), 'pr.comment', { task: d.id, repo }), 100)}` : ''} · ${d.headSha ? `\`${shortSha(d.headSha)}\`` : 'head SHA not reported'}`),
+    ...local.map((d) => `- ${refIn(d, repo)}${titleById.get(d.id) ? ` — ${trim(maskText(titleById.get(d.id), 'pr.comment', { task: d.id, repo }), 100)}` : ''} · ${d.headSha ? `\`${shortSha(d.headSha)}\`` : 'head SHA not reported'}`),
     '',
   ].join('\n')
   return defang(scrubPaths(maskText(text, 'pr.comment', { repo })))
@@ -8859,7 +8860,7 @@ async function terminalSlot(repo) {
   if (terminal.verdict !== 'PASS')
     return { id: ft.id, repo, gateStep: true, status: 'TERMINAL_REVIEW_FAILED', review: terminal, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   const gateCfg = gateOf(repo)
-  const pseudo = { id: `${repo}:gate`, ticket: isProject(repo) ? String(PROJECT_KEY) : repoRef[repo].ticket, branch: repoRef[repo].branch, repo } // a project branch's final PR is the project's
+  const pseudo = { id: `${repo}:gate`, ticket: isProject(repo) ? trim(defang(String(PROJECT_KEY).replace(/\s+/g, ' ').trim()), 64) : repoRef[repo].ticket, branch: repoRef[repo].branch, repo } // a project branch's final PR is the project's
   // decided AFTER the sweep: a sweep fix can pull in a matching path (recordTouched runs
   // inside the fix rung) and the gate condition must see it
   const hits = gateHits(repo)
@@ -8870,7 +8871,7 @@ async function terminalSlot(repo) {
     .filter((d) => d.repo === repo)
     .map((d) => {
       const t = hydratedById.get(d.id) || {}
-      return { id: d.id, ticket: t.ticket || d.ticket || d.id, title: titleById.get(d.id) || '', summary: d.summary || '', ...(d.issuePr ? { issuePr: d.issuePr } : {}) }
+      return { id: d.id, ticket: isProject(repo) ? issueRefOf({ id: d.id, ticket: t.ticket || d.ticket }) : t.ticket || d.ticket || d.id, title: titleById.get(d.id) || '', summary: d.summary || '', ...(d.issuePr ? { issuePr: d.issuePr } : {}) }
     })
   // A ship still pushing this branch finishes first: two pushes of one branch never race. The gate
   // then marks the draft PR ready (or opens the PR, under deliver: 'end'), keeping the state marker.

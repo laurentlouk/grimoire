@@ -15,7 +15,16 @@ It showed two defects:
 
 And one rule, from the forge's side: **an account that bypasses the rules can merge with a method the forge forbids.** An organization admin's `gh pr merge --auto --squash` was accepted against a ruleset's allowed merge methods. So the merge commit rests on the loop's own `--merge`, which it already passes for every PR into `project/**` and every final PR: `workflows/project-branches.md` says so now.
 
-Tests: `workflows/tests/project-branches.test.mjs`, 83 checks, with a GitHub issue whose ticket came back bare, the same task in a repository that is not a project branch, and the final PR's title tag.
+The project's key in the title tag is kept to one line of at most 64 characters: a project text with no key is its whole wording. The push-failure note and the gate's list of landed tasks show the same refs as the closing lines.
+
+Tests: `workflows/tests/project-branches.test.mjs`, 89 checks. They cover:
+
+- a GitHub issue whose ticket came back bare;
+- an `owner/repo#N` issue with a bare ticket;
+- a tracker key, left as it is;
+- digits beside an id that is no issue number, left alone;
+- the same task in a repository that is not a project branch;
+- the final PR's tag for a key, an `owner/repo#N` project, and a project with no key.
 
 ## 0.135.0 — The build loop's project-branch mode: one issue PR per task, the full gate once
 

@@ -250,6 +250,27 @@ const withStatus = (inner) => (label, p, o, calls) => (/^status#\d+$/.test(label
   const { calls: c2 } = await run('P18b · the same task in a repo that is not a project branch: as before', tasks, happy, { args: { ...QUIET, builtinEnvChecks: false } })
   const d2 = heredocs((c2.filter((c) => /^ship:/.test(c.label)).pop() || {}).prompt || '').find((h) => /### Landed/.test(h)) || ''
   ok(/^- 89 — /m.test(d2), 'a direct repo keeps its line as it was')
+  ok(!c2.some((c) => /^issue-pr:/.test(c.label)), 'and opens no issue PR')
+}
+
+{
+  const tasks = [T('acme/site#12', { ticket: '12', files: ['src/a.ts — a'] }), T('LIN-5', { files: ['src/b.ts — b'] }), T('PROJ-96', { ticket: '96', files: ['src/c.ts — c'] })]
+  const m = { 'base-merge:api': { status: 'MERGED', headSha: 'c333333' } }
+  for (const [i, t] of tasks.entries()) { m[`impl:${t.id}`] = impl(`a${i}a${i}a${i}a`); m[`issue-pr:${t.id}`] = { status: 'MERGED', headSha: `b${i}b${i}b${i}b`, prUrl: PR(20 + i) } }
+  const { prompt } = await run('P18c · other refs: owner/repo#N with a bare ticket, a tracker key, digits beside an id that is no issue number', tasks, by(m), { args: { ...ARGS, trackerStatus: false } })
+  ok(prompt('issue-pr:acme/site#12').includes('`Part of acme/site#12`'), 'acme/site#12 with ticket 12 → Part of acme/site#12')
+  ok(prompt('issue-pr:LIN-5').includes('`Part of LIN-5`'), 'a tracker key stays as it is')
+  ok(prompt('issue-pr:PROJ-96').includes('`Part of 96`'), 'a bare 96 beside the id PROJ-96 is left alone: nothing says it is a GitHub issue')
+}
+
+{
+  const { prompt } = await run("P19 · the final PR's tag: an owner/repo#N project, and a project with no key, kept to one line", [T('PROJ-1')], respond(), { args: { ...ARGS, trackerStatus: false, project: 'acme/site#40' } })
+  ok(prompt('gate:api').includes('(PR title tag [acme/site#40])'), 'tagged [acme/site#40]')
+  const long = 'Add the dark mode\nacross every screen of the app, from the settings page to the onboarding flow and the empty states'
+  const { prompt: p2 } = await run('P19b · …a project with no key', [T('PROJ-1')], respond(), { args: { ...ARGS, trackerStatus: false, project: long } })
+  const line = p2('gate:api').split('\n').find((l) => l.startsWith('- Repo: ')) || ''
+  const tag = (/\(PR title tag \[([^\]]*)\]\)/.exec(line) || [])[1] || ''
+  ok(tag.startsWith('Add the dark mode across every screen') && tag.length <= 64 && line.includes(`ticket ${tag} (PR title tag [${tag}])`), `the tag and the ticket: one line, at most 64 characters (${tag.length}: ${tag})`)
 }
 
 {
