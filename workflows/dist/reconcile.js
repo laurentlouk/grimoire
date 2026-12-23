@@ -91,21 +91,22 @@ Run nothing else for this section, fix nothing, and never touch a branch yoursel
 
 \`\`\`bash
 ${rootCd ? `${rootCd}\n` : ''}(
-RO=${readOnly ? 1 : 0}; BASE=${shq(base)}; CAP=${MARKER_TASK_CAP}; DL=\${GRIMOIRE_RECONCILE_DEADLINE:-${RECONCILE_DEADLINE_SEC}}
-case "$DL" in ''|*[!0-9]*) DL=${RECONCILE_DEADLINE_SEC} ;; esac
+RO=${readOnly ? 1 : 0}; BASE=${shq(base)}; CAP=${MARKER_TASK_CAP}; DL=\${GRIMOIRE_RECONCILE_DEADLINE:-${RECONCILE_DEADLINE_SEC}}; ST=\${GRIMOIRE_RECONCILE_STEP:-${RECONCILE_STEP_SEC}}
+case "$DL" in ''|*[!0-9]*) DL=${RECONCILE_DEADLINE_SEC} ;; esac; case "$ST" in ''|*[!0-9]*) ST=${RECONCILE_STEP_SEC} ;; esac
 GIT_TERMINAL_PROMPT=0; GH_PROMPT_DISABLED=1; export GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED
 TAB=$(printf '\\t'); SEEN=' '
 now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; echo "$_n"; }
 T0=$(now)
 late() { [ $(( $(now) - T0 )) -ge "$DL" ]; }
 if command -v perl >/dev/null 2>&1; then TO=perl; elif command -v timeout >/dev/null 2>&1; then TO=timeout; elif command -v gtimeout >/dev/null 2>&1; then TO=gtimeout; else TO=; echo "WARN no perl, timeout or gtimeout here: each fetch and gh call runs in the background and is killed at its time limit"; fi
-to() { _s=$(( DL - $(now) + T0 )); [ "$_s" -gt ${RECONCILE_STEP_SEC} ] && _s=${RECONCILE_STEP_SEC}; [ "$_s" -lt 1 ] && _s=1; case "$TO" in perl) ${perlGroupTo} "$_s" "$@" ;; timeout|gtimeout) "$TO" "$_s" "$@" ;; *) bgto "$_s" "$@" ;; esac; }
+to() { _s=$(( DL - $(now) + T0 )); [ "$_s" -gt "$ST" ] && _s=$ST; [ "$_s" -lt 1 ] && _s=1; case "$TO" in perl) ${perlGroupTo} "$_s" "$@" ;; timeout|gtimeout) "$TO" "$_s" "$@" ;; *) bgto "$_s" "$@" ;; esac; }
 tk() { for _c in $(pgrep -P "$1" 2>/dev/null); do tk "$_c" "$2"; done; kill -"$2" "$1" 2>/dev/null; }
 bgto() { # <seconds> <command…>, with no perl or timeout: in the background, its own process group where job control allows (set -m), killed at the limit with that group (else its process tree), so no fetch or git-remote-http outlives it
+# the limit is read from the clock: on a loaded machine each 1-s nap takes longer, and counting naps stretched it past the deadline. With no clock (now gives 0), the naps are counted
 _b=$1; shift; (set -m) 2>/dev/null && set -m 2>/dev/null
-"$@" </dev/null & _p=$!; _w=0
+_e=$(( $(now) + _b )); "$@" </dev/null & _p=$!; _w=0
 while kill -0 "$_p" 2>/dev/null; do
-  if [ "$_w" -ge "$_b" ]; then kill -TERM -- -"$_p" 2>/dev/null || tk "$_p" TERM; sleep 1; kill -KILL -- -"$_p" 2>/dev/null || tk "$_p" KILL; wait "$_p" 2>/dev/null; return 142; fi
+  if [ "$(now)" -ge "$_e" ] || { [ "$_e" -eq "$_b" ] && [ "$_w" -ge "$_b" ]; }; then kill -TERM -- -"$_p" 2>/dev/null || tk "$_p" TERM; sleep 1; kill -KILL -- -"$_p" 2>/dev/null || tk "$_p" KILL; wait "$_p" 2>/dev/null; return 142; fi
   sleep 1; _w=$((_w + 1))
 done
 wait "$_p"
@@ -268,4 +269,4 @@ function main(input) {
 }
 
 return main(args)
-// grimoire build · sha256 ff5078b7746f39a4b38564b6c9bc135b9014bf76982929c3bc5dc83969a1748c · body 1677d90114d8a7565d88551decad1a812f910fb3c807e4daf5900f1e0e7e6dba · from src/workflows/stages/reconcile/contract.ts src/workflows/stages/reconcile/shell.ts src/workflows/stages/reconcile/jq.ts src/workflows/stages/reconcile/script.ts src/workflows/stages/reconcile/main.ts · do not edit: npm run build
+// grimoire build · sha256 3213d9c7c7aec2953737aa50f41eb9153b65666ba124e511bb12b51213546f88 · body 0cc2240581d6bb75122d412060103949b0fa1d4655266fc623dce0df3fa8b984 · from src/workflows/stages/reconcile/contract.ts src/workflows/stages/reconcile/shell.ts src/workflows/stages/reconcile/jq.ts src/workflows/stages/reconcile/script.ts src/workflows/stages/reconcile/main.ts · do not edit: npm run build

@@ -2189,6 +2189,7 @@ function shipPrompt(repo, plan) {
   const H = [
     'set -u',
     `DL=\${GRIMOIRE_SHIP_DEADLINE:-${SHIP_DEADLINE_SEC}}; case "$DL" in ''|*[!0-9]*) DL=${SHIP_DEADLINE_SEC} ;; esac; LW=\${GRIMOIRE_SHIP_LOCK_WAIT:-${SHIP_LOCK_WAIT_SEC}}; case "$LW" in ''|*[!0-9]*) LW=${SHIP_LOCK_WAIT_SEC} ;; esac`,
+    ...(plan.push ? [`PT=\${GRIMOIRE_SHIP_PUSH:-${SHIP_PUSH_SEC}}; case "$PT" in ''|*[!0-9]*) PT=${SHIP_PUSH_SEC} ;; esac; [ "$PT" -ge 1 ] || PT=${SHIP_PUSH_SEC}`] : []),
     'GIT_TERMINAL_PROMPT=0; GH_PROMPT_DISABLED=1; export GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED',
     SHIP_HELPERS,
   ]
@@ -2248,13 +2249,13 @@ function shipPrompt(repo, plan) {
             ...(record ? deltaRecord(plan.delta) : []),
             `XH=$(git -C "$W" rev-parse HEAD 2>/dev/null); [ -n "$XH" ] || XH=${h}`,
             `if [ -n "$R" ] && { [ "$R" = "$XH" ] || git -C "$P" merge-base --is-ancestor "$XH" "$R" 2>/dev/null; }; then echo "PUSH ok=1 remote=${h} already=1"`,
-            `elif GIT_TERMINAL_PROMPT=0 to ${SHIP_PUSH_SEC} git -C "$W" push origin "$XH":refs/heads/${branch} >"$O" 2>&1; then echo "PUSH ok=1 remote=$(git -C "$W" rev-parse ${h})"`,
+            `elif GIT_TERMINAL_PROMPT=0 to "$PT" git -C "$W" push origin "$XH":refs/heads/${branch} >"$O" 2>&1; then echo "PUSH ok=1 remote=$(git -C "$W" rev-parse ${h})"`,
             `else RC=$?; HK=0; grep -qiE 'pre-push|hook declined' "$O" && HK=1; echo "PUSH ok=0 hook=$HK exit=$RC"; tail -n 5 "$O"; PUSHOK=0${record ? '; [ "$DS" = ok ] && { echo "DELTA bad step=push: the run branch did not take the push" >"$DO"; DS=bad; }' : ''}; fi`,
             '  fi',
           ]
         : [
             `  elif [ -n "$R" ] && { case "$R" in ${h}*) true ;; *) git -C "$P" merge-base --is-ancestor ${h} "$R" 2>/dev/null ;; esac; }; then echo "PUSH ok=1 remote=${h} already=1"`,
-            `  elif GIT_TERMINAL_PROMPT=0 to ${SHIP_PUSH_SEC} git -C "$W" push origin ${h}:refs/heads/${branch} >"$O" 2>&1; then echo "PUSH ok=1 remote=$(git -C "$W" rev-parse ${h})"`,
+            `  elif GIT_TERMINAL_PROMPT=0 to "$PT" git -C "$W" push origin ${h}:refs/heads/${branch} >"$O" 2>&1; then echo "PUSH ok=1 remote=$(git -C "$W" rev-parse ${h})"`,
             `  else RC=$?; HK=0; grep -qiE 'pre-push|hook declined' "$O" && HK=1; echo "PUSH ok=0 hook=$HK exit=$RC"; tail -n 5 "$O"; PUSHOK=0; fi`,
           ]),
       'fi',
@@ -7894,4 +7895,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 8d2e87ae18b41d9c942053ce56adb17e17961ce6f8608fb4318d2c9f9f5f4749 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 4b8d5e46b50b33c835cf6bdd9302155ce7c97f5d5157da544420de7dc78a81ee · do not edit: scripts/build-engine.mjs

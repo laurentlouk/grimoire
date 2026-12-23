@@ -351,7 +351,7 @@ for (const SHELL of SHELLS) {
   await run('  (the ship script of a landing, for the lock scenarios)', [T('PROJ-1')], by({ 'impl:PROJ-1': impl(c1.slice(0, 7)), 'ship:api#1': (p) => { got.land = p; return { pushed: false, failedStep: 'push' } } }), { args: { ...QUIET, repos: realRepo(X0.W), builtinEnvChecks: false } })
   X0.done()
   const land = scriptOf(got.land)
-  ok(/to 480 git -C "\$W" push origin/.test(land) && !/to 900\b/.test(land) && /GRIMOIRE_SHIP_DEADLINE:-540/.test(land), 'L0 · the push is bounded at 480 s, the script at 540 s — both under the ship\'s 12-min hard limit and the Bash tool\'s 600 s')
+  ok(/to "\$PT" git -C "\$W" push origin/.test(land) && /PT=\$\{GRIMOIRE_SHIP_PUSH:-480\}/.test(land) && !/to 900\b/.test(land) && /GRIMOIRE_SHIP_DEADLINE:-540/.test(land), 'L0 · the push is bounded at 480 s, the script at 540 s — both under the ship\'s 12-min hard limit and the Bash tool\'s 600 s')
   ok(got.land.includes("with the Bash tool's timeout at its maximum (600000 ms)"), 'the ship agent is told to give the Bash call its maximum timeout')
   await eachShellAtOnce((SHELL) => `L1 · [${SHELL}] the ship lock`, async (SHELL, { ok, eq }) => {
     const X = sandbox()
@@ -431,20 +431,46 @@ for (const SHELL of SHELLS) {
   X.done()
 }
 {
-  const L4 = (SHELL) => `L4 · [${SHELL}] a pre-push hook that hangs: the script stops at its own deadline, the hook killed with the push`
+  // The push's own limit is the test's (GRIMOIRE_SHIP_PUSH, 2 s here) and the script keeps its 540-s
+  // deadline, so the steps before the push never run out of time on a loaded machine. A 4-s deadline did
+  // this job before, and lost it under load: the setup spent it, and the remote check read "not run".
+  // The hook sleeps a number of its own, so the check that it died with the push finds only it
+  const L4 = (SHELL) => `L4 · [${SHELL}] a pre-push hook that hangs: the push stops at its own limit, the hook killed with it`
   await eachShellAtOnce(L4, async (SHELL, { ok }) => {
     const X = sandbox()
     const c1 = X.commit('c1')
+    const nap = 6073 + SHELLS.indexOf(SHELL)
+    const hookLeft = () => spawnSync('pgrep', ['-f', `sleep ${nap}$`], { encoding: 'utf8' }).stdout.trim()
     mkdirSync(join(X.T0, 'hooks'))
-    writeFileSync(join(X.T0, 'hooks', 'pre-push'), '#!/bin/sh\nsleep 30\nexit 0\n')
+    writeFileSync(join(X.T0, 'hooks', 'pre-push'), `#!/bin/sh\nsleep ${nap}\nexit 0\n`)
     chmodSync(join(X.T0, 'hooks', 'pre-push'), 0o755)
     X.sh(`git config core.hooksPath ${JSON.stringify(join(X.T0, 'hooks'))}`, X.W)
     let out = '', ms = 0, shipped = null
+    const hang = setTimeout(() => spawnSync('pkill', ['-f', `sleep ${nap}$`]), 120000) // a hang guard only: a hook it kills fails the push as hook=1
     await run(L4(SHELL), [T('PROJ-1')],
-      by({ 'impl:PROJ-1': impl(c1.slice(0, 7)), 'ship:api#1': (p) => (shipped = X.run(SHELL, scriptOf(p), { GRIMOIRE_SHIP_DEADLINE: '4' }).then((r) => { out = r.out; ms = r.ms; return receipt(out) })) }), { args: { ...QUIET, repos: realRepo(X.W), builtinEnvChecks: false }, header: false })
+      by({ 'impl:PROJ-1': impl(c1.slice(0, 7)), 'ship:api#1': (p) => (shipped = X.run(SHELL, scriptOf(p), { GRIMOIRE_SHIP_PUSH: '2' }).then((r) => { out = r.out; ms = r.ms; return receipt(out) })) }), { args: { ...QUIET, repos: realRepo(X.W), builtinEnvChecks: false }, header: false })
     await shipped
-    ok(ms < 15000 && /^PUSH ok=0 hook=0 exit=142$/m.test(out), `returned in ${ms} ms with PUSH ok=0 exit=142`)
+    clearTimeout(hang)
+    ok(/^PUSH ok=0 hook=0 exit=142$/m.test(out), `the push was cut at its limit: PUSH ok=0 exit=142 (${ms} ms)`)
+    ok(!hookLeft(), 'the hook was killed with it: nothing left running')
     ok(/^PR ok=1 url= action=kept$/m.test(out), 'and opened no PR for what it could not push')
+    X.done()
+  })
+}
+{
+  // a deadline already spent (0 s) runs no step that waits on the remote: none starts, whatever the
+  // machine's load, so what it prints never depends on how long the setup took. The PR view is the
+  // first such step: unread, nothing is pushed or rewritten
+  const L4b = (SHELL) => `L4b · [${SHELL}] the script's deadline already spent: nothing waits on the remote, nothing is pushed`
+  await eachShellAtOnce(L4b, async (SHELL, { ok }) => {
+    const X = sandbox()
+    const c1 = X.commit('c1')
+    let out = '', shipped = null
+    await run(L4b(SHELL), [T('PROJ-1')],
+      by({ 'impl:PROJ-1': impl(c1.slice(0, 7)), 'ship:api#1': (p) => (shipped = X.run(SHELL, scriptOf(p), { GRIMOIRE_SHIP_DEADLINE: '0' }).then((r) => { out = r.out; return receipt(out) })) }), { args: { ...QUIET, repos: realRepo(X.W), builtinEnvChecks: false }, header: false })
+    await shipped
+    ok(/^UNKNOWN url=: the PR could not be read/m.test(out) && /^PUSH skipped unknown=1$/m.test(out) && /^PR ok=1 url= action=unknown$/m.test(out), 'the PR view was not run, so nothing was pushed or rewritten (PUSH skipped unknown=1, PR action=unknown)')
+    ok(X.origin() === '' && X.pr.ops().every((o) => !/\b(create|edit|ready|comment)\b/.test(o)), `origin untouched, no PR written`)
     X.done()
   })
 }

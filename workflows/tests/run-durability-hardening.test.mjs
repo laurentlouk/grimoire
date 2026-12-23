@@ -24,7 +24,8 @@
 //    • THE `landed` RECEIPT WAS OPTIONAL — a writer that left it out resent every task detail on every
 //      flush; `RUNJSON kept` was silent; resends duplicated landed.jsonl lines (H-7)
 //    • NO perl, NO timeout: A HUNG FETCH WAS ORPHANED — it now runs in the background and is killed
-//      with its process group (or tree) at the deadline (H-8)
+//      with its process group (or tree) at its time limit (H-8), read from the clock, never counted in
+//      naps a loaded machine stretches (H-8b)
 //    • runId "." OR ".." WAS ACCEPTED — the journal would write outside its run directory (H-9)
 //
 //  Same stubbed runtime as the other loop tests (agent / parallel / log / phase / args / budget). The
@@ -490,7 +491,7 @@ await guard('H-7', async () => {
 
 // ══════════════ H-8 · no perl, no timeout: a hung fetch is killed, not orphaned ══════════════
 await guard('H-8', async () => {
-  section('H-8 · without perl or timeout, a fetch that hangs is killed at the deadline with its children — nothing outlives the script')
+  section('H-8 · without perl or timeout, a fetch that hangs is killed at its time limit with its children — nothing outlives the script')
   const srv = net.createServer((s) => s.on('error', () => {}))
   await new Promise((r) => srv.listen(0, '127.0.0.1', r))
   const port = srv.address().port
@@ -510,11 +511,13 @@ await guard('H-8', async () => {
     const script = await reconcileScript(repoAt(HD), [])
     const t0 = Date.now()
     return new Promise((res) => {
-      // a 2-s deadline: the fetch gets 1–2 s before it is killed (it hangs within ms), and one tick of
-      // `date +%s` can never make the deadline pass before it starts (with 1 it could: no fetch at all)
-      const c = spawn(join(LIM, shell), ['-c', script], { cwd: TMP, env: { ...env, PATH: LIM, GH_FAKE_JSON: '[]', GRIMOIRE_RECONCILE_DEADLINE: '2' } })
+      // each fetch's limit is 2 s (GRIMOIRE_RECONCILE_STEP), the script's deadline 60 s: the step limit
+      // kills the hung fetch, and the deadline is far enough that a loaded machine never reaches it. A
+      // 2-s deadline did this job before, and lost it under load: the watchdog at the deadline + 5 s
+      // stopped the job before it printed its BRANCH line
+      const c = spawn(join(LIM, shell), ['-c', script], { cwd: TMP, env: { ...env, PATH: LIM, GH_FAKE_JSON: '[]', GRIMOIRE_RECONCILE_DEADLINE: '60', GRIMOIRE_RECONCILE_STEP: '2' } })
       let out = ''
-      const kill = setTimeout(() => c.kill('SIGKILL'), 60000)
+      const kill = setTimeout(() => c.kill('SIGKILL'), 120000) // a hang guard only
       c.stdout.on('data', (d) => (out += d))
       c.on('close', () => { clearTimeout(kill); res({ shell, out, s: (Date.now() - t0) / 1000 }) })
     })
@@ -522,11 +525,56 @@ await guard('H-8', async () => {
   await sleep(500)
   for (const { shell, out, s } of runs) {
     const left = alive(shell)
-    ok(/^WARN no perl, timeout or gtimeout here: each fetch and gh call runs in the background and is killed at its time limit$/m.test(out) && out.includes('BRANCH repo=api local=none remote=none sync=missing fetch=failed'), `${shell}: warned; the hung fetch reads fetch=failed (${s.toFixed(1)} s)`)
+    ok(/^WARN no perl, timeout or gtimeout here: each fetch and gh call runs in the background and is killed at its time limit$/m.test(out) && out.includes('BRANCH repo=api local=none remote=none sync=missing fetch=failed') && s < 60, `${shell}: warned; the hung fetch reads fetch=failed, killed at its 2-s limit, never the 60-s deadline (${s.toFixed(1)} s)`)
     ok(left.length === 0, `${shell}: no git fetch or git-remote-http left running (${left.length})`)
   }
   spawnSync('pkill', ['-f', `127.0.0.1:${port}/hung-`])
   srv.close()
+})
+
+// ══════════════ H-8b · the background limit is read from the clock, never counted in naps ══════════════
+await guard('H-8b', async () => {
+  section('H-8b · without perl or timeout, the limit is read from the clock: naps a loaded machine stretches never stretch it')
+  // The clock is the test's, and it moves only when a 1-s nap is taken: `date +%s` answers T + K × the
+  // naps so far, and `sleep 1` writes the nap down and returns at once. So a loaded machine (K = 3, each
+  // nap takes 3 s) runs the same as an idle one (K = 1), and nothing here waits on the wall clock.
+  // Counting naps took 3 in both (2 to reach the 2-s limit, 1 before the KILL); reading the clock takes
+  // 2 when each nap is 3 s. With no clock at all (date fails, so now gives 0), the naps are counted.
+  const script = await reconcileScript(repoAt(fresh('r8b')), [])
+  const fns = ['now', 'tk'].map((n) => (new RegExp(`^${n}\\(\\) \\{.*\\}$`, 'm').exec(script) || [''])[0]).concat((/^bgto\(\) \{[\s\S]*?\n\}$/m.exec(script) || [''])[0])
+  ok(fns.every(Boolean), 'now, tk and bgto are in the reconcile script')
+  const realSleep = which('sleep'), EPOCH = Math.floor(Date.now() / 1000)
+  const kinds = [[3, 'each nap takes 3 s', 2], [1, 'each nap takes 1 s', 3], [0, 'no clock', 3]]
+  const cases = SHELLS.flatMap((shell) => kinds.map(([K, what, want]) => ({ shell, K, what, want })))
+  const results = await Promise.all(cases.map(({ shell, K }, i) => {
+    const C = fresh('napclock'), NAPS = join(C, 'naps'), tag = 6080 + i
+    writeFileSync(NAPS, '')
+    writeFileSync(join(C, 'date'), [
+      '#!/bin/sh',
+      'for a in "$@"; do [ "$a" = +%s ] || continue',
+      K ? `  echo $(( ${EPOCH} + ${K} * $(wc -l < '${NAPS}') )); exit 0` : '  exit 1',
+      'done',
+      `exec ${which('date')} "$@"`,
+    ].join('\n') + '\n')
+    writeFileSync(join(C, 'sleep'), `#!/bin/sh\n[ "$1" = 1 ] && { echo nap >> '${NAPS}'; exit 0; }\nexec ${realSleep} "$@"\n`)
+    chmodSync(join(C, 'date'), 0o755)
+    chmodSync(join(C, 'sleep'), 0o755)
+    return new Promise((res) => {
+      const c = spawn(which(shell), ['-c', `${fns.join('\n')}\nbgto 2 ${realSleep} ${tag}; echo "rc=$?"`], { env: { ...process.env, PATH: `${C}:${process.env.PATH}` } })
+      let out = ''
+      const kill = setTimeout(() => c.kill('SIGKILL'), 60000) // a hang guard only: nothing here is timed by the wall clock
+      c.stdout.on('data', (d) => (out += d))
+      c.on('close', () => {
+        clearTimeout(kill)
+        const left = spawnSync('pgrep', ['-f', `sleep ${tag}$`], { encoding: 'utf8' }).stdout.trim()
+        res({ out: out.trim(), naps: readFileSync(NAPS, 'utf8').split('\n').filter(Boolean).length, left })
+      })
+    })
+  }))
+  cases.forEach(({ shell, what, want }, i) => {
+    const { out, naps, left } = results[i]
+    ok(out === 'rc=142' && naps === want && !left, `${shell} · ${what}: killed after ${naps} nap(s) (expected ${want}), exit 142, nothing left${out === 'rc=142' ? '' : ` (got ${JSON.stringify(out)})`}`)
+  })
 })
 
 // ══════════════ H-9 · a runId of dots never names the run directory ══════════════
