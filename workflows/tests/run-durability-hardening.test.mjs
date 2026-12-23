@@ -542,7 +542,10 @@ await guard('H-8b', async () => {
   // nap takes 3 s) runs the same as an idle one (K = 1), and nothing here waits on the wall clock. The
   // limit is 2 s, one more added since the clock counts whole seconds: the kill comes at T + 3, then one
   // nap before the KILL. So 2 naps when each takes 3 s, 4 when each takes 1 s. Counting naps took 3 in
-  // both. With no clock at the start, or a read that gives none, the naps are counted: 3.
+  // both. A 1-s limit (a nearly spent deadline) gets no second more: 2 naps. With no clock at the
+  // start, or a read that gives none, the naps are counted: 3. A timer that never kills stops at its
+  // 8th nap, its shell killed by the nap itself: it fails at once, and never spins. The hung command
+  // writes to /dev/null, so one left alive never holds the shell's output open.
   const script = await reconcileScript(repoAt(fresh('r8b')), [])
   const fns = ['now', 'tk'].map((n) => (new RegExp(`^${n}\\(\\) \\{.*\\}$`, 'm').exec(script) || [''])[0]).concat((/^bgto\(\) \{[\s\S]*?\n\}$/m.exec(script) || [''])[0])
   ok(fns.every(Boolean), 'now, tk and bgto are in the reconcile script')
@@ -551,12 +554,13 @@ await guard('H-8b', async () => {
   const kinds = [
     ['each nap takes 3 s', 2, (r, at) => at(3)],
     ['each nap takes 1 s', 4, (r, at) => at(1)],
+    ['a 1-s limit, each nap 1 s', 2, (r, at) => at(1), 1],
     ['no clock', 3, () => 'exit 1'],
     ['a clock that stops answering after its first read', 3, (r, at) => `[ "${r}" -eq 0 ] || exit 1; ${at(1)}`],
     ['no clock at the start, then one', 3, (r, at) => `[ "${r}" -eq 0 ] && exit 1; ${at(1)}`],
   ]
-  const cases = SHELLS.flatMap((shell) => kinds.map(([what, want, answer]) => ({ shell, what, want, answer })))
-  const results = await Promise.all(cases.map(({ shell, answer }, i) => {
+  const cases = SHELLS.flatMap((shell) => kinds.map(([what, want, answer, lim = 2]) => ({ shell, what, want, answer, lim })))
+  const results = await Promise.all(cases.map(({ shell, answer, lim }, i) => {
     const C = fresh('napclock'), NAPS = join(C, 'naps'), READS = join(C, 'reads'), tag = 6080 + i
     writeFileSync(NAPS, '')
     writeFileSync(READS, '')
@@ -569,17 +573,18 @@ await guard('H-8b', async () => {
       'done',
       `exec ${which('date')} "$@"`,
     ].join('\n') + '\n')
-    writeFileSync(join(C, 'sleep'), `#!/bin/sh\n[ "$1" = 1 ] && { echo nap >> '${NAPS}'; exit 0; }\nexec ${realSleep} "$@"\n`)
+    writeFileSync(join(C, 'sleep'), `#!/bin/sh\n[ "$1" = 1 ] && { echo nap >> '${NAPS}'; [ $(( $(wc -l < '${NAPS}') )) -ge 8 ] && kill -TERM "$PPID"; exit 0; }\nexec ${realSleep} "$@"\n`)
     chmodSync(join(C, 'date'), 0o755)
     chmodSync(join(C, 'sleep'), 0o755)
     return new Promise((res) => {
-      const c = spawn(which(shell), ['-c', `${fns.join('\n')}\nbgto 2 ${realSleep} ${tag}; echo "rc=$?"`], { env: { ...process.env, PATH: `${C}:${process.env.PATH}` } })
+      const c = spawn(which(shell), ['-c', `${fns.join('\n')}\nbgto ${lim} ${realSleep} ${tag} >/dev/null 2>&1; echo "rc=$?"`], { env: { ...process.env, PATH: `${C}:${process.env.PATH}` } })
       let out = ''
       const kill = setTimeout(() => c.kill('SIGKILL'), 60000) // a hang guard only: nothing here is timed by the wall clock
       c.stdout.on('data', (d) => (out += d))
       c.on('close', () => {
         clearTimeout(kill)
         const left = spawnSync('pgrep', ['-f', `sleep ${tag}$`], { encoding: 'utf8' }).stdout.trim()
+        spawnSync('pkill', ['-f', `sleep ${tag}$`]) // what a timer that failed left behind
         res({ out: out.trim(), naps: readFileSync(NAPS, 'utf8').split('\n').filter(Boolean).length, left })
       })
     })
@@ -594,7 +599,8 @@ await guard('H-8b', async () => {
 await guard('H-8c', async () => {
   section('H-8c · each fetch and gh call gets the step limit (GRIMOIRE_RECONCILE_STEP, 30 s), never past the deadline, never under 1 s — with perl, timeout or neither')
   // `to` as the script has it, on a clock fixed at 1000, with perl, timeout and bgto replaced by
-  // functions that print the limit they were given: nothing runs, nothing is timed
+  // functions that print the limit they were given (their first argument that is a number, wherever
+  // the call puts it): nothing runs, nothing is timed
   const script = await reconcileScript(repoAt(fresh('r8c')), [])
   const toFn = (/^to\(\) \{.*\}$/m.exec(script) || [''])[0]
   const head = [(/^RO=.*$/m.exec(script) || [''])[0], (/^case "\$DL" in .*$/m.exec(script) || [''])[0]]
@@ -602,7 +608,8 @@ await guard('H-8c', async () => {
   const limit = (shell, env, spent, TO) => spawnSync(which(shell), ['-c', [
     ...head,
     'now() { echo 1000; }',
-    'perl() { echo "$3"; }', 'timeout() { echo "$1"; }', 'bgto() { echo "$1"; }',
+    'lim() { for a in "$@"; do case "$a" in \'\'|*[!0-9]*) ;; *) echo "$a"; return ;; esac; done; }',
+    'perl() { lim "$@"; }', 'timeout() { lim "$@"; }', 'bgto() { lim "$@"; }',
     `T0=$(( 1000 - ${spent} )); TO=${TO}`,
     toFn,
     'to git fetch',
