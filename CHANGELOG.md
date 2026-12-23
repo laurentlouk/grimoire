@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.134.0 — Project branches: small PRs per issue, one final PR with the full gate
+
+A project with many issues in a repository whose full gate is slow paid that gate on every PR. Smaller PRs would have multiplied the full runs. Project branches split the two: each issue lands as a small PR into the project's branch, tested by a targeted gate, and only the project's final PR into the base runs the full gate.
+
+This release ships the model, and teaches `implement` and `review` to follow it in a session. The build loop's own project-branch mode follows in the next release.
+
+- **The model:** `workflows/project-branches.md`.
+  - One branch per repository and per tracker project, `project/<key>`, cut from the base when the project's first issue there starts.
+  - One small PR per issue into it: CI, the repository's targeted gate, the full review panel on one issue's diff, merged with a merge commit once its checks pass.
+  - One final PR per repository into the base: the base merged in first, then the full gate and a guard review of the merged tree, merged with a merge commit.
+  - When to go straight to the base instead: a hotfix, a single ticket, a fix outside any project, a repository with no slow gate.
+  - A big project with milestones: one project branch and one final PR per milestone.
+  - What the forge needs (CI and required checks on `project/**`, merge commits, no up-to-date rule, a push bypass for the identity that builds), and how the tracker's states follow: in review once an issue PR merges into the project branch, done only once the final PR merges into the base. The tracker's own GitHub automation must be checked per target branch.
+  - Revert and re-land: `git revert -m 1`, and the Git trap. A reverted merge cannot be merged again; re-land from a new branch off the base that reverts the revert.
+- **Turning it on**, per repository in `grimoire.config.json`: `branchModel: "project"`, with `runBranchPrefix` (`project/` by default), `gate.targeted` (`{ run, stamp?, note?, when? }`, shaped like `gate`), `gate.revertExempt` (`{ until }`) and `mergeMethod: "merge"`. A repository without `branchModel` works exactly as before.
+- **`implement`:** in a project-branch repository, an issue branches from its project branch (cut from the base when there is none yet), is gated with `gate.targeted` instead of the full gate, and opens its PR against the project branch with `Part of <KEY>`, never a closing keyword. Once it merges, the issue moves to in review, never done.
+- **`review`:** an issue PR gets the full panel on its small diff and merges with `--auto --merge`. A final PR is checked for the base merged in, then gets the merged-tree guard and the terminal lenses that fit, and always merges with `--merge`.
+- **The merged-tree guard**, a new review lens (`workflows/personas/merged-tree.md`): interactions between issues, interactions with what the base landed meanwhile, and paths no targeted gate covered. No repository draws it by tag; the final review of a project branch does.
+- **The revert exemption:** `scripts/revert-check.mjs` says whether a PR into the base is the exact inverse of one merge, within the project's `gate.revertExempt.until`. A pure revert may then skip the full local gate; its required CI checks still run.
+
+Tests: `scripts/revert-check.test.mjs`, 21 checks on real git repositories (an exact revert, the base moved next to the reverted lines, a revert with a line of its own, a partial one, two commits, a revert of a plain commit, a merge off the base, the exemption's dates and config, a bad command line). Evals: `implement` 12, `review` 18 and 19.
+
 ## 0.133.1 — The change review's diagrams fill the pane, zoom, and open on their model
 
 The "grimoire changes" pane drew each diagram in a box of 300 by 150 pixels. A table or an architecture was too small to read, and nothing zoomed in or opened it.
