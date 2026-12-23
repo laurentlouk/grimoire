@@ -88,6 +88,7 @@ const withStatus = (inner) => (label, p, o, calls) => (/^status#\d+$/.test(label
   ok(gp.includes(`PROJ-1 (issue PR ${PR(11)})`) && gp.includes(`PROJ-2 (issue PR ${PR(12)})`), 'it lists each issue PR')
   ok(gp.includes('gh pr list --base project/proj-700 --state merged --limit 500') && guard && guard.prompt.includes('gh pr list --base project/proj-700 --state merged --limit 500'), "the gate and the guard can list every merged issue PR, an earlier session's included")
   ok(gp.includes('make e2e'), 'the full gate runs once, on the final tree')
+  ok(gp.includes('(PR title tag [PROJ-700])'), "the final PR is tagged with the project's key, not its last task's")
 
   const ship = calls.filter((c) => /^ship:/.test(c.label)).pop()
   const draft = ship ? heredocs(ship.prompt).find((h) => /### Landed/.test(h)) || '' : ''
@@ -235,6 +236,20 @@ const withStatus = (inner) => (label, p, o, calls) => (/^status#\d+$/.test(label
 {
   const { prompt } = await run('P16 · a task with no ticket closes nothing', [T('PROJ-1', { ticket: 'NO_TICKET' })], respond(), { args: { ...ARGS, trackerStatus: false } })
   ok(!/Closes PROJ-1/.test(heredocs(prompt('ship:api#1')).join('\n')), 'no closing keyword without a ticket')
+}
+
+{
+  // a live run: hydration gave GitHub issues' tickets bare (`96` for the task `#96`)
+  const tasks = [T('#89', { ticket: '89' })]
+  const { prompt, calls } = await run('P18 · a GitHub issue ref keeps its #, in the issue PR and the final PR', tasks,
+    by({ 'impl:#89': impl(heads['PROJ-1']), 'issue-pr:#89': { status: 'MERGED', headSha: merges['PROJ-1'], prUrl: PR(11) }, 'base-merge:api': { status: 'MERGED', headSha: 'c333333' } }), { args: { ...ARGS, trackerStatus: false } })
+  const pr = prompt('issue-pr:#89')
+  ok(pr.includes("--title '[#89] Title of #89'") && pr.includes('`Part of #89`'), 'the issue PR: titled [#89], Part of #89')
+  const draft = heredocs((calls.filter((c) => /^ship:/.test(c.label)).pop() || {}).prompt || '').find((h) => /### Landed/.test(h)) || ''
+  ok(/^- Closes #89 — /m.test(draft), `the final PR closes #89 (${(draft.split('\n').find((l) => /89/.test(l)) || '').slice(0, 60)})`)
+  const { calls: c2 } = await run('P18b · the same task in a repo that is not a project branch: as before', tasks, happy, { args: { ...QUIET, builtinEnvChecks: false } })
+  const d2 = heredocs((c2.filter((c) => /^ship:/.test(c.label)).pop() || {}).prompt || '').find((h) => /### Landed/.test(h)) || ''
+  ok(/^- 89 — /m.test(d2), 'a direct repo keeps its line as it was')
 }
 
 {
