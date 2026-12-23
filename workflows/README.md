@@ -939,7 +939,7 @@ without the key runs exactly as above.
 | Step | Under `branchModel: 'project'` |
 | ---- | ------------------------------ |
 | Run branch | `project/<key>`, with no repo suffix (`runBranchPrefix` changes the prefix; `runBranch` names it outright, a milestone's for instance) |
-| Dispatch | every task runs in its own lane, on a branch `<key>/<task>` that never starts with the project prefix; the lane is cut from the run branch, which is created from origin's or the base when missing |
+| Dispatch | every task runs in its own lane, on a branch `issue/<key>/<task>` that never starts with the project prefix; the lane is cut from the run branch, which is created from origin's or the base when missing |
 | Landing | `issue-pr:<task>` (`briefs/issue-pr.md`) replaces the integrate step, serialized per repo: it cuts the project branch on origin when missing, runs `gate.targeted` in the lane, pushes the lane, opens its PR into the run branch (`Part of <KEY>`, never a closing keyword), waits for its checks, queues `gh pr merge --auto --merge`, waits for the merge, then fast-forwards the checkout's run branch to origin's. The landed head is the merge commit. Its soft time limit is at least `mergeWaitMin` + 30 minutes |
 | A failed issue PR | its targeted gate or a check failed: `ISSUE_PR_FAILED`, a code failure the replanner sees; not merged within `mergeWaitMin`, a conflict or an error: `MERGE_CONFLICT`, as before. The lane, its branch and the PR stay: a retry of the task resumes them |
 | Ships | as before: the push is a no-op, origin already holds the merge; the draft final PR lists each task with its issue PR |

@@ -204,7 +204,7 @@ const TEXT = {
   fix: (e) => `${T(e)} fix round ${count(e.round)} on ${word(e.model)} · ${count(e.findings)} finding(s)`,
   escalate: (e) => `${T(e)} escalated ${word(e.from)} → ${word(e.to)}`,
   resolve: (e) => `${T(e)} context from ${word(e.scout)}: ${e.answered ? 'answered' : 'unanswered'}`,
-  integrate: (e) => `${T(e)} integrate ${word(e.status)}`,
+  integrate: (e) => `${T(e)} ${e.base ? 'base merge' : e.pr !== undefined ? 'issue PR' : 'integrate'} ${word(e.status)}`,
   settle: (e) => `${T(e)} settled ${word(e.status)}`,
   fast: (e) => `${T(e)} fast review ${word(e.verdict)} → ${word(e.then)}`,
   absorb: (e) => `${T(e)} absorbed · ${word(e.source)}`,

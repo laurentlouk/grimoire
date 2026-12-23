@@ -5,7 +5,7 @@
 0.134.0 shipped the project-branch model and taught `implement` and `review` to follow it. The build loop still landed every task on its run branch with a local merge, and opened one PR per repository at the end. Now a repository with `branchModel: "project"` builds the project as the model says, under `/grimoire:orchestrate`.
 
 - **The run branch is the project branch,** `project/<key>`, with no repository suffix. `runBranchPrefix` changes the prefix, and `runBranch` names it outright, a milestone's for instance.
-- **Every task runs in its own lane,** on a branch `<key>/<task>` that never starts with the project prefix. The lane is cut from the run branch, created from origin's or the base when missing.
+- **Every task runs in its own lane,** on a branch `issue/<key>/<task>` that never starts with the project prefix. The lane is cut from the run branch, created from origin's or the base when missing.
 - **An issue PR replaces the integrate step.** Once a lane's review passes, `issue-pr:<task>` (`workflows/briefs/issue-pr.md`), serialized per repository:
   1. cuts the project branch on origin when it is missing;
   2. finds an issue already merged, so nothing lands twice after a restart;
@@ -17,6 +17,8 @@
 - **The final wave:** `base-merge:<repo>` (`workflows/briefs/base-merge.md`) first merges the base into the project branch and pushes it. A merge it cannot make ends the slot `SHIP_FAILED`, for a person. Then come the sweep, with the merged-tree guard beside the repository's lenses, the full gate and the final PR, as before.
 - **The final PR closes every issue** with the closing keyword (`Closes <KEY>`), whatever the tracker, and names each issue PR. It merges with a merge commit: `mergeMethod` is read as `merge`, with a warning for any other.
 - **Tracker states:** an issue moves to in review when its issue PR merges into the project branch, never to done. Done comes with the final PR's merge. The status brief puts back in review an issue the tracker's own automation moved to done.
+- **`orchestrate`** checks a project-branch repository's forge before an execute run: required checks on the project branch, auto-merge and merge commits allowed, and pushes for the run's identity. It says each task lands as its own issue PR, and the repository gets one final PR.
+- **The logs and the cost report** know the two new steps: `/grimoire:logs` shows a lane's issue PR and the base merge, and the cost report books `issue-pr` and `base-merge` as engine steps, never as review lenses.
 
 **How to turn it on**, per repository in `grimoire.config.json`:
 
@@ -28,18 +30,21 @@ Optional: `runBranchPrefix` and `mergeWaitMin`. `/grimoire:orchestrate` checks t
 
 **Off by default.** A repository without `branchModel` runs exactly as before. Four runs without it (a lone task, two parallel lanes under a gate, a chain over two repositories with the tracker on, a merge conflict and its replan) give the same prompts, schemas and results on this engine and on 0.134.0's, dispatch for dispatch.
 
-- **`orchestrate`** checks a project-branch repository's forge before an execute run: required checks on the project branch, auto-merge and merge commits allowed, and pushes for the run's identity. It says each task lands as its own issue PR, and the repository gets one final PR.
+Tests: `workflows/tests/project-branches.test.mjs`, 73 checks:
 
-Tests: `workflows/tests/project-branches.test.mjs`, 46 checks:
-
-- off by default;
+- off by default, and a project repository beside one that is not;
 - a two-task project end to end: lanes, issue PRs, the base merge, the guard, the full gate, the final PR's closing lines, the tracker moves;
-- a failing check, replanned;
-- a PR not merged in time;
-- a base that does not merge;
-- a targeted gate's `when`;
-- the prefix, an explicit branch, a squash refused, an unknown model;
+- a failing check, replanned in the same lane and PR; a failed targeted gate, a conflict, an error, a PR not merged in time;
+- a merge reported without its head, asked once;
+- a base merge that conflicts, errs, returns nothing or no head;
+- `deliver: 'end'`;
+- a targeted gate's `when`, and one with nothing known of what the task touched;
+- the time limit of a step that waits on purpose;
+- a tracker title kept to one line of data;
+- the prefix (without its slash, unusable, one that would hold the lane), an explicit branch, a squash refused, an unknown model, a task with no ticket;
 - the two briefs.
+
+`scripts/economy/economy.test.mjs` books both new steps as engine steps.
 
 Evals: `orchestrate` 20.
 
