@@ -154,11 +154,11 @@ Or recut the project branch from the base and replay the fix there.
 
 A pure revert PR into the base may skip the repository's full local gate when all three hold:
 
-1. **It is the exact inverse of one merge.** One commit, which `git revert -m 1` wrote, changing nothing else.
+1. **It is the exact inverse of one merge.** The branch's tree is exactly that merge undone: what `git revert -m 1` writes, and nothing else.
 2. **CI stays required.** The base's required checks run on it, as on any PR.
 3. **The project's exemption has not expired.** `gate.revertExempt.until` sets the last day: set it to the last day the project wants the shortcut. The day is the machine's local date, so a laptop and a CI runner in another time zone can disagree for a few hours.
 
-`scripts/revert-check.mjs` checks the first and the third. It also checks that the one commit the branch reverts is a merge the base holds, and not one that merged the base into a branch: reverting that would undo the base's own commits. It recomputes the revert and compares trees, so a whitespace change or a line put back elsewhere fails it. A revert branch the base was merged into since is judged from that merge on.
+`scripts/revert-check.mjs` checks the first and the third. It needs git 2.40 or later. It also checks that the one commit the branch reverts is a merge the base holds, and not one that merged the base into a branch: reverting that would undo the base's own commits. It recomputes the revert and compares trees, so a whitespace change or a line put back elsewhere fails it. A revert branch the base was merged into since is judged from that merge on.
 
 ```bash
 node <plugin root>/scripts/revert-check.mjs --repo <checkout> --base origin/main --head <the PR's head> \

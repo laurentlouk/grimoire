@@ -68,8 +68,8 @@ A repository whose `grimoire.config.json` entry has `branchModel: "project"` lan
 
 1. **Find the project branch.** It is `<runBranchPrefix><key>`, `project/<key>` by default. The key is the project's tracker key, lower-cased, every other character a `-`.
    - A project built one milestone at a time has one branch per milestone: `<runBranchPrefix><key>-<milestone>`, from the issue's milestone, lower-cased the same way.
-   - `git ls-remote --heads origin '<runBranchPrefix><key>*'` lists what exists.
-2. **None yet: cut it** from the base, and push it before anything else. After `git fetch origin`: `git push origin <baseBranch>:refs/heads/<that name>`, with the config's `baseBranch` (`origin/main` by default).
+   - `git ls-remote --heads origin <that name> '<that name>-*'` lists what exists: the branch, and its milestones' branches.
+2. **None yet: cut it** from the base, and push it before anything else. After `git fetch origin`: `git push origin <baseBranch>:refs/heads/<that name>`, with the config's top-level `baseBranch` (`origin/main` by default).
 3. **Branch the issue from the project branch.** The issue's own branch never starts with the project prefix.
 4. **Gate it with the targeted gate, not the full one.**
    - In a repository whose gate the orchestrator owns (above), the implementer still reports `DONE_PENDING_GATE`. The orchestrator then runs `gate.targeted` on the final commit, and opens the issue PR on green. That gate writes `gate.targeted.stamp`, a stamp of its own, apart from the full gate's.

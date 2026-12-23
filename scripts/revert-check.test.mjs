@@ -214,6 +214,27 @@ console.log('\n── a revert branch the base was merged into since')
   eq(first(run(r, 'revert', UNTIL)), `REVERT ok merge=${r.merge} until=2027-03-31`, 'judged from the merge of the base on')
 }
 
+console.log('\n── a merge the base has since changed on the same lines')
+{
+  const r = repo()
+  r.commit({ 'a.txt': r.lines('a').replace('a5\n', 'a5 changed again\n') }, 'main rewrites the merged line')
+  r.git('checkout', '-q', '-b', 'resolved', 'main')
+  writeFileSync(join(r.dir, 'a.txt'), r.lines('a'))
+  writeFileSync(join(r.dir, 'b.txt'), r.lines('b'))
+  r.git('commit', '-q', '-a', '-m', `Revert "Merge feature"\n\nThis reverts commit ${r.merge}.`)
+  r.git('checkout', '-q', 'main')
+  eq(first(run(r, 'resolved', UNTIL)), `REVERT no inverse: ${r.merge.slice(0, 12)} does not revert cleanly onto ${r.git('rev-parse', 'main').slice(0, 12)}: a revert that resolved conflicts is new code`, 'refused: the revert resolved a conflict')
+}
+
+console.log('\n── a commit that names the merge and changes nothing')
+{
+  const r = repo()
+  r.git('checkout', '-q', '-b', 'empty', 'main')
+  r.git('commit', '-q', '--allow-empty', '-m', `Revert "Merge feature"\n\nThis reverts commit ${r.merge}.`)
+  r.git('checkout', '-q', 'main')
+  eq(first(run(r, 'empty', UNTIL)), 'REVERT no inverse: the branch changes nothing', 'refused')
+}
+
 console.log('\n── a branch that reverts two commits')
 {
   const r = repo()

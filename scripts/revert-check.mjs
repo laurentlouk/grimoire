@@ -120,8 +120,10 @@ export function check(opts, today = localToday()) {
   // 4 · the head's tree is exactly the merge undone, from where the branch left the base
   const want = git('merge-tree', '--write-tree', `--merge-base=${m.out}`, mb.out, parents[0])
   if (!want.ok) {
-    if (/usage|unknown option|merge-base/i.test(want.err) && !want.out) return no('inverse', `this git cannot recompute the revert (git merge-tree --write-tree --merge-base needs git 2.40 or later): ${want.err.split('\n')[0].slice(0, 160)}`)
-    return no('inverse', `${short(m.out)} does not revert cleanly onto ${short(mb.out)}: a revert that resolved conflicts is new code`)
+    // exit 1 with a tree on stdout: a conflict. Anything else: merge-tree could not run (an old git, a missing object)
+    if (want.out && /^[0-9a-f]{40,64}$/.test(want.out.split('\n')[0])) return no('inverse', `${short(m.out)} does not revert cleanly onto ${short(mb.out)}: a revert that resolved conflicts is new code`)
+    const why = want.err.split('\n')[0].slice(0, 160) || 'no output'
+    return no('inverse', /usage|unknown option/i.test(want.err) ? `this git cannot recompute the revert (git merge-tree --write-tree --merge-base needs git 2.40 or later): ${why}` : `git merge-tree failed: ${why}`)
   }
   const wantTree = want.out.split('\n')[0]
   const headTree = git('rev-parse', `${head.out}^{tree}`).out

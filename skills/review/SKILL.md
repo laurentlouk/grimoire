@@ -194,7 +194,7 @@ A repository with `branchModel: "project"` lands a project's issues as small PRs
 - It gets the gates above, the full panel included, on its own diff: `merge-base(<project branch>, HEAD)..HEAD`. That diff is one issue, which is what makes it easy to review.
 - Its local gate is the repo's `gate.targeted`. Never ask for the full gate on it: the final PR runs that.
 - On PASS, with every thread resolved, queue its merge: `gh pr merge <url> --auto --merge`. `branchModel: "project"` is the opt-in for these merges (below). The checks of the auto-merge section apply, on `project/**`.
-- Once it merges, its issue stays in review. If the tracker's automation moved it to done, move it back to in review: that tracker needs a rule per target branch (`workflows/project-branches.md`, "Tracker states").
+- Once it merges, its issue stays in review. If the tracker's automation moved it to done, whoever lands it (the orchestrator, or `land`) moves it back to in review: that tracker needs a rule per target branch (`workflows/project-branches.md`, "Tracker states").
 
 **The final PR** (the project branch into the base):
 
@@ -232,7 +232,7 @@ A missing Sigma stamp is never a finding: Sigma runs only when the person who st
 
 ## Auto-merge, opt-in per repository
 
-By default a person merges every PR.
+By default a person merges every PR. The opt-ins below are the exceptions.
 
 A repository may opt in with `autoMerge` on its `repos[]` entry in `grimoire.config.json`:
 
