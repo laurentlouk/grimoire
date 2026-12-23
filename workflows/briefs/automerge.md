@@ -15,7 +15,7 @@ For a project branch's final PR (`workflows/project-branches.md`), the script al
 - waits for the required checks within its deadline, then lists the open PRs again, right before the merge;
 - merges at once or not at all: a merge GitHub would only queue is cancelled (`gh pr merge --disable-auto`), and it stops with `step=pending`;
 - says so when a queued merge could not be cancelled, or the PR may sit in a merge queue (`step=queued`);
-- stops when the base merges through a merge queue (`step=merge-queue`): such a merge never happens at once.
+- stops when the base merges through a ruleset's merge queue (`step=merge-queue`): such a merge never happens at once. One set in classic branch protection is not seen up front; the positive-evidence check above still reports the PR `step=queued`.
 
 **Your whole job is one Bash call.** Run the script exactly as given, from the orchestrating workspace root, with the Bash tool's timeout at its maximum (600000 ms). Then report what it printed. The script stops itself before that limit.
 

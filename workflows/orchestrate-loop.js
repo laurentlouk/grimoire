@@ -3137,7 +3137,7 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
     ...(pj
       ? [
           `    # project branch: wait for the required checks within the deadline, then check the open PRs again, right before`,
-          '    if [ "$RC" != 0 ] && [ "$NP" -lt "$RC" ]; then W=$((DL - ($(now) - T0) - 120)); if [ "$W" -gt 10 ]; then (cdir "$P" && to "$W" gh pr checks "$U" --required --watch --interval 20) >/dev/null 2>&1 || :; fi',
+          '    if [ "$MQ" = 0 ] && [ "$RC" != 0 ] && [ "$NP" -lt "$RC" ]; then W=$((DL - ($(now) - T0) - 120)); if [ "$W" -gt 10 ]; then (cdir "$P" && to "$W" gh pr checks "$U" --required --watch --interval 20) >/dev/null 2>&1 || :; fi',
           `      NP=$( (cdir "$P" && to 30 gh pr checks "$U" --required --json name,bucket --jq ${shq(jqPassed)}) 2>/dev/null) || :; case "$NP" in ''|*[!0-9]*) NP=0 ;; esac`,
           '      BY=0; case "$MS" in CLEAN|HAS_HOOKS|UNSTABLE) [ "$NP" -lt "$RC" ] && BY=1 ;; esac; fi',
         ]
@@ -9690,8 +9690,8 @@ const AUTO_MERGE_REFUSED = {
   bypass: 'GitHub would merge it now, before its required checks passed, because the account that merges can bypass the rules: merge it by hand once CI is green',
   'open-prs': 'PRs into the project branch are still open (or could not be listed): merging this one deletes the branch and moves them onto the base. Merge or close each first, then merge it by hand, checking again right before',
   pending: 'its required checks had not passed within the step, or GitHub would only have queued it, and a merge left queued would run with no one to check the project branch again: none is queued. Merge it by hand once it can merge at once, after checking that no PR into the project branch is open',
-  'merge-queue': "the base merges through a merge queue, so a project branch's final PR cannot merge at once, with the open PRs checked right before: merge it by hand, after checking that no PR into the project branch is open",
-  queued: 'a merge GitHub queued could not be cancelled: cancel it by hand (`gh pr merge <url> --disable-auto`), or make sure no PR into the project branch is open before it runs',
+  'merge-queue': "the base merges through a ruleset's merge queue, so a project branch's final PR cannot merge at once, with the open PRs checked right before: merge it by hand, after checking that no PR into the project branch is open",
+  queued: 'a merge GitHub queued could not be cancelled, or the PR may sit in a merge queue: cancel it by hand (`gh pr merge <url> --disable-auto`, or remove it from the merge queue on its page), or make sure no PR into the project branch is open before it runs',
 }
 async function queueAutoMerge(repo) {
   const st = shipState[repo]
