@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.135.2 — The loop's timing tests, fixed at the cause: a fake clock and injected limits, no wall-clock race
+
+Three tests of the loop's scripts failed when the machine ran many test files at once, and passed alone. Each raced the wall clock against a budget the setup could spend. Each is fixed at its cause; no bound was raised.
+
+- **A fetch killed without perl or timeout lived past its limit on a loaded machine** (#315). The reconcile's background timer counted its 1-second naps. Under load each nap takes longer, so the limit stretched, and the watchdog stopped the repo's job before it printed its `BRANCH` line. The limit is now read from the clock, plus one second, since the clock counts whole seconds: the limit is never cut short. A 1-s limit, which a nearly spent deadline gives, gets no second more, so the deadline stays well under the watchdog. With no clock at the start, or a read that gives none, the naps are still counted. This is a fix to the script itself, not only to its test.
+- **A hung pre-push hook's test spent its 4-s deadline before the push** (#316). The setup used it up, so the remote check read "not run" instead of the push being cut. The push's own limit can now be set (`GRIMOIRE_SHIP_PUSH`, 480 s by default), so the test cuts the push at 2 s and keeps the 540-s deadline.
+- **A hung `gh` call's test spent its 3-s deadline on the fetches before it** (#317), and `gh` never ran. Each fetch and `gh` call's limit can now be set too (`GRIMOIRE_RECONCILE_STEP`, 30 s by default), so the test cuts `gh` at 2 s with a 60-s deadline.
+
+Both new variables are read like the two deadlines beside them: by the scripts, for the tests. A run that sets none of them is unchanged: the same limits, the same lines.
+
+Tests:
+
+- `workflows/tests/run-durability-hardening.test.mjs`, 121 checks.
+  - H-8 kills the hung fetch at its 2-s limit, under a 60-s deadline. No time is checked: a fetch never killed would miss its `BRANCH` line.
+  - The new H-8b runs the background timer on the test's own clock, which moves only when a nap is taken. It counts the naps, so nothing there waits on the wall clock. Its cases: each nap 3 s, each nap 1 s, a 1-s limit, no clock, a clock that stops answering, and a clock that only starts later. The old timer fails it, and so does a first clock version without the fallbacks. A timer that never kills fails at its 8th nap, without spinning.
+  - The new H-8c gives the limit each fetch and `gh` call gets, on a fixed clock, with perl, with timeout and in the background: the step limit, the deadline's remainder, and never under 1 s.
+- `workflows/tests/run-durability-delivery-fix.test.mjs`, 185 checks. L4 cuts the push at its own limit and checks that the hook died with it. The new L4b gives the script a spent deadline: nothing that waits on the remote runs, and nothing is pushed.
+- `workflows/tests/run-durability-resume.test.mjs`, 168 checks: RC-6 cuts the hung `gh` at its own limit. It checks the cut (exit 142), no longer a time; H-8c checks the limit.
+
 ## 0.135.1 — Project branches, after the live run: GitHub issue refs keep their #, and the final PR carries the project's key
 
 A live run of 0.135.0 on the loop sandbox built a three-issue project with GitHub Issues as the tracker:

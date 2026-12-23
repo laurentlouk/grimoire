@@ -484,7 +484,9 @@ const decodeMarker = (line) => JSON.parse(unb64((/grimoire:state v1 ([A-Za-z0-9+
     const s3 = await scriptFor(clone('work-gitlock'), [LANDED('PROJ-1', c1)])
     const [hangs, gh, git] = await Promise.all([
       Promise.all(shells.map((shell) => timed(shell, s, { PATH: `${HB}:${process.env.PATH}`, GRIMOIRE_RECONCILE_DEADLINE: '4' }))),
-      timed(shells[0], s2, { PATH: `${GB}:${process.env.PATH}`, GRIMOIRE_RECONCILE_DEADLINE: '3' }),
+      // the gh call is cut at its own 2-s limit (GRIMOIRE_RECONCILE_STEP), the deadline far enough that the
+      // fetches before it never spend it: a 3-s deadline did, under load, and gh never ran
+      timed(shells[0], s2, { PATH: `${GB}:${process.env.PATH}`, GRIMOIRE_RECONCILE_DEADLINE: '60', GRIMOIRE_RECONCILE_STEP: '2' }),
       timed(shells[0], s3, { PATH: `${LB}:${BIN}:${process.env.PATH}`, GRIMOIRE_RECONCILE_DEADLINE: '2', GH_FAKE_JSON: '[]' }),
     ])
     srv.close()
@@ -600,8 +602,9 @@ const decodeMarker = (line) => JSON.parse(unb64((/grimoire:state v1 ([A-Za-z0-9+
       ok(['api', 'web', 'ios'].every((n) => r.out.includes(`BRANCH repo=${n} local=none remote=none sync=missing fetch=failed ahead=none`)), `${shell}: a BRANCH line per repo, fetch=failed, ahead=none`)
       ok(lines(r.out, 'PR').length === 3 && lines(r.out, 'PR').every((l) => / none \(/.test(l)), `${shell}: a PR line per repo saying why there is none`)
     })
-    // origin answers, gh hangs: the gh call is cut at the deadline (exit 142), the BRANCH line is there
-    ok(gh.ms < 10000 && /^PR repo=api none \(gh failed: exit 142\)$/m.test(gh.out) && gh.out.includes(`TASK id=PROJ-1 repo=api sha=${c1.slice(0, 12)}`), `a hanging gh is cut at the deadline (exit 142) in ${Math.round(gh.ms / 100) / 10} s; the branch and its tasks are still reported`)
+    // origin answers, gh hangs: the gh call is cut at its time limit (exit 142), the BRANCH line is there.
+    // No time is checked: exit 142 is the cut, and which limit it was is the hardening test's H-8c
+    ok(/^PR repo=api none \(gh failed: exit 142\)$/m.test(gh.out) && gh.out.includes(`TASK id=PROJ-1 repo=api sha=${c1.slice(0, 12)}`), `a hanging gh is cut at its limit (exit 142, in ${Math.round(gh.ms / 100) / 10} s); the branch and its tasks are still reported`)
     // a LOCAL git command that hangs (no per-command limit): the backstop kills the repo's job after the deadline
     ok(git.ms < 15000 && /^WARN repo=api: the reconcile did not finish within 2 s, its lines may be incomplete$/m.test(git.out), `a hung local git: the job is stopped ${Math.round(git.ms / 100) / 10} s in and the WARN line says so`)
   }

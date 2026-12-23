@@ -37,21 +37,25 @@ Run nothing else for this section, fix nothing, and never touch a branch yoursel
 
 \`\`\`bash
 ${rootCd ? `${rootCd}\n` : ''}(
-RO=${readOnly ? 1 : 0}; BASE=${shq(base)}; CAP=${MARKER_TASK_CAP}; DL=\${GRIMOIRE_RECONCILE_DEADLINE:-${RECONCILE_DEADLINE_SEC}}
-case "$DL" in ''|*[!0-9]*) DL=${RECONCILE_DEADLINE_SEC} ;; esac
+RO=${readOnly ? 1 : 0}; BASE=${shq(base)}; CAP=${MARKER_TASK_CAP}; DL=\${GRIMOIRE_RECONCILE_DEADLINE:-${RECONCILE_DEADLINE_SEC}}; ST=\${GRIMOIRE_RECONCILE_STEP:-${RECONCILE_STEP_SEC}}
+case "$DL" in ''|*[!0-9]*) DL=${RECONCILE_DEADLINE_SEC} ;; esac; case "$ST" in ''|*[!0-9]*) ST=${RECONCILE_STEP_SEC} ;; esac
 GIT_TERMINAL_PROMPT=0; GH_PROMPT_DISABLED=1; export GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED
 TAB=$(printf '\\t'); SEEN=' '
 now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; echo "$_n"; }
 T0=$(now)
 late() { [ $(( $(now) - T0 )) -ge "$DL" ]; }
 if command -v perl >/dev/null 2>&1; then TO=perl; elif command -v timeout >/dev/null 2>&1; then TO=timeout; elif command -v gtimeout >/dev/null 2>&1; then TO=gtimeout; else TO=; echo "WARN no perl, timeout or gtimeout here: each fetch and gh call runs in the background and is killed at its time limit"; fi
-to() { _s=$(( DL - $(now) + T0 )); [ "$_s" -gt ${RECONCILE_STEP_SEC} ] && _s=${RECONCILE_STEP_SEC}; [ "$_s" -lt 1 ] && _s=1; case "$TO" in perl) ${perlGroupTo} "$_s" "$@" ;; timeout|gtimeout) "$TO" "$_s" "$@" ;; *) bgto "$_s" "$@" ;; esac; }
+to() { _s=$(( DL - $(now) + T0 )); [ "$_s" -gt "$ST" ] && _s=$ST; [ "$_s" -lt 1 ] && _s=1; case "$TO" in perl) ${perlGroupTo} "$_s" "$@" ;; timeout|gtimeout) "$TO" "$_s" "$@" ;; *) bgto "$_s" "$@" ;; esac; }
 tk() { for _c in $(pgrep -P "$1" 2>/dev/null); do tk "$_c" "$2"; done; kill -"$2" "$1" 2>/dev/null; }
 bgto() { # <seconds> <command…>, with no perl or timeout: in the background, its own process group where job control allows (set -m), killed at the limit with that group (else its process tree), so no fetch or git-remote-http outlives it
+# the limit is read from the clock: on a loaded machine each 1-s nap takes longer, and counting naps stretched it past the deadline. The clock counts whole seconds, so one more is added: the limit is never cut short.
+# Not to a 1-s limit, which a nearly spent deadline gives: the deadline stays the bound, well under the watchdog. With no clock at the start, or a read that gives none (now prints 0), the naps are counted instead
 _b=$1; shift; (set -m) 2>/dev/null && set -m 2>/dev/null
-"$@" </dev/null & _p=$!; _w=0
+_e=$(now); if [ "$_e" -gt 0 ]; then _e=$((_e + _b)); [ "$_b" -gt 1 ] && _e=$((_e + 1)); fi; "$@" </dev/null & _p=$!; _w=0
 while kill -0 "$_p" 2>/dev/null; do
-  if [ "$_w" -ge "$_b" ]; then kill -TERM -- -"$_p" 2>/dev/null || tk "$_p" TERM; sleep 1; kill -KILL -- -"$_p" 2>/dev/null || tk "$_p" KILL; wait "$_p" 2>/dev/null; return 142; fi
+  _t=$(now); _x=0
+  if [ "$_e" -gt 0 ] && [ "$_t" -gt 0 ]; then [ "$_t" -ge "$_e" ] && _x=1; elif [ "$_w" -ge "$_b" ]; then _x=1; fi
+  if [ "$_x" = 1 ]; then kill -TERM -- -"$_p" 2>/dev/null || tk "$_p" TERM; sleep 1; kill -KILL -- -"$_p" 2>/dev/null || tk "$_p" KILL; wait "$_p" 2>/dev/null; return 142; fi
   sleep 1; _w=$((_w + 1))
 done
 wait "$_p"

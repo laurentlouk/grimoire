@@ -68,7 +68,7 @@ const DEFAULT_DELIVER = 'incremental' // after each landing: push the landed SHA
 const DEFAULT_MERGE_WAIT_MIN = 30 // project branches: how long an issue PR's step waits for its checks and its merge, in all ({repos:[{mergeWaitMin}]})
 const SHIP_PUSH_FAILURES = 2 // consecutive failed pushes before a repo's incremental pushes stop (a pre-push hook that demands the gate stops them at once)
 const SHIP_DEADLINE_SEC = 540 // the ship script's own deadline (GRIMOIRE_SHIP_DEADLINE overrides it): under the ship's 12-min hard limit, which also counts the agent's start, and under the Bash tool's 600-s maximum — a ship given up on has stopped before the next ship, the halt ship or the gate touches the same worktree and PR
-const SHIP_PUSH_SEC = 480 // the push alone (a pre-push hook may run the tests), never past the deadline; it was 900 s, longer than the ship's own hard limit
+const SHIP_PUSH_SEC = 480 // the push alone (a pre-push hook may run the tests), never past the deadline; it was 900 s, longer than the ship's own hard limit (GRIMOIRE_SHIP_PUSH overrides it — the tests use it)
 const SHIP_LOCK_WAIT_SEC = 150 // how long a ship waits for its repo's ship lock (GRIMOIRE_SHIP_LOCK_WAIT overrides it) before it reports LOCK busy and moves nothing
 const SHIP_LOCK_STALE_SEC = 900 // a ship's lock whose pid is still alive is taken over past this age (a reused pid): above any ship script's deadline
 const GATE_LOCK_STALE_SEC = 1200 // the gate's lock is taken over past this age: its Bash calls are short-lived shells, so there is no pid to check
@@ -1157,7 +1157,7 @@ ${withRootCd(envScript(checks))}
 // repo runs in parallel, each network call has its own limit, and the whole script one deadline, so
 // it returns well inside the Bash tool's 120 s.
 const RECONCILE_DEADLINE_SEC = 90 // GRIMOIRE_RECONCILE_DEADLINE (seconds) in the environment overrides it — the tests use it
-const RECONCILE_STEP_SEC = 30 // one fetch or one gh call, never past the deadline
+const RECONCILE_STEP_SEC = 30 // one fetch or one gh call, never past the deadline (GRIMOIRE_RECONCILE_STEP overrides it — the tests use it)
 // A marker records each landed task in the COMPACT form `[id, headSha]`, or `[id, headSha, firstSha]`
 // when the task's first commit is not its head; the 0.9.0 object form `{id, headSha, firstSha?, title?}`
 // is still read. stateFor fills MARKER_MAX_CHARS rather than stopping at a fixed count: ~80 tasks fit
@@ -2801,6 +2801,7 @@ function shipPrompt(repo, plan) {
   const H = [
     'set -u',
     `DL=\${GRIMOIRE_SHIP_DEADLINE:-${SHIP_DEADLINE_SEC}}; case "$DL" in ''|*[!0-9]*) DL=${SHIP_DEADLINE_SEC} ;; esac; LW=\${GRIMOIRE_SHIP_LOCK_WAIT:-${SHIP_LOCK_WAIT_SEC}}; case "$LW" in ''|*[!0-9]*) LW=${SHIP_LOCK_WAIT_SEC} ;; esac`,
+    ...(plan.push ? [`PT=\${GRIMOIRE_SHIP_PUSH:-${SHIP_PUSH_SEC}}; case "$PT" in ''|*[!0-9]*|0*) PT=${SHIP_PUSH_SEC} ;; esac`] : []),
     'GIT_TERMINAL_PROMPT=0; GH_PROMPT_DISABLED=1; export GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED',
     SHIP_HELPERS,
   ]
@@ -2867,13 +2868,13 @@ function shipPrompt(repo, plan) {
             ...(record ? deltaRecord(plan.delta) : []),
             `XH=$(git -C "$W" rev-parse HEAD 2>/dev/null); [ -n "$XH" ] || XH=${h}`,
             `if [ -n "$R" ] && { [ "$R" = "$XH" ] || git -C "$P" merge-base --is-ancestor "$XH" "$R" 2>/dev/null; }; then echo "PUSH ok=1 remote=${h} already=1"`,
-            `elif GIT_TERMINAL_PROMPT=0 to ${SHIP_PUSH_SEC} git -C "$W" push origin "$XH":refs/heads/${branch} >"$O" 2>&1; then echo "PUSH ok=1 remote=$(git -C "$W" rev-parse ${h})"`,
+            `elif GIT_TERMINAL_PROMPT=0 to "$PT" git -C "$W" push origin "$XH":refs/heads/${branch} >"$O" 2>&1; then echo "PUSH ok=1 remote=$(git -C "$W" rev-parse ${h})"`,
             `else RC=$?; HK=0; grep -qiE 'pre-push|hook declined' "$O" && HK=1; echo "PUSH ok=0 hook=$HK exit=$RC"; tail -n 5 "$O"; PUSHOK=0${record ? '; [ "$DS" = ok ] && { echo "DELTA bad step=push: the run branch did not take the push" >"$DO"; DS=bad; }' : ''}; fi`,
             '  fi',
           ]
         : [
             `  elif [ -n "$R" ] && { case "$R" in ${h}*) true ;; *) git -C "$P" merge-base --is-ancestor ${h} "$R" 2>/dev/null ;; esac; }; then echo "PUSH ok=1 remote=${h} already=1"`,
-            `  elif GIT_TERMINAL_PROMPT=0 to ${SHIP_PUSH_SEC} git -C "$W" push origin ${h}:refs/heads/${branch} >"$O" 2>&1; then echo "PUSH ok=1 remote=$(git -C "$W" rev-parse ${h})"`,
+            `  elif GIT_TERMINAL_PROMPT=0 to "$PT" git -C "$W" push origin ${h}:refs/heads/${branch} >"$O" 2>&1; then echo "PUSH ok=1 remote=$(git -C "$W" rev-parse ${h})"`,
             `  else RC=$?; HK=0; grep -qiE 'pre-push|hook declined' "$O" && HK=1; echo "PUSH ok=0 hook=$HK exit=$RC"; tail -n 5 "$O"; PUSHOK=0; fi`,
           ]),
       'fi',

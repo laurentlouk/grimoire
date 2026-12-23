@@ -1521,7 +1521,7 @@ happens under one second lock, the mutex `<lock>.brk`, taken as the journal's lo
 **Deadlines.**
 
 - The script stops itself by 540 s (`GRIMOIRE_SHIP_DEADLINE` overrides that), inside the ship's
-  hard limit and the Bash tool's 600-s maximum, and the push by 480 s.
+  hard limit and the Bash tool's 600-s maximum, and the push by 480 s (`GRIMOIRE_SHIP_PUSH`).
 - Each network call runs in its own process group, killed whole at its limit, so a hung pre-push
   hook dies with its push.
 - The repo's `laneSetup`, run when the ship worktree is created, is bounded the same way (at most
@@ -1716,11 +1716,13 @@ it is under bash, zsh and dash.
 - Per repo, in parallel, it fetches the run branch and the base (when `baseBranch` is on
   `origin`: a stale base would misjudge `inBase` and `ahead`). Then it lists the branch's PRs and
   checks every listed task against the branch and the base.
-- Each fetch and `gh` call has a 30-second limit, and the whole script a 90-second deadline (the
-  Bash tool allows 120 s). A repo still running then is stopped and named in a `WARN` line.
+- Each fetch and `gh` call has a 30-second limit (`GRIMOIRE_RECONCILE_STEP`), and the whole
+  script a 90-second deadline (`GRIMOIRE_RECONCILE_DEADLINE`; the Bash tool allows 120 s). A repo
+  still running then is stopped and named in a `WARN` line.
 - Without `perl`, `timeout` or `gtimeout`, each fetch and `gh` call runs in the background and is
   killed at its time limit, with its process group or its process tree, so no fetch outlives the
-  script.
+  script. The limit is read from the clock: on a loaded machine each 1-second nap takes longer, and
+  counting naps would stretch it.
 
 It prints three kinds of line:
 
