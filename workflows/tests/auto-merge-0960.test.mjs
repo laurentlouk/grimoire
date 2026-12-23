@@ -124,7 +124,7 @@ if (HAS_JQ) {
   const RULES2 = JSON.stringify([{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }, { context: 'lint' }] } }, { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }] } }])
   const lookalike = c1.slice(0, 12) + (c1[12] === 'f' ? 'e' : 'f').repeat(28)
   const fresh = (set = {}) => {
-    for (const f of ['log', 'state', 'automerge', 'clean', 'failmerge', 'rules', 'protection', 'headoid', 'draft', 'head', 'url', 'mergestate', 'checks', 'failchecks']) X.sh(`rm -f gh-state/${f}`)
+    for (const f of ['log', 'state', 'automerge', 'clean', 'failmerge', 'rules', 'protection', 'headoid', 'draft', 'head', 'url', 'mergestate', 'checks', 'failchecks', 'baseprs', 'faillist', 'faildisable', 'failviewafter', 'closeonmerge', 'queueonfail', 'inqueue', 'failgraphql']) X.sh(`rm -f gh-state/${f}`)
     const base = { url: PR_URL, head: RUN_BRANCH, draft: 'false', headoid: c1, rules: RULES, ...set }
     for (const [k, v] of Object.entries(base)) if (v !== null) X.pr.set(k, v)
   }
@@ -188,6 +188,81 @@ if (HAS_JQ) {
     fresh({ failmerge: 'GraphQL: Auto merge is not allowed for this repository\n' })
     o = X.exec(SHELL, script).out
     ok(/^AUTOMERGE ok=0 url=\S+ step=merge$/m.test(o) && o.includes('Auto merge is not allowed for this repository'), `${SHELL}: a refused merge is step=merge, with gh's words under it`)
+  }
+  // ── a project branch's final PR (workflows/project-branches.md): no PR into the branch open, checked again
+  //    right before; merged at once or not at all, never left queued ──
+  let scriptPj = ''
+  await run('(capture the automerge script, a project-branch repo)', [T('PROJ-1')], by({
+    'impl:PROJ-1': impl(c1.slice(0, 7)),
+    'issue-pr:PROJ-1': { status: 'MERGED', headSha: c1, prUrl: 'https://github.com/x/y/pull/11' },
+    'base-merge:api': { status: 'MERGED', headSha: c1 },
+    'gate:api': { status: 'DONE', summary: 'green', prUrl: PR_URL, headSha: c1 },
+    'automerge:api': (p) => { scriptPj = scriptOf(p); return { output: 'AUTOMERGE ok=0 step=gh' } },
+  }), { args: { ...QUIET, repos: realRepo(X.W, { autoMerge: 'all', branchModel: 'project' }), builtinEnvChecks: false } })
+  ok(scriptPj.includes("B='project/proj-700'") && scriptPj.includes("M='merge'") && !script.includes('step=open-prs') && !script.includes('--disable-auto'), "captured: the project branch, a merge commit; the other script has none of it")
+  const PASSED = JSON.stringify([{ name: 'test', bucket: 'pass' }])
+  for (const SHELL of SHELLS) {
+    console.log(`\n── AM-P · ${SHELL}`)
+    fresh({ head: 'project/proj-700', baseprs: JSON.stringify([{ number: 45 }, { number: 46 }]), checks: PASSED, mergestate: 'CLEAN', clean: '1' })
+    let o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=open-prs$`, 'm').test(o) && o.includes('still open into project/proj-700: #45 #46') && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: PRs still open into the project branch → step=open-prs, named, no gh pr merge`)
+    fresh({ head: 'project/proj-700', faillist: '1', checks: PASSED, mergestate: 'CLEAN', clean: '1' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(/^AUTOMERGE ok=0 url=\S+ step=open-prs$/m.test(o) && o.includes('could not be listed') && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: the list cannot be read → refused, no gh pr merge`)
+    fresh({ head: 'project/proj-700' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=pending$`, 'm').test(o) && X.pr.ops().some((l) => /^checks .*--watch/.test(l)) && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: its required checks still pending after the wait → step=pending, no gh pr merge`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'CLEAN', clean: '1' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=1 url=${PR_URL} head=${c1} merged=1$`, 'm').test(o) && X.pr.ops().filter((l) => l.startsWith('list-base')).length === 2, `${SHELL}: checks passed, nothing open, checked twice → merged at once`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'BLOCKED' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=pending$`, 'm').test(o) && X.pr.ops().includes(`merge ${PR_URL} --disable-auto`), `${SHELL}: GitHub would only queue it → the queue is cancelled, step=pending`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'BLOCKED', faildisable: '1' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=queued$`, 'm').test(o) && o.includes('could not be cancelled'), `${SHELL}: a cancel that fails is said, step=queued (${JSON.stringify(o.split('\n').filter((l) => /^AUTOMERGE/.test(l)))})`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'BLOCKED', failviewafter: '1' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=queued$`, 'm').test(o) && X.pr.ops().includes(`merge ${PR_URL} --disable-auto`), `${SHELL}: the PR unreadable after the merge → cancelled, and since nothing confirms it, step=queued`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'BLOCKED', closeonmerge: '1' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=pending$`, 'm').test(o) && o.includes('no merge is queued'), `${SHELL}: neither merged nor queued after the merge → step=pending, none queued`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'CLEAN', failmerge: 'HTTP 502\n', queueonfail: '1' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=merge$`, 'm').test(o) && X.pr.ops().includes(`merge ${PR_URL} --disable-auto`), `${SHELL}: gh pr merge failed though GitHub queued it → cancelled, step=merge`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'BLOCKED', inqueue: 'true' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=queued$`, 'm').test(o), `${SHELL}: no auto-merge left, but the PR sits in a merge queue → step=queued, never "none"`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'BLOCKED', failgraphql: '1' })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=queued$`, 'm').test(o), `${SHELL}: merge-queue membership unreadable → step=queued`)
+    fresh({ head: 'project/proj-700', checks: PASSED, mergestate: 'CLEAN', clean: '1', rules: JSON.stringify([{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }] } }, { type: 'merge_queue', parameters: {} }]) })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=merge-queue$`, 'm').test(o) && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: a base that merges through a merge queue → step=merge-queue, no gh pr merge`)
+    fresh({ head: 'project/proj-700', rules: JSON.stringify([{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }] } }, { type: 'merge_queue', parameters: {} }]) })
+    o = X.exec(SHELL, scriptPj).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=merge-queue$`, 'm').test(o) && !X.pr.ops().some((l) => /--watch/.test(l)), `${SHELL}: …refused before any wait for the checks`)
+    fresh({ head: 'project/proj-700' })
+    o = X.exec(SHELL, scriptPj, { GRIMOIRE_SHIP_DEADLINE: '60' }).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=pending$`, 'm').test(o) && !X.pr.ops().some((l) => /--watch/.test(l)) && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: no time left to wait → no wait, step=pending, no gh pr merge`)
+    fresh({ head: 'project/proj-700', mergestate: 'CLEAN' })
+    o = X.exec(SHELL, scriptPj, { GRIMOIRE_SHIP_DEADLINE: '60' }).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=bypass$`, 'm').test(o) && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: GitHub would merge it before its checks passed → step=bypass, no gh pr merge`)
+  }
+  for (const [out, want] of [
+    [`AUTOMERGE ok=0 url=${PR_URL} step=open-prs\nstill open into project/proj-700: #45`, { status: 'refused', url: PR_URL, method: 'merge', step: 'open-prs', reason: 'PRs into the project branch are still open (or could not be listed): merging this one deletes the branch and moves them onto the base. Merge or close each first, then merge it by hand, checking again right before (still open into project/proj-700: #45)' }],
+    [`AUTOMERGE ok=0 url=${PR_URL} step=pending`, { status: 'refused', url: PR_URL, method: 'merge', step: 'pending', reason: 'its required checks had not passed within the step, or GitHub would only have queued it, and a merge left queued would run with no one to check the project branch again: none is queued. Merge it by hand once it can merge at once, after checking that no PR into the project branch is open' }],
+    [`AUTOMERGE ok=0 url=${PR_URL} step=merge-queue`, { status: 'refused', url: PR_URL, method: 'merge', step: 'merge-queue', reason: "the base merges through a ruleset's merge queue, so a project branch's final PR cannot merge at once, with the open PRs checked right before: merge it by hand, after checking that no PR into the project branch is open" }],
+    [`AUTOMERGE ok=0 url=${PR_URL} step=queued`, { status: 'refused', url: PR_URL, method: 'merge', step: 'queued', reason: 'a merge GitHub queued could not be cancelled, or the PR may sit in a merge queue: cancel it by hand (`gh pr merge <url> --disable-auto`, or remove it from the merge queue on its page), or make sure no PR into the project branch is open before it runs' }],
+  ]) {
+    const r = await run(`AM-PR · ${out.split('\n')[0]}`, [T('PROJ-1')], by({
+      'impl:PROJ-1': impl(c1.slice(0, 7)),
+      'issue-pr:PROJ-1': { status: 'MERGED', headSha: c1, prUrl: 'https://github.com/x/y/pull/11' },
+      'base-merge:api': { status: 'MERGED', headSha: c1 },
+      'gate:api': { status: 'DONE', summary: 'green', prUrl: PR_URL, headSha: c1 },
+      'automerge:api': { output: out },
+    }), { args: { ...QUIET, repos: realRepo(X.W, { autoMerge: 'all', branchModel: 'project' }), builtinEnvChecks: false } })
+    ok(eq(r.result.autoMerge.api, want), `read as ${JSON.stringify(r.result.autoMerge.api)}`)
   }
   // the engine reads each receipt
   for (const [out, want] of [

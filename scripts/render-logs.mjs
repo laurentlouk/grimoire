@@ -838,7 +838,7 @@ function client(score) {
     escalate: (e) => `${s(e.from)} → ${s(e.to)}: ${s(e.reason)}`,
     guard: (e) => `${s(e.stage)} r${s(e.round)} → ${s(e.decision)}: ${s(e.reason)}`,
     resolve: (e) => `${s(e.scout)} ${e.answered ? 'answered' : 'unanswered'}: ${s(e.question)}`,
-    integrate: (e) => s(e.status),
+    integrate: (e) => `${e.base ? `${s(e.base)} merged into the project branch: ` : ''}${s(e.status)}${e.pr ? ' · ' + s(e.pr) : ''}`,
     settle: (e) => `${s(e.repo)} → ${s(e.status)}${why(e)}`,
     replan: (e) => `#${s(e.n)} ${s(e.decision)}: ${s(e.reason)} (requeued ${s(e.requeued)})${Array.isArray(e.learnings) && e.learnings.length ? ' · learnings: ' + list(e.learnings) : ''}`,
     terminal: (e) => `${s(e.repo)} → ${s(e.verdict)}${why(e)}`,

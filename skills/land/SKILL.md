@@ -9,7 +9,7 @@ Take an open pull request from "opened" to "merged" with nothing left hanging. A
 
 Work in this order. Every `gh` call names its repository (`-R <owner>/<repo>`).
 
-1. **Read where the PR stands.** `gh pr view <number> -R <owner>/<repo> --json state,isDraft,mergeable,reviewDecision,statusCheckRollup,headRefName,baseRefName,url`. A merged or closed PR: say so and stop.
+1. **Read where the PR stands.** `gh pr view <number> -R <owner>/<repo> --json state,isDraft,mergeable,reviewDecision,statusCheckRollup,headRefName,baseRefName,url`. A merged or closed PR: say so and stop. A PR from a project branch into the base: "A project branch's final PR" below applies before its merge.
 2. **Make it easy to review.**
    - The description says what changed and why, how it was tested (with `verify`'s evidence when there is some), and where a reviewer should start. It links the issue, the spec and the plan.
    - A PR over about 400 changed lines, or one that holds two unrelated changes, is hard to review. Propose a split along the plan's slices. Split only when the user says yes.
@@ -52,6 +52,15 @@ Work in this order. Every `gh` call names its repository (`-R <owner>/<repo>`).
    6. With the merge command, name the safety net in one line: `sigma baseline --hub <hub> --refresh` on main after the merge. The owner runs it when they want. Never start it yourself, and never pass a Sigma command `--full`: only a person asks for a full capture.
 8. **After the merge,** the next step is `crystallize`, while the review threads are fresh.
 
+## A project branch's final PR
+
+A PR from a project branch into the base (`workflows/project-branches.md`) merges only while no PR into that project branch is open. At the merge, the base deletes the branch, and GitHub moves every PR still open into it onto the base, a queued merge with it.
+
+1. **List them:** `gh pr list -R <owner>/<repo> --base <project branch> --state open`.
+2. **Land or close each one first.** An issue PR that will not land: cancel its queued merge (`gh pr merge <number> -R <owner>/<repo> --disable-auto`), then close it, with the user's yes.
+3. **Check again right before the merge.** The list prints nothing, or the merge waits.
+4. **Hand the person the merge command** with `--merge`, never a squash. Under the repository's auto-merge, queue it only when it merges at once.
+
 ## A stack of pull requests
 
 A stack is PRs that each target the branch of the one below: #3 into #2's branch, #2 into #1's branch, #1 into `main`. Land it as one piece.
@@ -64,7 +73,7 @@ A stack is PRs that each target the branch of the one below: #3 into #2's branch
 
 ## Guardrails
 
-- **Never merge.** A person merges every PR, even when they tell you to merge: give them the exact command (`gh pr merge <number> -R <owner>/<repo>` with the repository's method), one per PR, in order. The host may refuse an agent's merge anyway. The one exception is `review`'s "Auto-merge, opt-in per repository": `gh pr merge <url> --auto` with the repo's `mergeMethod`, only under the rules that section sets, and never for a `crystallize` PR. The build loop queues it the same way for a repo with `"all"`. That section's opt-in covers a project-branch repository's issue PRs into its project branch too, with `--merge`.
+- **Never merge.** A person merges every PR, even when they tell you to merge: give them the exact command (`gh pr merge <number> -R <owner>/<repo>` with the repository's method), one per PR, in order. The host may refuse an agent's merge anyway. The one exception is `review`'s "Auto-merge, opt-in per repository": `gh pr merge <url> --auto` with the repo's `mergeMethod`, only under the rules that section sets, and never for a `crystallize` PR. The build loop queues it the same way for a repo with `"all"`. That section's opt-in covers a project-branch repository's issue PRs into its project branch too, with `--merge`. Cancelling a queued merge (`gh pr merge <number> --disable-auto`) merges nothing; closing a PR needs the user's yes.
 - **Push only to the PR's own branch.** Never to its base. Never force-push a branch someone else works on, unless the user says so.
 - **Never hide a failure.** No skipped, disabled or loosened check, no weakened test, no retry-until-green.
 - **Show before you post.** A reply, a description rewrite, a comment or a label is shown to the user first, unless they asked for that exact post in their own words.

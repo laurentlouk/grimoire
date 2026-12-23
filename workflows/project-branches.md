@@ -30,7 +30,7 @@ main ─────────────────────────
    - Then the full gate and every local gate that applies to the cumulative diff.
    - A guard review covers the merged tree: each issue's tests proved only that issue's own premise.
    - It merges with a merge commit, so each issue's merge stays on the base and can be reverted on its own.
-4. **Deploy stays at the base's merge.** A project reaches production as one merge.
+4. **Deploy stays at the base's merge.** A project reaches production as one merge. A host that builds a preview per branch builds one for each push to `project/**`, which is harmless: production still deploys from the base alone.
 
 A head branch of an issue PR never starts with the project prefix: a rule on `project/**` would apply to it as well.
 
@@ -39,6 +39,25 @@ A head branch of an issue PR never starts with the project prefix: a rule on `pr
 - **An issue PR** merges by `gh pr merge <url> --auto --merge` once its review has passed. GitHub merges it when the project branch's required checks pass. Turning on `branchModel: "project"` is the opt-in for these merges: they go into the project branch, never the base, and nothing deploys from it.
 - **The final PR** into the base merges as any PR does. A person merges it, unless the repository opts into auto-merge (`autoMerge: "all"`, `review`'s "Auto-merge, opt-in per repository").
 - **Both merge with a merge commit,** whatever `mergeMethod` says. A squash would erase the issue merges a revert needs.
+
+## Before a final PR merges: no PR into the project branch is open
+
+**A final PR merges only while no PR into its project branch is open.** Merge or close each one first, then check again right before the merge:
+
+```bash
+gh pr list --base <project branch> --state open
+```
+
+It must print nothing. The reason:
+
+- A repository with `delete_branch_on_merge` deletes the project branch when its final PR merges.
+- GitHub then moves every PR still open into that branch onto the base.
+- An issue PR whose merge was queued would merge into the base on its own, without the full gate.
+
+Two more rules follow from it:
+
+- **An issue PR left open never keeps a queued merge.** Whoever gives up waiting on one cancels its merge: `gh pr merge <url> --disable-auto`.
+- **A final PR merges at once, or not at all.** A merge left queued runs later, with no one to check the project branch again. Queue `--auto` only when GitHub merges it on the spot, every required check passed, and cancel it otherwise. A base that merges through a merge queue never merges at once: merge its final PR by hand, after the check. The loop refuses a ruleset's merge queue up front, and reports a PR it finds in any merge queue.
 
 ## When to use it, and when to go straight to the base
 
@@ -71,7 +90,7 @@ Per repository, in `grimoire.config.json`:
 | `gate.revertExempt` | `{ until: "YYYY-MM-DD" }`: a pure revert PR into the base may skip the full gate until that day (below) |
 | `mergeMethod` | not read for either kind of PR: both merge with a merge commit |
 
-`implement` and `review` read these keys. The build loop does not read them yet: it lands every task on its run branch, as before.
+`implement`, `review` and the build loop read these keys. The loop also reads `mergeWaitMin` (30 by default): how long an issue PR's step waits for its checks and its merge.
 
 A targeted gate picks its tests from the files that changed, never from a share chosen by hand:
 
@@ -101,6 +120,7 @@ Check each before the first project runs. A missing one fails at the first issue
 - **CI on PRs into the project branch.** Every workflow that runs on PRs into the base also runs on PRs into `project/**`.
 - **Required checks on `project/**`.** The same ones as the base. Without them, auto-merge has nothing to wait for and merges at once.
 - **Merge commits allowed,** and auto-merge allowed in the repository's settings: `gh pr merge --auto` fails without it.
+- **`delete_branch_on_merge`, either way.** On, a final PR's merge deletes the project branch, which is why no PR into it may be open then ("Before a final PR merges"). Off, delete the branch by hand once its final PR has merged.
 - **Branches need not be up to date before merging,** on `project/**`. Otherwise every issue PR waits for a rebase onto the one merged before it.
 - **The identity that builds may push the project branch directly.** It does so three times: when it cuts the branch, when it merges the base in before the final gate, and for the final review's own fixes. A rule that requires checks on every push needs a bypass for that identity.
 
@@ -173,6 +193,14 @@ Its first line is the verdict:
 | `REVERT no <check>: <why>` | exit 1: run the full gate, as for any other change |
 
 A gate hook that holds the PR until the full gate has passed can call it first.
+
+## In the build loop
+
+A repository with `branchModel: "project"` builds this way under `/grimoire:orchestrate` (`workflows/README.md`, "Project branches"):
+
+1. Every task runs in its own lane, cut from the project branch.
+2. Once its review passes, its issue PR step runs the targeted gate, opens its PR, waits for its checks and its merge, and brings the checkout's project branch to origin's.
+3. Once every task has landed, the base is merged into the project branch. Then come the final review with the merged-tree guard, the full gate, and the final PR into the base.
 
 ## In a session
 

@@ -111,10 +111,14 @@ const log = (x) => fs.appendFileSync(path.join(S, 'log'), x + '\\n')
 const a = process.argv.slice(2), op = a[0] + ' ' + a[1]
 const opt = (k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : undefined }
 if (rd('failview') && op === 'pr view') { log('view-failed'); process.stderr.write('HTTP 502\\n'); process.exit(1) }
+// \`failviewafter\`: the PR cannot be read once a merge was asked for
+if (rd('failviewafter') && op === 'pr view' && rd('log').includes('merge ')) { log('view-failed'); process.stderr.write('HTTP 502\\n'); process.exit(1) }
 if (rd('faillist') && op === 'pr list') { log('list-failed'); process.stderr.write('HTTP 502\\n'); process.exit(1) }
 const url = rd('url').trim()
 const delay = Number(rd('delay', '0'))
 if (delay && (op === 'pr edit' || op === 'pr ready')) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay) }
+// the PRs open into a base (\`baseprs\`, JSON of {number}, default none): a project branch's final merge checks them
+if (op === 'pr list' && opt('--base') && !opt('--head')) { log('list-base ' + opt('--base')); const r = spawnSync('jq', ['-r', opt('--jq') || '.'], { input: rd('baseprs', '[]'), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0) }
 if (op === 'pr list') { const h = opt('--head'), head = rd('head').trim(); if (url && rd('state', 'OPEN').trim() === 'OPEN' && !(h && head && h !== head)) process.stdout.write(url + '\\n'); process.exit(0) }
 if (op === 'pr create') { wr('url', 'https://github.com/x/y/pull/9'); wr('head', opt('--head') || ''); wr('draft', a.includes('--draft') ? 'true' : 'false'); wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('create'); process.stdout.write('https://github.com/x/y/pull/9\\n'); process.exit(0) }
 if (op === 'pr edit') { wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('edit'); process.exit(0) }
@@ -127,8 +131,11 @@ if (op === 'pr view') {
   const r = spawnSync('jq', ['-r', jq], { input: JSON.stringify(json), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0)
 }
 // auto-merge: \`merge <args>\` in the log; a clean PR (\`clean\`) merges at once, any other queues
+// \`--disable-auto\` cancels a queued merge (\`faildisable\`: it cannot); \`closeonmerge\`: the PR reads CLOSED once merged
+if (op === 'pr merge' && a.includes('--disable-auto')) { log('merge ' + a.slice(2).join(' ')); if (rd('faildisable')) { process.stderr.write('HTTP 502\\n'); process.exit(1) } wr('automerge', ''); process.exit(0) }
 if (op === 'pr merge') {
-  if (rd('failmerge')) { log('merge-failed'); process.stderr.write(rd('failmerge')); process.exit(1) }
+  if (rd('failmerge')) { log('merge-failed'); process.stderr.write(rd('failmerge')); if (rd('queueonfail')) wr('automerge', 'MERGE'); process.exit(1) }
+  if (rd('closeonmerge')) { log('merge ' + a.slice(2).join(' ')); wr('state', 'CLOSED'); process.exit(0) }
   log('merge ' + a.slice(2).join(' '))
   if (rd('clean')) wr('state', 'MERGED'); else wr('automerge', (a.find((x) => /^--(merge|squash|rebase)$/.test(x)) || '').slice(2).toUpperCase())
   process.exit(0)
@@ -140,6 +147,8 @@ if (op === 'pr checks') {
   const r = spawnSync('jq', ['-r', opt('--jq') || '.'], { input: rd('checks', '[]'), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0)
 }
 // the base branch's rules (\`rules\`, JSON, default none) and classic protection (\`protection\`, JSON, or a 404)
+// GraphQL: whether the PR sits in a merge queue (\`inqueue\`: true | false, default false; \`failgraphql\`: it cannot be read)
+if (a[0] === 'api' && a[1] === 'graphql') { log('graphql'); if (rd('failgraphql')) { process.stderr.write('HTTP 502\\n'); process.exit(1) } process.stdout.write(rd('inqueue', 'false').trim() + '\\n'); process.exit(0) }
 if (a[0] === 'api') {
   const p = a[1] || '', jq = opt('--jq')
   const json = p.includes('/rules/branches/') ? rd('rules', '[]') : p.endsWith('/protection/required_status_checks') ? rd('protection') : ''

@@ -59,6 +59,7 @@ The PR is what a human reads before merging. On most forges it is also what clos
   1. **Closing lines.** One line per landed task the header lists, with the forge's closing keyword and that task's issue.
      - On GitHub or GitLab issues: `Closes #N` (or `Closes owner/repo#N` when the issue lives in another repository). Use one keyword per issue: "Closes #1, #2" closes only #1.
      - For Jira or Linear: the issue key on its own line, which their integration links.
+     - When the header says this is a project branch's final PR, every line takes the closing keyword (`Closes SHOP-31`), whatever the tracker. That overrides the key on its own.
      - Also close the parent ticket when every one of its sub-issues is in this PR.
   2. **What changes**: one line per task, in the order they landed.
   3. **What the tasks recorded**: facts an issue or the spec asked to keep in the PR or in "the task output" (measured counts, before/after numbers, a decision and its evidence, each residual risk and why it is accepted). Copy them from the reports in the header; never invent one.

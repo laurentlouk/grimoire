@@ -31,6 +31,8 @@ Personas (review lenses) live in `../personas/<id>.md`.
 | `verify.md` | checks each gating finding before a fix is bought | sonnet |
 | `guard.md` | post-fix guard | sonnet |
 | `integrate.md` | lane → run-branch merge | cheap |
+| `issue-pr.md` | a project-branch repo's lane → its issue PR into the run branch: the targeted gate, the PR, its merge once the checks pass | sonnet |
+| `base-merge.md` | a project-branch repo, before its final review: the base merged into the run branch, and pushed | sonnet |
 | `gate.md` | the repo's gate command + PR (title and body) | sonnet |
 | `ship.md` | after a landing: push the landed SHA (fast-forward, own worktree), open or update the draft PR; on a halt, the status comment; after a green gate, the seal; before the gate, the SYNC of the design's delta into the run branch | haiku |
 | `automerge.md` | at a run's end, for a repo that opted in (`autoMerge: "all"`): queue `gh pr merge --auto` on its ready PR, after the script's own checks | haiku |

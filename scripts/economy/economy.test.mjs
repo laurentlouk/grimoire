@@ -154,6 +154,8 @@ try {
   const colon = { tasks: new Set(['org/r:12', 'api:final']), repos: new Set(['api', 'org/r', 'grimoire']) }
   eq(attribute('privacy:org/r:12#2', colon), { kind: 'privacy', task: 'org/r:12', repo: null, lens: 'privacy' }, 'a task id with ":" and an attempt suffix keeps its task')
   eq(attribute('privacy:api:final#1', colon), { kind: 'privacy', task: 'api:final', repo: 'api', lens: 'privacy' }, 'a terminal slot with an attempt suffix keeps its task')
+  eq(attribute('issue-pr:org/r:12', colon), { kind: 'issue-pr', task: 'org/r:12', repo: null, lens: null }, "a project-branch lane's issue PR step is an engine step, never a lens")
+  eq(attribute('base-merge:api', colon), { kind: 'base-merge', task: null, repo: 'api', lens: null }, "the base merge before a project branch's final gate is an engine step")
   eq(attribute('fix:org/r:12:spec#3', colon), { kind: 'fix', task: 'org/r:12', repo: null, lens: null }, 'a fix of such a task: the attempt, then the stage, are dropped')
   // #56 (b): run-level kinds never carry a repo or task, whatever their label holds
   eq(['preflight:grimoire:perf-scout', 'journal#3', 'status#1', 'claim:api', 'replan#2', 'hydrate:api'].map((l) => attribute(l, colon)),
