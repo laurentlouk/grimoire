@@ -13,20 +13,22 @@ For a project branch's final PR (`workflows/project-branches.md`), the script al
 
 - stops while any PR into the project branch is open, or when it cannot list them;
 - waits for the required checks within its deadline, then lists the open PRs again, right before the merge;
-- merges at once or not at all: a merge GitHub would only queue is cancelled (`gh pr merge --disable-auto`), and it stops with `step=pending`.
+- merges at once or not at all: a merge GitHub would only queue is cancelled (`gh pr merge --disable-auto`), and it stops with `step=pending`;
+- says so when a queued merge could not be cancelled (`step=queued`).
 
 **Your whole job is one Bash call.** Run the script exactly as given, from the orchestrating workspace root, with the Bash tool's timeout at its maximum (600000 ms). Then report what it printed. The script stops itself before that limit.
 
 ## Rules
 
 - **Copy the script verbatim.** Do not edit, reformat or re-quote any line.
-- **Never merge any other way.** No `gh pr merge` without `--auto`, no `--admin`, no merge through the API or the web page, no bypass of a rule or a check.
+- **Never merge any other way.** No `gh pr merge` without `--auto`, no `--admin`, no merge through the API or the web page, no bypass of a rule or a check. The script's own `gh pr merge --disable-auto` is the one exception: it cancels a merge and merges nothing.
 - **The script decides on its own.** `AUTOMERGE ok=0 step=…` is a result, not a problem to fix:
   - `checks`: the base branch requires no CI check. Never add one, never merge anyway.
   - `bypass`: GitHub would merge it before its required checks passed. Never wait and re-run, never merge anyway.
   - `draft`, `foreign`, `head`, `state`: the PR is not the one the gate certified, or not open. Never mark it ready, push or rebase.
   - `open-prs`: PRs into the project branch are still open, or could not be listed. Never close or merge them.
-  - `pending`: the final PR's required checks had not passed in time, or GitHub would only queue it. Never wait and re-run.
+  - `pending`: the final PR's required checks had not passed in time, or GitHub would only queue it. None is queued. Never wait and re-run.
+  - `queued`: a merge GitHub queued could not be cancelled. Never retry: the loop tells a person to cancel it.
   - `merge`, `view`, `verify`, `gh`: gh or GitHub refused or could not be read. Never retry.
 - **Run no other command**: no git, no gh, no build, no test. Push nothing, edit no PR, close nothing.
 - **Never `cd`**: it may be aliased in this shell. The script uses a guarded `cd`.

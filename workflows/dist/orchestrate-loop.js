@@ -2441,6 +2441,12 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
     LOCK_NOW_FN,
     SHIP_HELPERS,
     `T0=$(now); P=${shq(repoPath(repo))}; U=${shq(str(prUrl))}; B=${shq(runBranchFor(repo))}; H=${shq(str(head))}; D=${shq(str(deltaHead))}; M=${shq(method)}; O=$(mktemp); V=; HO=`,
+    ...(pj
+      ? [
+          `# a project branch: cancel any queued merge, then read what is true: merged, none queued, or still queued (or unreadable)`,
+          `am_dequeue() { (cdir "$P" && to 30 gh pr merge "$U" --disable-auto) >/dev/null 2>&1; Q=$( (cdir "$P" && to 30 gh pr view "$U" --json state,autoMergeRequest --jq ${shq(jqAfter)}) 2>/dev/null) || Q=; case "$Q" in MERGED*) echo merged ;; *" false") echo none ;; *) echo queued ;; esac; }`,
+        ]
+      : []),
     `# a certified head, whole: a 40-hex sha as it is, a shorter one resolved in the checkout (an ambiguous one resolves to nothing)`,
     `am_full() { case "$1" in '') return 0 ;; esac; if printf '%s' "$1" | grep -Eq '^[0-9a-f]{40}$'; then printf '%s' "$1"; else (cdir "$P" && git rev-parse -q --verify "$1^{commit}") 2>/dev/null; fi; }`,
     `# 1 · the PR as GitHub has it: open, out of draft, the run branch's, at the certified head exactly`,
@@ -2469,21 +2475,34 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
       ? [
           `    # project branch: wait for the required checks within the deadline, then check the open PRs again, right before`,
           '    if [ "$RC" != 0 ] && [ "$NP" -lt "$RC" ]; then W=$((DL - ($(now) - T0) - 120)); if [ "$W" -gt 10 ]; then (cdir "$P" && to "$W" gh pr checks "$U" --required --watch --interval 20) >/dev/null 2>&1 || :; fi',
-          `      NP=$( (cdir "$P" && to 30 gh pr checks "$U" --required --json name,bucket --jq ${shq(jqPassed)}) 2>/dev/null) || :; case "$NP" in ''|*[!0-9]*) NP=0 ;; esac; BY=0; fi`,
+          `      NP=$( (cdir "$P" && to 30 gh pr checks "$U" --required --json name,bucket --jq ${shq(jqPassed)}) 2>/dev/null) || :; case "$NP" in ''|*[!0-9]*) NP=0 ;; esac`,
+          '      BY=0; case "$MS" in CLEAN|HAS_HOOKS|UNSTABLE) [ "$NP" -lt "$RC" ] && BY=1 ;; esac; fi',
         ]
       : []),
     '    if [ "$RC" = 0 ]; then echo "AUTOMERGE ok=0 url=$U step=checks"',
     '    elif [ "$BY" = 1 ]; then echo "AUTOMERGE ok=0 url=$U step=bypass"',
     ...(pj ? ['    elif [ "$NP" -lt "$RC" ]; then echo "AUTOMERGE ok=0 url=$U step=pending"; echo "its required checks had not all passed within the step"', ...openPrs('    ')] : []),
     `    # 4 · queue it, pinned to the head checked above; then read what GitHub did`,
-    '    elif ! (cdir "$P" && to 60 gh pr merge "$U" --auto "--$M" --match-head-commit "$HO") >"$O" 2>&1; then echo "AUTOMERGE ok=0 url=$U step=merge"; tail -n 5 "$O"',
-    '    else',
-    `      A=$( (cdir "$P" && to 30 gh pr view "$U" --json state,autoMergeRequest --jq ${shq(jqAfter)}) 2>/dev/null) || A=`,
-    '      case "$A" in',
-    '        MERGED*) echo "AUTOMERGE ok=1 url=$U head=$HO merged=1" ;;',
-    pj ? '        "OPEN true") (cdir "$P" && to 30 gh pr merge "$U" --disable-auto) >/dev/null 2>&1; echo "AUTOMERGE ok=0 url=$U step=pending"; echo "GitHub would only queue it: the queue is cancelled" ;;' : '        "OPEN true") echo "AUTOMERGE ok=1 url=$U head=$HO queued=1" ;;',
-    '        *) echo "AUTOMERGE ok=0 url=$U step=verify"; echo "the PR reads \\"$A\\" after gh pr merge --auto" ;;',
-    '      esac',
+    ...(pj
+      ? [
+          `    elif ! (cdir "$P" && to 60 gh pr merge "$U" --auto "--$M" --match-head-commit "$HO") >"$O" 2>&1; then R=$(am_dequeue); case "$R" in merged) echo "AUTOMERGE ok=1 url=$U head=$HO merged=1" ;; none) echo "AUTOMERGE ok=0 url=$U step=merge"; tail -n 5 "$O" ;; *) echo "AUTOMERGE ok=0 url=$U step=queued"; echo "gh pr merge failed, and a merge it may have queued could not be cancelled"; tail -n 5 "$O" ;; esac`,
+          '    else',
+          `      A=$( (cdir "$P" && to 30 gh pr view "$U" --json state,autoMergeRequest --jq ${shq(jqAfter)}) 2>/dev/null) || A=`,
+          '      case "$A" in',
+          '        MERGED*) echo "AUTOMERGE ok=1 url=$U head=$HO merged=1" ;;',
+          '        *) R=$(am_dequeue); case "$R" in merged) echo "AUTOMERGE ok=1 url=$U head=$HO merged=1" ;; none) echo "AUTOMERGE ok=0 url=$U step=pending"; echo "GitHub would only have queued it (it read \\"$A\\"): no merge is queued" ;; *) echo "AUTOMERGE ok=0 url=$U step=queued"; echo "it read \\"$A\\" after gh pr merge --auto, and its queued merge could not be cancelled" ;; esac ;;',
+          '      esac',
+        ]
+      : [
+          '    elif ! (cdir "$P" && to 60 gh pr merge "$U" --auto "--$M" --match-head-commit "$HO") >"$O" 2>&1; then echo "AUTOMERGE ok=0 url=$U step=merge"; tail -n 5 "$O"',
+          '    else',
+          `      A=$( (cdir "$P" && to 30 gh pr view "$U" --json state,autoMergeRequest --jq ${shq(jqAfter)}) 2>/dev/null) || A=`,
+          '      case "$A" in',
+          '        MERGED*) echo "AUTOMERGE ok=1 url=$U head=$HO merged=1" ;;',
+          '        "OPEN true") echo "AUTOMERGE ok=1 url=$U head=$HO queued=1" ;;',
+          '        *) echo "AUTOMERGE ok=0 url=$U step=verify"; echo "the PR reads \\"$A\\" after gh pr merge --auto" ;;',
+          '      esac',
+        ]),
     '    fi',
     '  fi',
     'fi',
@@ -7521,7 +7540,8 @@ const AUTO_MERGE_REFUSED = {
   checks: 'the base branch requires no CI check, so GitHub would merge it before CI ran: require the checks, or merge it by hand',
   bypass: 'GitHub would merge it now, before its required checks passed, because the account that merges can bypass the rules: merge it by hand once CI is green',
   'open-prs': 'PRs into the project branch are still open (or could not be listed): merging this one deletes the branch and moves them onto the base. Merge or close each first, then merge it by hand, checking again right before',
-  pending: 'its required checks had not passed within the step, and a merge left queued would run with no one to check the project branch again: merge it by hand once they pass, after checking that no PR into the project branch is open',
+  pending: 'its required checks had not passed within the step, or GitHub would only have queued it, and a merge left queued would run with no one to check the project branch again: none is queued. Merge it by hand once it can merge at once, after checking that no PR into the project branch is open',
+  queued: 'a merge GitHub queued could not be cancelled: cancel it by hand (`gh pr merge <url> --disable-auto`), or make sure no PR into the project branch is open before it runs',
 }
 async function queueAutoMerge(repo) {
   const st = shipState[repo]
@@ -7864,4 +7884,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 91e80eb846762a8788688356ef0a0a0bf1e923e8d748962558867433e6d1cefb · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 50537cf76fd713baa8dac1deb82d05d705137adc077dfce25859afc14d08f427 · do not edit: scripts/build-engine.mjs

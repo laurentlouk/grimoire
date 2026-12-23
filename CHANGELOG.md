@@ -19,7 +19,7 @@
 - **A final PR merges only while no PR into its project branch is open** (`workflows/project-branches.md`, "Before a final PR merges"). With `delete_branch_on_merge`, its merge deletes the project branch, and GitHub moves every PR still open into it onto the base, a queued merge with it. So under `autoMerge: "all"`, the end-of-run merge of a project branch's final PR:
   1. stops while any PR into the project branch is open, or when it cannot list them (`step=open-prs`, the PRs named);
   2. waits for the required checks within its deadline, then lists the open PRs again, right before the merge;
-  3. merges at once or not at all. A merge GitHub would only queue is cancelled (`step=pending`), since nothing would check the branch again before it ran.
+  3. merges at once or not at all. A merge GitHub would only queue is cancelled (`step=pending`), since nothing would check the branch again before it ran. Every exit of the step cancels a merge GitHub may have queued, and reads the PR again; one it cannot cancel is said (`step=queued`).
 
   `land` and `review` state the same precondition, and `land` checks it before it hands over a final PR's merge.
 - **Tracker states:** an issue moves to in review when its issue PR merges into the project branch, never to done. Done comes with the final PR's merge. The status brief puts back in review an issue the tracker's own automation moved to done.
@@ -39,6 +39,7 @@ What the project around it has to match (`workflows/project-branches.md`):
 - **The forge (rulesets, CI):**
   - CI on every PR into `project/**`, and the base's required checks required on `project/**` too;
   - merge commits and auto-merge allowed, and no "up to date before merging" rule on `project/**`;
+  - `delete_branch_on_merge` either way: on, a final PR's merge deletes the project branch (hence the rule above); off, delete it by hand after the final merge;
   - a bypass for the identity the loop runs as. It pushes the project branch directly three times: when it cuts it, when it merges the base in before the final review, and for the final review's fixes.
   - Issue PR heads are `issue/<key>/<task>`. They never start with `project/`, so a rule on `refs/heads/project/**` does not catch them.
 - **Gate hooks:** the targeted gate runs in the lane's worktree. Then `gh pr create --base project/<key> --head issue/<key>/<task>` runs from that same worktree, so a hook that reads the PR's base sees the project branch and the lane's stamp. The full gate runs once, in the final slot, before the final PR is marked ready.
@@ -63,7 +64,7 @@ Tests: `workflows/tests/project-branches.test.mjs`, 79 checks:
 - the prefix (without its slash, unusable, one that would hold the lane), an explicit branch, a squash refused, an unknown model, a task with no ticket;
 - the two briefs.
 
-`scripts/economy/economy.test.mjs` books both new steps as engine steps. `workflows/tests/auto-merge-0960.test.mjs` runs the final PR's merge script for real, in bash, zsh and dash, against a fake gh: PRs still open into the project branch, a list it cannot read, checks still pending after the wait, a merge GitHub would only queue (cancelled), and a merge at once with the open PRs checked twice.
+`scripts/economy/economy.test.mjs` books both new steps as engine steps. `workflows/tests/auto-merge-0960.test.mjs` runs the final PR's merge script for real, in bash, zsh and dash, against a fake gh: PRs still open into the project branch, a list it cannot read, checks still pending after the wait, a merge GitHub would only queue (cancelled), a merge at once with the open PRs checked twice, a cancel that fails, a PR unreadable after the merge, a `gh pr merge` that failed after GitHub queued it, no time left to wait, and a bypassing account refused.
 
 Evals: `orchestrate` 20, `land` 8.
 

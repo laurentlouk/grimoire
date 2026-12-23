@@ -111,6 +111,8 @@ const log = (x) => fs.appendFileSync(path.join(S, 'log'), x + '\\n')
 const a = process.argv.slice(2), op = a[0] + ' ' + a[1]
 const opt = (k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : undefined }
 if (rd('failview') && op === 'pr view') { log('view-failed'); process.stderr.write('HTTP 502\\n'); process.exit(1) }
+// \`failviewafter\`: the PR cannot be read once a merge was asked for
+if (rd('failviewafter') && op === 'pr view' && rd('log').includes('merge ')) { log('view-failed'); process.stderr.write('HTTP 502\\n'); process.exit(1) }
 if (rd('faillist') && op === 'pr list') { log('list-failed'); process.stderr.write('HTTP 502\\n'); process.exit(1) }
 const url = rd('url').trim()
 const delay = Number(rd('delay', '0'))
@@ -129,8 +131,11 @@ if (op === 'pr view') {
   const r = spawnSync('jq', ['-r', jq], { input: JSON.stringify(json), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0)
 }
 // auto-merge: \`merge <args>\` in the log; a clean PR (\`clean\`) merges at once, any other queues
+// \`--disable-auto\` cancels a queued merge (\`faildisable\`: it cannot); \`closeonmerge\`: the PR reads CLOSED once merged
+if (op === 'pr merge' && a.includes('--disable-auto')) { log('merge ' + a.slice(2).join(' ')); if (rd('faildisable')) { process.stderr.write('HTTP 502\\n'); process.exit(1) } wr('automerge', ''); process.exit(0) }
 if (op === 'pr merge') {
-  if (rd('failmerge')) { log('merge-failed'); process.stderr.write(rd('failmerge')); process.exit(1) }
+  if (rd('failmerge')) { log('merge-failed'); process.stderr.write(rd('failmerge')); if (rd('queueonfail')) wr('automerge', 'MERGE'); process.exit(1) }
+  if (rd('closeonmerge')) { log('merge ' + a.slice(2).join(' ')); wr('state', 'CLOSED'); process.exit(0) }
   log('merge ' + a.slice(2).join(' '))
   if (rd('clean')) wr('state', 'MERGED'); else wr('automerge', (a.find((x) => /^--(merge|squash|rebase)$/.test(x)) || '').slice(2).toUpperCase())
   process.exit(0)

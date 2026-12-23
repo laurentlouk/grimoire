@@ -120,6 +120,7 @@ Check each before the first project runs. A missing one fails at the first issue
 - **CI on PRs into the project branch.** Every workflow that runs on PRs into the base also runs on PRs into `project/**`.
 - **Required checks on `project/**`.** The same ones as the base. Without them, auto-merge has nothing to wait for and merges at once.
 - **Merge commits allowed,** and auto-merge allowed in the repository's settings: `gh pr merge --auto` fails without it.
+- **`delete_branch_on_merge`, either way.** On, a final PR's merge deletes the project branch, which is why no PR into it may be open then ("Before a final PR merges"). Off, delete the branch by hand once its final PR has merged.
 - **Branches need not be up to date before merging,** on `project/**`. Otherwise every issue PR waits for a rebase onto the one merged before it.
 - **The identity that builds may push the project branch directly.** It does so three times: when it cuts the branch, when it merges the base in before the final gate, and for the final review's own fixes. A rule that requires checks on every push needs a bypass for that identity.
 
