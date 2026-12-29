@@ -62,6 +62,8 @@ console.log('one other way')
   const again = { ...TASKS[0], blockedBy: ['SHOP-1a'], note: 'Copy to a new table first' }, first = { id: 'SHOP-1a', title: 'New table', repo: 'api', files: ['src/orders/new.ts'] }
   has(plan([first]).err, 'leave out SHOP-1', 'the failed task stays, since others wait for it')
   has(plan([first, { ...again, note: undefined }]).err, 'has no note', 'it says what is done another way')
+  has(plan([{ ...again, blockedBy: [], kind: 'other', files: [] }]).err, 'ends in a reviewed pull request', 'work that is reviewed stays reviewed')
+  has(plan([{ ...again, blockedBy: [], kind: 'other', files: ['a.md'] }]).err, 'ends in a reviewed pull request', 'and code stays code')
   has(plan([again, first, { ...TASKS[1], title: 'Other' }]).err, 'SHOP-2 is another task', 'the rest of the plan is not the planner\'s')
   has(plan([{ ...again, repo: 'web' }, first]).err, 'work in api', 'nor is the repository')
   has(plan([{ ...again, blockedBy: ['SHOP-2'] }]).err, 'block each other', 'a new plan is checked as any other')
@@ -92,6 +94,8 @@ console.log('one other way')
   for (const why of ['red', 'red', 'red']) { alone.begin('W', `w-${alone.state().seq}`); alone.run('fail', 'W', '--reason', why) }
   alone.run('mode', 'step')
   eq([alone.next().replan, alone.next().ask[0].kind], [[], 'stopped'], 'an owner who takes the run back is asked, and no planner is sent')
+  has(alone.run('replan', 'W', '--reason', 'r', '--owner').err, 'in step mode', 'nor is a planner\'s answer taken')
+  has(alone.run('brief', 'W', '--replan').err, 'not to be replanned', 'nor asked for')
   alone.run('mode', 'factory')
   writeFileSync(join(alone.root, 'two.json'), JSON.stringify([{ id: 'W0', title: 'W0', repo: 'web', files: ['v.ts'] }, { id: 'W', title: 'W', repo: 'web', files: ['w.ts'], blockedBy: ['W0'], note: 'first the other' }]))
   eq(alone.run('replan', 'W', '--reason', 'r', '--tasks', join(alone.root, 'two.json')).code, 0, 'a task alone in its repository is planned in two')
@@ -163,6 +167,9 @@ console.log('the machine')
   git('-C', api, 'remote', 'set-url', 'origin', join(p.root, 'gone.git'))
   const cut = cmd('check')
   for (const x of ['FAILED  remote:api', 'FAILED  push:api', 'FAILED  hook: exit 1. To fix: install the hook']) has(cut.out, x, x)
+  git('-C', api, 'remote', 'set-url', 'origin', `https://me:${'s3cr3t'.repeat(3)}@localhost:1/api.git`)
+  const leak = cmd('check')
+  ok(leak.out.includes('FAILED  remote:api') && !leak.out.includes('s3cr3t'), 'a password in a remote\'s address is never printed')
   const t0 = Date.now(), late = await limited('sh', ['-c', 'sleep 30 & wait'], 1)
   ok(late.code === 142 && Date.now() - t0 < 8000, 'a command that hangs is stopped, with what it started')
 }
@@ -219,6 +226,16 @@ console.log('lanes')
   eq(nx.waiting.find((w) => w.task === 'C').why, 'the same files', 'a task with no declared files waits for its repository to be free')
 }
 
+{
+  const p = shop(Array.from({ length: 6 }, (_, i) => ({ id: `T${i}`, title: 't', repo: 'web', files: [`f${i}.ts`] })))
+  p.init('--mode', 'factory')
+  eq(p.next().start.length, 3, 'three at once in one repository')
+  p.run('lanes', '6', '--per-repo', '5')
+  eq(p.next().start.length, 5, 'and more when the machine has room')
+  p.run('lanes', '2')
+  eq([p.next().start.length, p.run('lanes', '0').code, p.run('lanes', 'many').code], [2, 2, 2], 'or fewer, and never none')
+}
+
 console.log('conversations')
 {
   const p = shop(Array.from({ length: 7 }, (_, i) => ({ id: `T${i}`, title: `T ${i}`, repo: 'web', files: ['same.ts'] })), { ...CONFIG, repos: [{ ...CONFIG.repos[1], autoMerge: 'all' }] })
@@ -272,6 +289,8 @@ console.log('heavy turns')
   eq((await Promise.all([one(0), one(3)])).sort(), [0, 3], "the command's own exit code comes back")
   eq(readFileSync(log, 'utf8'), '+-+-', 'with one turn, they never overlap')
   eq(readdirSync(join(TMP, 'heavy')), [], 'and every turn is given back')
+  const seen = spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, new URL('./room.mjs', import.meta.url).pathname], { env, encoding: 'utf8' }).stdout
+  ok(/heavy {2}[^\n]*room\.mjs/.test(seen), 'room.mjs says who holds one')
   eq(spawnSync(process.execPath, [CLI, 'heavy', 'npm', 'test'], { env }).status, 2, 'a command with no -- is a bad call')
   const nice = Number(spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, '-p', 'os.getPriority()'], { env, encoding: 'utf8' }).stdout)
   ok(nice >= 10, `it runs at a low priority (${nice})`)

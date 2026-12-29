@@ -1,6 +1,6 @@
 ---
 name: manager
-description: The team's briefing from the tracker, open pull requests and grimoire runs - what is urgent, needs a decision or a review, or can go to AI next. Use when the user asks "what's urgent", "what should we do next", "what can we hand to AI", "what to hand to AI next", "give me the briefing", "brief me on the tracker", "run the manager", or "/grimoire:manager". Dispatches the read-only tracker-scout per tracker or prs source, then scripts/manager.mjs, which ranks by rules anyone can read (urgency from fields, never the model) and writes a local briefing grouped Decide / Do / Hand to AI / Waiting on others / Not now. In a session, offers ready issues as checkboxes (a panel in the desktop app) and launches those ticked (a scheduled run writes launch prompts instead): one conversation per tracker project, routed to orchestrate, implement then review, or roast. Its only write, opt-in (manager.share): one shared post, replaced each run. Not for building anything: a whole project built unattended is orchestrate.
+description: The team's briefing from the tracker, open pull requests and grimoire runs - what is urgent, needs a decision or a review, or can go to AI next. Use when the user asks "what's urgent", "what should we do next", "what can we hand to AI", "what to hand to AI next", "give me the briefing", "brief me on the tracker", "run the manager", or "/grimoire:manager". Dispatches the read-only tracker-scout per tracker or prs source, then scripts/manager.mjs, which ranks by rules anyone can read (urgency from fields, never the model) and writes a local briefing grouped Decide / Do / Hand to AI / Waiting on others / Not now. In a session, offers ready issues as checkboxes (a panel in the desktop app) and launches those ticked (a scheduled run writes launch prompts instead): one conversation per tracker project, routed to conduct, implement then review, or roast. Its only write, opt-in (manager.share): one shared post, replaced each run. Not for building anything: a whole project is conduct.
 ---
 
 # Manager: what the team owes, ranked
@@ -316,7 +316,7 @@ Headless, skip this step. `brief --headless` already wrote one prompt per projec
    It re-checks every id against the WorkItems and a fresh repos check, and prints JSON:
 
    - `groups`: one per tracker project (loose issues with no project: one per source). Each group has:
-     - its `issues`, and their `route`: `orchestrate` for a sliced project, `implement` then review for a loose ready issue, `roast` first for an issue with no acceptance criteria;
+     - its `issues`, and their `route`: `conduct` for a sliced project, `implement` then review for a loose ready issue, `roast` first for an issue with no acceptance criteria;
      - its `repos`;
      - `waitsFor`: the earlier groups that use one of its checkouts;
      - `waitsForRuns`, when a grimoire run still writing its journal named one of its repos;
@@ -400,7 +400,7 @@ Close one only on the user's word. The briefing's hint is evidence, not a verdic
    - Exit 1: no such run, or a run still writing its journal (wait for it, or stop its session first), or a note it refuses.
 3. **What it does not do**: close a PR, delete a branch, move a tracker issue or touch run.json.
    - A ticket left open after its PR merged is the user's to close, or yours with their yes.
-   - A later `/grimoire:orchestrate` on the same project starts a fresh run, or resumes this one only if the user asks: a session that starts under its runId reopens it.
+   - A later `/grimoire:conduct` or `/grimoire:orchestrate` on the same project starts a fresh run, or resumes this one only if the user asks: a session that starts under its runId reopens it.
 
 The next briefing leaves the closed run out. `/grimoire:logs` shows it as `closed`, with its reason.
 

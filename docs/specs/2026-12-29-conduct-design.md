@@ -64,6 +64,10 @@ flowchart TB
 | D15 | A build on a prototype's spec needs the owner's pick. `conduct.mjs init` asks the pick gate's own `judge` | Relying on the hook: it sees workflow launches only |
 | D16 | `port` accepts a change on commands, not on opinions: the baseline is green first, what judges is frozen, each batch must have changed its files, and the full proof passes at the end in a fresh worktree | A review panel per batch |
 
+| D26 | `conduct` is the default way to build a project, from a request, the factory and the manager's briefing. `orchestrate` runs only when it is named, or to resume a run it started | Two skills that answer the same request |
+| D27 | A worktree goes after each landing, by a script that reads each time that its work landed, that nothing is uncommitted, that no process uses it, and that it holds no file nobody else has. Never by force | Once at the end: the disk was full before. By hand: a report kept in a build folder was nearly lost |
+| D28 | The machine is read before more work starts. Light work runs side by side, heavy work takes turns | A fixed number of conversations: seven that built at once made each other's tests fail |
+
 ## The modes
 
 | Mode | The owner says yes to | For |

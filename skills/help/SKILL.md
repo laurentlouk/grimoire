@@ -26,7 +26,7 @@ Point the user to the one skill that fits their next step. Read where the projec
 | A plan whose slices are not in the tracker yet | `/grimoire:to-issues` |
 | Issues ready to build, one at a time | `/grimoire:implement <issue>` |
 | Issues ready to build, the whole project | `/grimoire:conduct` |
-| The same, as one closed run that nobody steers | `/grimoire:orchestrate` |
+| The same, when the user asks for the closed loop by name | `/grimoire:orchestrate` |
 | A run in `.grimoire/runs/` that stopped halfway | the skill that led it, on the same project: `/grimoire:conduct` when its `run.json` says `engine: "conduct"`, else `/grimoire:orchestrate` |
 | A branch built, not yet run on the real app | `/grimoire:verify` |
 | An open pull request not reviewed yet | `/grimoire:review` |
@@ -41,6 +41,8 @@ Point the user to the one skill that fits their next step. Read where the projec
 | Write code test-first | `/grimoire:tdd` |
 | Fix a bug whose cause is not clear | `/grimoire:debug` |
 | Move code to another language, library or API with the same behaviour | `/grimoire:port` |
+| Do several independent things at once | `/grimoire:parallel` |
+| Free disk space, remove the worktrees of finished work | `/grimoire:tidy` |
 | Dispatch one team agent or scout from the roster | `/grimoire:launch-agent` |
 | Know what is urgent, or what to hand to AI | `/grimoire:manager` |
 | See why the loop did what it did | `/grimoire:logs` |

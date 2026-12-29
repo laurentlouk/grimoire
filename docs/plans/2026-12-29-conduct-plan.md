@@ -34,6 +34,12 @@ Spec: `docs/specs/2026-12-29-conduct-design.md`. One PR. Each script is written 
 13. The preview and the time estimate; `hold`; `replan` with `skills/conduct/replan.md`; `learn` with `skills/conduct/learn.md`.
 14. The builder's rules in `brief.md`, and the tracker claims in the skill.
 
+## S7. Side by side, and clean after (D26 to D28)
+
+15. `skills/parallel` with `scripts/room.mjs`, and `conduct.mjs lanes`.
+16. `skills/tidy` with `scripts/tidy.mjs`.
+17. `conduct` by default: the skills' descriptions, `help`, `setup`, the manager's launch.
+
 A spending cap waits until something can read what a conversation costs.
 
 ## Order

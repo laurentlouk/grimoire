@@ -20,11 +20,14 @@ The build loop is one closed run. Nobody can talk to a task while it goes, a cha
   - The run folder is the loop's, so `logs`, the live view, the manager briefing and video out read it.
 - **The factory builds the pick with `conduct`,** in `factory` mode. Its second question, on the preview's estimate, is gone with the preview.
 - **`/grimoire:port`, new:** a dynamic workflow launched on the fly, with no spec, plan or tracker, for a change its tests can judge alone. Another language, another library, a new API everywhere. The baseline must be green, and what judges is frozen. Batches run in parallel, in worktrees of their own. Each one is merged, checked and repaired, or taken out. It ends on the full proof, in a fresh worktree.
+- **`conduct` is the default,** for a request to build a project, the factory and the manager's launch (in `checkpoint` mode). `orchestrate` runs only when it is named, or to resume a run it started. A briefing written before this version is refused by the panel's Launch: run a fresh one.
+- **`/grimoire:parallel`, new:** what can run side by side, and what has to wait. `scripts/room.mjs` says whether the machine has room (`free`, `busy`, `full`), and heavy work takes turns. `conduct.mjs lanes <n>` runs more or fewer tasks at once.
+- **`/grimoire:tidy`, new:** removes the worktrees, branches and build folders of finished work, and says what stays and why. `scripts/tidy.mjs` reads each time that the work landed, that nothing is uncommitted, that no process uses it, and that it holds no file nobody else has. It never uses force. `conduct` runs it after each landing.
 - **Opus for code, never low effort.** The roster's agents that write, review or judge code run on Opus at `high` or `xhigh`. The others run on Sonnet at `medium`. No definition names Haiku, and none names a version, so a new one is used the day it is out. The drift check holds it. `models` in `grimoire.config.json` changes `conduct`'s table. The loop still picks its own tiers per dispatch.
 - **A project already set up** keeps its own team agents: re-run `/grimoire:setup` to take the template's model and effort.
 - **The public map** shows the two new skills, a path of its own for `conduct`, and how it works in two drawings.
 
-Tests: `scripts/conduct.test.mjs`, 190 checks, `scripts/conduct-run.test.mjs`, 122 checks, and `workflows/tests/port.test.mjs`, 101 checks. The last one runs the workflow's own commands on scratch repositories, in bash and zsh.
+Tests: `scripts/conduct.test.mjs`, 190 checks, `scripts/conduct-run.test.mjs`, 131 checks, `scripts/tidy.test.mjs`, 55 checks, and `workflows/tests/port.test.mjs`, 101 checks. The last one runs the workflow's own commands on scratch repositories, in bash and zsh.
 
 ## 0.135.2 — The loop's timing tests, fixed at the cause: a fake clock and injected limits, no wall-clock race
 

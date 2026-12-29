@@ -1,6 +1,6 @@
 ---
 name: conduct
-description: Build a project through conversations. This conversation leads, and hands each piece of work to a conversation of its own, which reports back with a reviewed pull request; the owner can talk to any of them and change the plan on the way. Use when the user says "/grimoire:conduct", "lead this project", "build this project with sub-conversations", "conduct it step by step", "run it in checkpoint mode", "let it run on its own overnight", "where is the project", or wants a conducted run picked up again; the factory builds the owner's pick with it. Works from the tracker issues to-issues made, in three modes - step, checkpoint, factory. Not for one issue (implement), not for a rename or a move to another language that the tests can judge alone (port), not for a closed run that nobody steers (orchestrate).
+description: The default way to build a whole project. This conversation leads, and hands each piece of work to a conversation of its own, which reports back with a reviewed pull request; the owner can talk to any of them and change the plan on the way. Use when the user says "/grimoire:conduct", "build this project", "build all of it", "build it unattended", "lead this project", "use sub-conversations", "let it run on its own overnight", "where is the project", or wants a conducted run picked up or paused for the night; the factory builds the owner's pick with it. Works from the tracker issues to-issues made, in three modes - step, checkpoint, factory. Not for one issue (implement), not for a rename or a move to another language that the tests can judge alone (port), not when the user names the loop or orchestrate (orchestrate).
 ---
 
 # Conduct
@@ -71,6 +71,8 @@ Then go on with step 2, "Give out the work".
 
 `conduct.mjs next --json` says what to do now: `start`, `land`, `replan`, `ask`. Do all of it, then end your turn.
 
+**Look at the machine first:** `node <plugin root>/scripts/room.mjs`. When it says `busy`, start light work only; when it says `full`, start nothing, and let what runs finish. When it stays `free` and tasks wait for a lane, `conduct.mjs lanes <n>` opens more. The `parallel` skill says how to split work and share the machine.
+
 For each entry of `start`:
 
 1. **Claim its issue** in the tracker, so nobody else builds it. Read it again first: the plan may be hours old.
@@ -117,7 +119,8 @@ A conversation that ends its turn wakes you with its last words. Its report is a
    When `by` is `owner`, give the owner the link and the command, and go on with the rest.
 5. **Record the landing** once it is merged: `conduct.mjs land <task>`. It asks the forge. A person's merge is recorded the same way, with `--run <id>` once the run has ended. When it was merged at another head than the reported one (someone added a commit first), have that head reviewed, report it, then land it. While checks still run, wait in a background command (`gh pr checks <url> --watch`), which wakes you. Never poll.
 6. **Move the issue** in the tracker, as `workflows/project-branches.md` says: in review when its pull request opens, done only when its code is on the base.
-7. **Ask `next` again.**
+7. **Tidy up:** `node <plugin root>/scripts/tidy.mjs --go`. It removes the worktrees of what landed, and keeps the rest with its reason. Do it after each landing, never once at the end. When the disk runs short, add `--builds`.
+8. **Ask `next` again.**
 
 | What came back | Do |
 | --- | --- |
@@ -151,6 +154,18 @@ A task that failed three times gets one new plan before it is the owner's. In th
 - **The owner may talk to any conversation.** Its next report says what changed. Take it in.
 - **Show the state as a drawing** after each slice, and when they ask: `conduct.mjs status --mermaid`. Two lines of words are enough around it. Link each conversation you name.
 
+### Stop for the night
+
+When the owner wants to close the computer, or asks you to pause:
+
+1. **Start nothing new.** Tell each conversation and agent to reach a clean stop: everything committed and pushed, nothing half applied.
+2. **Let what cannot be cut finish:** a deploy, a migration, a merge. Say how long it needs.
+3. **Stop what the run started:** servers, simulators, containers. The `tidy` skill says how.
+4. **Check it yourself:** every worktree clean and pushed (`tidy.mjs` names the ones that are not), no job of the run left.
+5. **Tell the owner they can close it,** or what still prevents it and for how long.
+
+The run stays open. Whoever leads it next follows "Pick up a run".
+
 ## 5. End
 
 The last pull requests, `<repo>:final`, take each project branch into its base, with the full gate. `next` gives them out when all the rest has landed.
@@ -160,7 +175,8 @@ The last pull requests, `<repo>:final`, take each project branch into its base, 
 3. **Report** what the owner has now, the pull requests that wait for them, the `followUps` and `concerns` of the reports, and what each stopped task needs.
 4. **Hand back what did not land.** For each issue this run claimed and did not finish: unassign it, move it back to to-do, and add one comment that says why. Leave one that someone else has taken since.
 5. **Learn from it.** `conduct.mjs learn --run <id>` prints the learning step's brief, or says that the run was clean. When it prints one, launch it at once, without asking: one background agent, `general-purpose`, on `opus` at `high` effort, with that text as its whole prompt. Give it a worktree (`isolation: "worktree"`) when this session's folder is the project's repository. Say in a line that it runs, and why. When it returns, report what it patched and its pull request: a person merges it.
-6. **Offer to archive** the conversations. Archive only on their yes.
+6. **Offer to archive** the conversations. Archive only on their yes. That is also what removes their own worktrees.
+7. **Tidy up** a last time, and say what was freed and what stays.
 
 ## Rules
 

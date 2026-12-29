@@ -58,7 +58,7 @@ A wrong output, a crash, a hang, an exit code that says success on a failure, or
 | Judge the code's quality and fidelity to the task | `review` (its runtime lens runs inside the panel on `runnable` repos) |
 | Use a released build to find bugs, and file them | `explore` |
 | Fix a defect this skill found | `debug` |
-| A whole project built unattended | `orchestrate` (its runtime verifier runs at each run's end) |
+| A whole project built unattended | `conduct`, or `orchestrate` when it is named (their runtime verifier runs on the finished work) |
 
 ## What you report
 

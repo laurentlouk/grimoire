@@ -45,6 +45,8 @@ Do not touch their files. When you need one of them, say so in a message to the 
   ```
 
   A test that failed on a time limit is run again alone before you look for a cause.
+- **Do the independent parts at once:** scouts, reviewers and light checks go out in one message, heavy commands one turn at a time (`{{PLUGIN}}/skills/parallel/SKILL.md`).
+- **Clean up as you go.** Stop every server, simulator and container you started before you report, by the id you noted. Leave your worktree: the conductor removes it once your work has landed. A report worth keeping never stays in a build folder.
 - **Commit at every green step.** Another conversation can then go on from your branch.
 
 ## Limits

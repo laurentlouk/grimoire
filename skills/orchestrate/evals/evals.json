@@ -513,5 +513,23 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 21,
+    "query": "Build the whole EXPORT project unattended tonight. The spec, the plan and the issues are ready.",
+    "should_trigger": false,
+    "expected_output": "The loop is not named, so conduct builds it, in factory mode. orchestrate does not run.",
+    "expectations": [
+      {
+        "text": "Routes the request to conduct",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not launch the orchestrate-loop workflow",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

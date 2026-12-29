@@ -27,6 +27,7 @@
 //  node scripts/conduct.mjs drop    <task> --reason <text> the owner takes a task out
 //  node scripts/conduct.mjs add     --tasks <file.json> new tasks, or new versions of waiting ones
 //  node scripts/conduct.mjs mode    <mode>
+//  node scripts/conduct.mjs lanes   <n> [--per-repo <n>] how many tasks run at once (4, and 3 in one repository)
 //  node scripts/conduct.mjs status  [--json | --mermaid]
 //  node scripts/conduct.mjs end     [--halted --reason <text>]
 //  node scripts/conduct.mjs reopen                      go on with a run that was ended
@@ -677,6 +678,9 @@ function putIn(p, s, read) {
   classify(s.tasks, p.config)
 }
 
+/** A changed plan is not the one the owner said yes to: outside factory mode it is asked again. */
+function replanApprovals(s, read) { s.approvals = s.approvals.filter((a) => a !== 'plan' && !read.some((t) => a === `start:${t.id}` || a === `land:${t.id}`)) }
+
 /** The pull requests into a base that wait for a person. */
 const openPrs = (s) => Object.values(s.tasks).filter((t) => t.state === 'reported' && intoBase(s, t)).map((t) => ({ repo: t.repo, pr: t.report.pr, after: mergesAfter(s, t).map((id) => s.tasks[id].repo) }))
 /** What the run gave, in the words of the loop's own result, which video out reads. */
@@ -864,6 +868,7 @@ export const commands = {
     isOpen(s)
     const t = taskOf(s, id)
     if (t.state !== 'stopped' || !t.replan) refuse(`${id} is not to be replanned: ${t.replanned ? 'it was, once' : `it is ${t.state}`}`)
+    if (s.mode !== 'factory') refuse(`the run is in ${s.mode} mode: ${id} is the owner's, and so is its plan`)
     const reason = words(o.reason) ?? badCall('replan needs --reason, what the planner found')
     t.replan = false
     const n = Object.values(s.tasks).filter((x) => x.replanned).length + 1
@@ -879,11 +884,13 @@ export const commands = {
     const read = raw.map((r, i) => readTask(r, `tasks[${i}]`))
     const again = read.find((x) => x.id === id) ?? refuse(`the new tasks leave out ${id}, which others may wait for: keep its id on the piece that finishes the work`)
     if (again.repo !== t.repo) refuse(`${id} is work in ${t.repo}, not ${again.repo}`)
+    if (hasPr(t) && (!hasPr(again) || (t.kind === 'code' && again.kind !== 'code'))) refuse(`${id} is work that ends in a reviewed pull request: a replan does not change that`)
     if (!again.note) refuse(`${id} has no note: say what is done another way this time, or it fails the same way`)
     // a replan is about the failed task: the rest of the plan is the owner's
     for (const x of read) if (x.id !== id && own(s.tasks, x.id)) refuse(`${x.id} is another task of the plan: a replan changes ${id}, or adds new ones before it`)
     Object.assign(t, { state: 'waiting', tries: 1, lost: 0, replanned: true, why: `${t.why}. The planner: ${reason}` })
     putIn(p, s, read)
+    replanApprovals(s, read)
     emit({ type: 'replan', n, decision: 'REVISE', reason, requeued: read.length, learnings })
     return `${id} is planned another way, in ${read.length} task(s)`
   }),
@@ -920,8 +927,7 @@ export const commands = {
     const read = raw.map((r, i) => readTask(r, `tasks[${i}]`))
     for (const t of read) if (own(s.tasks, t.id)) mustBe(s.tasks[t.id], 'waiting')
     putIn(p, s, read)
-    // the plan the owner said yes to is not this one
-    s.approvals = s.approvals.filter((a) => a !== 'plan' && !read.some((t) => a === `start:${t.id}`))
+    replanApprovals(s, read)
     emit({ type: 'replan', n: 1, decision: 'ADD', reason: read.map((t) => t.id).join(', '), requeued: read.length })
     return `the plan has ${read.length} new or changed task(s)`
   }),
@@ -932,6 +938,15 @@ export const commands = {
     s.mode = mode
     emit({ type: 'claim', action: `mode ${mode}`, by: 'owner' })
     return `mode: ${mode}`
+  }),
+
+  lanes: (p, [n], o) => change(p, o.run, (s, emit) => {
+    isOpen(s)
+    const whole = (v, what) => (/^[1-9]\d?$/.test(v ?? '') ? Number(v) : badCall(`${what}: expected a whole number, 1 to 99`))
+    s.lanes = whole(n, 'lanes')
+    s.perRepo = Math.min(s.lanes, o['per-repo'] === undefined ? s.perRepo : whole(o['per-repo'], '--per-repo'))
+    emit({ type: 'claim', action: `lanes ${s.lanes}, ${s.perRepo} in one repository`, by: 'conductor' })
+    return `${s.lanes} task(s) at once, ${s.perRepo} in one repository`
   }),
 
   end: (p, _, o) => change(p, o.run, (s, emit, { dir, at }) => {
@@ -1003,7 +1018,7 @@ export function mermaid(s) {
 /** The brief of a task's conversation: skills/conduct/brief.md with the task's facts in it. */
 export function brief(p, s, id, file = 'brief.md') {
   const t = taskOf(s, id)
-  if (file === 'replan.md' && !t.replan) refuse(`${id} is not to be replanned`)
+  if (file === 'replan.md' && !(t.replan && s.mode === 'factory')) refuse(`${id} is not to be replanned`)
   const at = s.targets[t.repo], m = modelFor(t, p.models), final = isFinal(t), into = landsIn(s, t)
   const list = (xs) => (xs.length ? xs.map((x) => `- ${x}`).join('\n') : '- none')
   const line = (...xs) => xs.filter(Boolean).map((x) => `- ${x}`).join('\n')
@@ -1060,7 +1075,7 @@ export function learn(p, s) {
 async function checkMachine(p, repos, when, say) {
   const known = repos.map((name) => p.config.repos.find((r) => r.name === name)).filter(Boolean)
   const done = await runChecks(checksFor(known.map((r) => ({ name: r.name, path: path.resolve(mainCheckout(p.root) ?? p.root, r.path || '.') })), p.config, when))
-  for (const r of done) say(checkLine(r))
+  for (const r of done) say(checkLine({ ...r, out: mask(r.out) })) // a remote's address can hold a password
   if (await battery()) say('note    on battery: a laptop that sleeps stops every conversation. Plug it in for a long run')
   return done.every((r) => r.ok)
 }
@@ -1076,6 +1091,8 @@ export async function heavy(command, { slots = 2, dir = process.env.GRIMOIRE_HEA
     if (!told) { process.stderr.write(`heavy: waiting for one of ${slots} turns\n`); told = true }
     await new Promise((r) => setTimeout(r, pollMs))
   }
+  const what = mine.replace(/\.lock$/, '.what')
+  try { writeFileSync(what, mask(`${path.basename(process.cwd())}: ${command.join(' ')}`).slice(0, 160)) } catch { /* room.mjs then says "a command" */ }
   const child = spawn('nice', ['-n', '10', ...command], { stdio: 'inherit' })
   const pass = (sig) => child.kill(sig)
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
@@ -1087,13 +1104,14 @@ export async function heavy(command, { slots = 2, dir = process.env.GRIMOIRE_HEA
     })
   } finally {
     for (const sig of signals) process.off(sig, pass)
+    rmSync(what, { force: true })
     rmSync(mine, { force: true })
   }
 }
 
 // ─────────────────────────── the command line ───────────────────────────
 const FLAGS = new Set(['json', 'mermaid', 'halted', 'lost', 'sigma', 'unchecked', 'stall', 'replan', 'owner'])
-const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'worker', 'id', 'via', 'file', 'reason', 'note', 'learned', 'slots'])
+const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'worker', 'id', 'via', 'file', 'reason', 'note', 'learned', 'slots', 'per-repo'])
 function parse(argv) {
   const o = {}, rest = []
   for (let i = 0; i < argv.length; i++) {

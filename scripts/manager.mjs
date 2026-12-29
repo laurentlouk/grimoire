@@ -185,7 +185,7 @@
 //      → JSON {root, groups, refused}: the ticked ids (an id, a key or <sourceId>:<id>), checked
 //        against the WorkItems and a fresh repos check, one group per tracker project (loose
 //        issues: one per source), in the order the ids name them. Routes: no acceptance criteria
-//        → roast first · a sliced project → orchestrate on the project · else implement, then
+//        → roast first · a sliced project → conduct on the project · else implement, then
 //        review. A group whose checkouts (repo paths) overlap an earlier group's waitsFor it:
 //        never two agents on one checkout. Each group's prompt is self-contained and carries
 //        ids, routes and repo paths only, never a title, body, label or project name: the
@@ -2050,8 +2050,8 @@ const projectKey = (it) => {
   const id = p && typeof p.id === 'string' && p.id ? `id:${p.id}` : p && typeof p.name === 'string' && p.name ? `name:${p.name}` : ''
   return `${it.sourceId}\u0000${id}`
 }
-// no acceptance criteria → roast first · a sliced project → orchestrate on it · else implement, then review
-const routeOf = (it) => (it.hasAcceptanceCriteria === false ? 'roast' : it.project && it.project.sliced === true ? 'orchestrate' : 'implement')
+// no acceptance criteria → roast first · a sliced project → conduct on it · else implement, then review
+const routeOf = (it) => (it.hasAcceptanceCriteria === false ? 'roast' : it.project && it.project.sliced === true ? 'conduct' : 'implement')
 // A repo's checkout on disk, so repositories/webapp and repositories/webapp/ (or a symlink to it)
 // are one: its real path when it exists, else the path resolved from the root.
 const checkoutOf = (root) => (r) => {
@@ -2076,7 +2076,7 @@ function launchRepos(repoIndex, root, live = []) {
   return out
 }
 // An issue's project, as planLaunch reads it: its source, its id when plain (else null), whether it
-// has one, and every repo the project's open issues map to (an orchestrated project is built whole).
+// has one, and every repo the project's open issues map to (a conducted project is built whole).
 function launchProject(it, all, ctx) {
   const key = projectKey(it)
   const id = it.project && typeof it.project.id === 'string' && PLAIN_ID.test(it.project.id) ? it.project.id : null
@@ -2105,8 +2105,8 @@ export function planLaunch(picks, projects, repos, root) {
   }
   groups.forEach((g, i) => {
     const names = new Set(g.picks.map((p) => p.repo))
-    // the loop builds the whole project: every repo its open issues map to is in use
-    if (g.picks.some((p) => p.route === 'orchestrate')) for (const n of g.at.repos) names.add(n)
+    // conduct builds the whole project: every repo its open issues map to is in use
+    if (g.picks.some((p) => p.route === 'conduct')) for (const n of g.at.repos) names.add(n)
     g.id = `g${i + 1}`
     g.label = g.at.project ? `project ${g.at.project}` : g.at.inProject ? `the project of ${g.picks[0].shown}` : `issues with no project (${g.at.sourceId})`
     g.repos = [...names].sort().map((n) => repos[n])
@@ -2128,13 +2128,13 @@ export function planLaunch(picks, projects, repos, root) {
       L.push('', `Start only after the grimoire run ${g.runs.map(oneLine).join(', ')} has finished: it is working in ${held.join(', ')} (/grimoire:logs shows it), and two agents never share one checkout. If you can't tell that it has, ask the user before starting.`)
     }
     L.push('', 'Repos:', ...g.repos.map((r) => `- ${oneLine(r.name)}: ${oneLine(r.path)}`), '', 'Steps, in order:')
-    let n = 0, orchestrated = false
+    let n = 0, conducted = false
     for (const p of g.picks) {
-      if (p.route === 'orchestrate') {
-        if (orchestrated) continue
-        orchestrated = true
-        const ticked = g.picks.filter((q) => q.route === 'orchestrate').map((q) => q.shown).join(', ')
-        L.push(`${++n}. /grimoire:orchestrate on the tracker project ${g.at.project ?? `that ${p.shown} belongs to`} (ticked: ${ticked}). It checks for the spec, the plan and the slice-tagged issues first; preview, then execute only on the user's yes.`)
+      if (p.route === 'conduct') {
+        if (conducted) continue
+        conducted = true
+        const ticked = g.picks.filter((q) => q.route === 'conduct').map((q) => q.shown).join(', ')
+        L.push(`${++n}. /grimoire:conduct on the tracker project ${g.at.project ?? `that ${p.shown} belongs to`} (ticked: ${ticked}). It checks for the spec, the plan and the slice-tagged issues first, then shows the plan, and starts only on the user's yes (checkpoint mode).`)
       } else if (p.route === 'roast') {
         L.push(`${++n}. /grimoire:roast ${p.shown} (${at(repos[p.repo])}): it has no acceptance criteria, so settle them before anything is built.`)
       } else {
@@ -2198,7 +2198,7 @@ export function launchPlan(ids, items, config, { repos = null, root = null, live
 }
 
 // ── launch-check: the panel's Launch, checked again before anything starts (spec D12) ──
-const ROUTES = ['roast', 'orchestrate', 'implement']
+const ROUTES = ['roast', 'conduct', 'implement']
 const isStr = (v) => typeof v === 'string'
 // Why a parsed latest.json is not a briefing view brief writes, or null: the fields launch-check and
 // the panel read, so a hand-edited or truncated file is refused whole instead of planned from.
@@ -2276,7 +2276,7 @@ export function launchCheck(ids, briefing, config, { repos, root = null, now = D
     taken.add(ledgerKey(it))
     picks.push({ shown: pick.shown, route: pick.route, project: pick.project, repo: pick.repo })
   }
-  // the briefing's projects, each with the repos still in repos[] (an orchestrated project uses them all)
+  // the briefing's projects, each with the repos still in repos[] (a conducted project uses them all)
   const projects = Object.create(null)
   for (const [k, p] of Object.entries(briefing.launch.projects)) projects[k] = { ...p, repos: p.repos.filter((n) => Object.hasOwn(plannable, n)) }
   return {

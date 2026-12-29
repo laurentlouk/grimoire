@@ -92,6 +92,8 @@
     { "name": "See the code", "layout": "hub", "skills": ["graph", "architecture", "data-model", "user-flows"] },
     { "name": "See the runs", "skills": ["logs"] },
     { "name": "See the design", "skills": ["sigma"] },
+    { "name": "Go faster, side by side", "skills": ["parallel"] },
+    { "name": "Clean up after work", "skills": ["tidy"] },
     { "name": "Clean the code", "skills": ["unslop"] },
     { "name": "Brief the team", "skills": ["manager"] },
     { "name": "Write it so people read it", "skills": ["writing"] }
@@ -120,7 +122,7 @@
       "name": "Lead it in conversations",
       "summary": "Design it, then conduct leads the build: one conversation holds the plan, and each piece gets a conversation of its own that builds it, has it reviewed and reports back. You talk to any of them, and change the plan on the way. You choose how often it asks you: each step, each slice, or never.",
       "skills": ["setup", "roast", "to-plan", "to-issues", "conduct", "crystallize", "logs"],
-      "also": { "implement": "inside each conversation", "review": "inside each conversation", "tdd": "inside each conversation", "land": "takes the final PRs to the merge" }
+      "also": { "implement": "inside each conversation", "review": "inside each conversation", "tdd": "inside each conversation", "parallel": "how the work shares the machine", "tidy": "after each landing", "land": "takes the final PRs to the merge" }
     },
     {
       "id": "loop",
@@ -316,6 +318,25 @@
       ],
       "callsOn": ["<repo>-engineer", "migration-engineer", "test-engineer", "reviewer", "planner", "codebase-scout"],
       "next": "crystallize"
+    },
+    "parallel": {
+      "tagline": "more at once, without getting in each other's way",
+      "when": [
+        "Several independent issues, reviews or checks are ready.",
+        "You want to go faster: it finds what can run side by side, and what has to wait.",
+        "Tests start to fail on time limits: it reads the machine, and makes heavy work take turns."
+      ],
+      "callsOn": ["reviewer", "codebase-scout"],
+      "next": "tidy"
+    },
+    "tidy": {
+      "tagline": "remove what finished work left behind",
+      "when": [
+        "The disk fills with worktrees and builds.",
+        "A pull request landed: its worktree, its branch and its build can go.",
+        "You want to know what is still there, and why. It never deletes work that exists nowhere else."
+      ],
+      "callsOn": []
     },
     "port": {
       "tagline": "a change the tests can judge, launched on the fly",

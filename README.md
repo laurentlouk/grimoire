@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-29-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-31-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview), plus the pieces around them that make an agent workflow repeatable:
@@ -99,6 +99,8 @@ roast → to-plan → to-issues → build ⇄ verify + review → land → cryst
 /crystallize         # after the PR: patch/create skills, add memory facts, sync docs, one reviewable PR
 /grimoire:conduct <project>   # or build the whole project in conversations: one leads, each piece gets its own
 /grimoire:port <change>       # a change the tests can judge alone (another language, another library), launched on the fly
+/grimoire:parallel <work>     # several things at once: what can run side by side, and turns for heavy work
+/grimoire:tidy                # remove the worktrees, branches and builds of work that landed; say what stays, and why
 /orchestrate {specPath, planPath, project, repos}   # or the whole build half in one closed run nobody steers
 /grimoire:factory <intent>    # the dark factory: A and B pitched in a video, you pick, it builds, a second video shows the result
 /grimoire:prototype <intent>  # two throwaway prototypes, A and B, from a self-roast that asks nothing
@@ -115,7 +117,7 @@ roast → to-plan → to-issues → build ⇄ verify + review → land → cryst
 /grimoire:writing    # the house style for skills, agents, briefs and READMEs; the drift check holds its 60-word limit
 ```
 
-**Building a whole project.** `/grimoire:conduct` leads it from the conversation you are in. Each piece of work gets a conversation of its own, with its own worktree. It builds, has its work reviewed, and reports back.
+**Building a whole project.** `/grimoire:conduct` is the default, unattended or not. `orchestrate` runs only when you name it. `conduct` leads the project from the conversation you are in. Each piece of work gets a conversation of its own, with its own worktree. It builds, has its work reviewed, and reports back.
 
 ```mermaid
 flowchart LR
@@ -350,7 +352,7 @@ One page of what the team owes, from three sources: tracker issues (Linear, Jira
 
 - **Read-only.** A `tracker-scout` reads each source and cannot write: the guard hook refuses any MCP tool whose name reads as a write (`send`, `create`, `update`, …).
 - **Ranked by rules you can read.** `scripts/manager.mjs` sorts everything into **Decide**, **Do**, **Hand to AI**, **Waiting on others** and **Not now**. Urgency comes from the tickets' fields, never from the model.
-- **Hands work to AI.** Tick ready issues in the briefing, or in the panel in the desktop app, and it starts one conversation per tracker project, routed to `/orchestrate`, to `implement` then `review`, or to `roast`.
+- **Hands work to AI.** Tick ready issues in the briefing, or in the panel in the desktop app, and it starts one conversation per tracker project, routed to `/grimoire:conduct`, to `implement` then `review`, or to `roast`.
 - **Around it:**
   - a local HTML briefing page;
   - a one-line headline at the start of each session, warning when the briefing is stale;
@@ -429,6 +431,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/crystallize`](skills/crystallize/SKILL.md) | Post-PR learning into skills, memory and docs |
 | [`skills/conduct`](skills/conduct/SKILL.md) | Leads a project: one conversation per piece of work, the plan in a file (`scripts/conduct.mjs`) |
 | [`skills/port`](skills/port/SKILL.md) | A change its tests can judge alone, as a workflow launched on the fly (`workflows/port.js`) |
+| [`skills/parallel`](skills/parallel/SKILL.md) · [`skills/tidy`](skills/tidy/SKILL.md) | Work side by side without overloading the machine (`scripts/room.mjs`), and clean up what landed (`scripts/tidy.mjs`) |
 | [`skills/orchestrate`](skills/orchestrate/SKILL.md) · [`skills/adaptive-replanning`](skills/adaptive-replanning/SKILL.md) | Front door and failure behaviour of the loop |
 | [`skills/logs`](skills/logs/SKILL.md) | Read, render and prune the loop's decision journal |
 | [`skills/graph`](skills/graph/SKILL.md) | Browse the code graph as a local page: architecture, system map, file map, neighbourhoods, hotspots, and the docs as a vault (editable when served) |

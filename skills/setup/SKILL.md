@@ -162,7 +162,7 @@ A team agent the project already has:
 
 ### `grimoire.config.json`
 
-At the project root, for `/orchestrate`. Follow `grimoire.config.example.json` in the plugin. It holds:
+At the project root, for `/grimoire:conduct` and `/orchestrate`. Follow `grimoire.config.example.json` in the plugin. It holds:
 
 - `repos` (`{ name, path, agent, tags, gate: { run, stamp?, when? } | null, timeoutMin?, laneSetup? }`);
 - `requireHook` (rtk, when installed, with `raw: "rtk proxy"`);
@@ -219,7 +219,7 @@ Also propose:
 - **rtk**:
   - if installed but not registered for the project, the `PreToolUse(Bash)` hook entry (`rtk hook claude`) to add to `.claude/settings.json`;
   - if not installed, the one-line install;
-  - either way, the `requireHook` block for `/orchestrate`, so an execute run refuses to dispatch without compression.
+  - either way, the `requireHook` block, so neither `/grimoire:conduct` nor an `/orchestrate` execute run starts without compression.
 - **Scouts**: which grimoire scouts apply, and any project-specific scout worth adding. Tracker-scout needs a tracker, design-scout a design tool, contract-checker a shared contract; security-scout and perf-scout apply everywhere.
 - **Code graph**: a `graph` block in `grimoire.config.json` (`enabled`, `repos` when only some should be indexed, `exclude` for generated or vendored trees).
   - Also the first index, once the files are written (`graph_index`, or `node <plugin>/tools/graph/graph.mjs index`). It installs the parser runtime (~50 MB, once per machine) into the user cache.
@@ -322,7 +322,7 @@ Verify that:
 
 Finish:
 
-- List what was created, and the two commands that come next: `/roast <idea>` to start the design pipeline, and `/orchestrate` once a project has been sliced.
+- List what was created, and the two commands that come next: `/roast <idea>` to start the design pipeline, and `/grimoire:conduct` once a project has been sliced.
 - When a `manager` block was written, add `/grimoire:manager` for the first briefing.
 - When the project plugin was written or changed, print its install or update commands, for the user to run.
 - When a crontab line was proposed, print it last, for the user to install.
