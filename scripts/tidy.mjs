@@ -118,8 +118,8 @@ function landing(repo, w, there, named) {
     let prs
     try { prs = r.ok ? JSON.parse(r.out) : null } catch { prs = null }
     if (!prs) return { why: 'its branch is not on the base, and GitHub could not be asked about its pull request' }
-    // merged once is not enough: what the merge made must still be in the branch it went into
-    const pr = prs.find((p) => p.headRefOid === w.head && there.tips.some(([b, tip]) => b === p.baseRefName && p.mergeCommit?.oid && git(repo, 'merge-base', '--is-ancestor', p.mergeCommit.oid, tip).ok))
+    // merged once is not enough: origin must still hold what the merge made, in the branch it went into or, once that one is gone, past it
+    const pr = prs.find((p) => p.headRefOid === w.head && p.mergeCommit?.oid && into.some(([, tip]) => git(repo, 'merge-base', '--is-ancestor', p.mergeCommit.oid, tip).ok))
     if (pr) return { at: `pull request #${pr.number}` }
   }
   const alone = git(repo, 'log', '--oneline', w.head, '--not', '--remotes=origin').out.split('\n').filter(Boolean).length
@@ -267,12 +267,13 @@ function dropOldHistory(repo) {
 /** Takes one worktree away. → null, or why it stayed. */
 function remove(item) {
   if (!existsSync(item.path)) return null // another run took it
-  // read again, now: it may have changed since the list was made
-  const now = worktrees(item.repo).find((w) => w.path === item.path)
-  if (!now || now.head !== item.head || now.branch !== item.branch) return 'it changed meanwhile'
+  const again = () => worktrees(item.repo).find((w) => w.path === item.path && w.head === item.head && w.branch === item.branch)
+  const now = again() // it may have changed since the list was made
+  if (!now) return 'it changed meanwhile'
   if (!keepHistory(item)) return 'its history could not be kept'
   const v = verdict(item.repo, now, item.known, { last: true })
   if (!v.go) return v.why
+  if (!again()) return 'a commit was made in it just now' // on no branch, nothing else would hold it
   const r = git(item.repo, 'worktree', 'remove', item.path) // never --force
   if (!r.ok && existsSync(item.path)) return r.err.split('\n')[0] || 'git refused'
   if (item.branch && !isShared(item.branch, item.known.shared)) git(item.repo, 'update-ref', '-d', `refs/heads/${item.branch}`, item.head)

@@ -53,10 +53,10 @@ tree('landed', 'main', { ...cargo, '.env': 'KEY=1\n', 'npm-debug.log': 'x', '.ne
 tree('in-project', 'project/shop')
 const stack = tree('stacks', 'main', { '.venv/pyvenv.cfg': 'x', '.venv/lib/x.py': 'x', 'dist/index.js': 'x', 'DerivedData/Build/x.o': 'x' }); mkdirSync(join(stack, 'DerivedData/SourcePackages/checkouts/pkg'), { recursive: true }); git(join(stack, 'DerivedData/SourcePackages/checkouts/pkg'), 'init', '-q')
 put(HUB, { '.grimoire/runs/r1/conduct.json': JSON.stringify({ targets: { api: { branch: 'epic/shop', branched: true } } }) }); tree('in-epic', 'epic/shop')
-tree('squashed', null)
+tree('squashed', null); tree('squashed-lane', null)
 tree('it\'s "quoted"', 'main', {}, 'quoted')
 const linked = tree('linked', 'main'); symlinkSync(join(API, 'a.txt'), join(linked, '.env'))
-const GOES = { stacks: 'landed in origin/main', 'in-epic': 'landed in origin/epic/shop', landed: 'landed in origin/main', 'in-project': 'landed in origin/project/shop', squashed: 'landed in pull request #7', 'it\'s "quoted"': 'landed in origin/main', linked: 'landed in origin/main' }
+const GOES = { stacks: 'landed in origin/main', 'in-epic': 'landed in origin/epic/shop', landed: 'landed in origin/main', 'in-project': 'landed in origin/project/shop', squashed: 'landed in pull request #7', 'squashed-lane': 'landed in pull request #13', 'it\'s "quoted"': 'landed in origin/main', linked: 'landed in origin/main' }
 
 const STAYS = {}
 const stays = (name, text, ...a) => { STAYS[name] = text; return tree(name, ...a) }
@@ -97,7 +97,8 @@ writeFileSync(env.GRIMOIRE_GH, `#!/bin/sh
 case "$4" in
   squashed) echo '[{"number":7,"headRefOid":"${git(API, 'rev-parse', 'squashed')}","baseRefName":"main","mergeCommit":{"oid":"${base}"}}]';;
   moved-on) echo '[{"number":8,"headRefOid":"${'0'.repeat(40)}","baseRefName":"main"}]';;
-  elsewhere) echo '[{"number":9,"headRefOid":"${git(API, 'rev-parse', 'elsewhere')}","baseRefName":"feat/stack","mergeCommit":{"oid":"${base}"}}]';;
+  elsewhere) echo '[{"number":9,"headRefOid":"${git(API, 'rev-parse', 'elsewhere')}","baseRefName":"feat/stack","mergeCommit":{"oid":"${git(API, 'rev-parse', 'elsewhere')}"}}]';;
+  squashed-lane) echo '[{"number":13,"headRefOid":"${git(API, 'rev-parse', 'squashed-lane')}","baseRefName":"project/done","mergeCommit":{"oid":"${base}"}}]';;
   undone) echo '[{"number":10,"headRefOid":"${git(API, 'rev-parse', 'undone')}","baseRefName":"main","mergeCommit":{"oid":"${git(API, 'rev-parse', 'undone')}"}}]';;
   unknown) exit 1;;
   slow) mkdir -p '${W}/raced/reports' && echo x > '${W}/raced/reports/r.html'; echo '[]';;
@@ -155,6 +156,16 @@ eq([readFileSync(join(API, '.env'), 'utf8'), readFileSync(join(API, 'a.txt'), 'u
 ok(!existsSync(tried) && git(API, 'for-each-ref', '--contains', first, 'refs/grimoire/tidied').includes(first), 'a commit only its history held is kept a while')
 git(API, 'update-ref', 'refs/grimoire/tidied/2020-01-01/old', first); run('--go')
 ok(!git(API, 'for-each-ref', 'refs/grimoire/tidied').includes('2020-01-01'), 'and not for ever')
+
+{
+  // a project of one worktree, on no branch: processes are read once for the list, once right before it goes
+  const one = join(TMP, 'one'), at = join(TMP, 'one-tree'), bin = join(TMP, 'bin-busy')
+  mkdirSync(one); git(TMP, 'init', '-q', '--bare', '-b', 'main', join(TMP, 'one.git')); git(one, 'init', '-q', '-b', 'main'); put(one, { a: 'a' }); git(one, 'add', '-A'); git(one, 'commit', '-qm', 'base'); git(one, 'remote', 'add', 'origin', join(TMP, 'one.git'))
+  git(one, 'worktree', 'add', '-q', '--detach', at); put(at, { b: 'b' }); git(at, 'add', '-A'); git(at, 'commit', '-qm', 'work'); git(one, 'merge', '-q', '--no-ff', '-m', 'merge', git(at, 'rev-parse', 'HEAD')); git(one, 'push', '-q', 'origin', 'main')
+  put(bin, { lsof: `#!/bin/sh\n[ -f '${TMP}/listed' ] && git -C '${at}' commit -q --allow-empty -m late\ntouch '${TMP}/listed'\n${shims.failed.replace('; exit 1', '')}\n` }); chmodSync(join(bin, 'lsof'), 0o755)
+  const r = JSON.parse(spawnSync(process.execPath, [CLI, '--root', one, '--json', '--go'], { env: { ...env, PATH: `${bin}:${env.PATH}` }, encoding: 'utf8', cwd: one }).stdout)
+  ok(r.items[0].why.includes('a commit was made in it just now') && git(at, 'log', '-1', '--format=%s') === 'late', `a commit made at the very last moment is not lost${r.items[0].go ? '' : ` (${r.items[0].why})`}`)
+}
 
 console.log('build folders of work that stays')
 mkdirSync(join(W, 'open/.next/shut'), { recursive: true }); put(join(W, 'open'), { '.next/shut/f': 'x' }); chmodSync(join(W, 'open/.next/shut'), 0o555)
