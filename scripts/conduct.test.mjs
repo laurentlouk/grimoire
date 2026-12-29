@@ -209,12 +209,14 @@ console.log("the owner's pick")
     [`Build docs/prototypes/${id}/b-design.md`, 'the owner picked "a"'],
     [`${marker(id, 'b')} build it`, 'the owner picked "a"'],
     [`${marker('2026-12-28-export', 'a')} build it`, 'carry the marker of prototype 2026-12-28-export'],
+    [`<!-- grimoire:prototype ${id} b`, 'without a valid marker'],
+    [`<!-- grimoire:prototype ${id} --> build it`, 'without a valid marker'],
   ]) { tasks({ title }); has(p.init(...spec).err, why, `a task may only name what was picked: ${title}`) }
   writeFileSync(join(p.root, 'tasks.json'), JSON.stringify(TASKS))
   writeFileSync(join(other, 'pick.json'), JSON.stringify({ prototype: 'another', pick: 'neither' }))
   eq(p.init(...spec, '--plan', 'both.md').code, 1, "another prototype's answer is no answer")
   writeFileSync(join(other, 'pick.json'), JSON.stringify({ prototype: '2026-12-28-export', pick: 'neither' }))
-  writeFileSync(join(p.root, 'plan.md'), `${readFileSync(join(p.root, 'plan.md'), 'utf8')}The first round, docs/prototypes/2026-12-28-export/a-design.md, was turned down.\n`)
+  writeFileSync(join(p.root, 'plan.md'), `${readFileSync(join(p.root, 'plan.md'), 'utf8')}The first round, docs/prototypes/2026-12-28-export/a-design.md, was turned down, and /grimoire:prototype ran again.\n`)
   eq(p.init(...spec, '--plan', 'plan.md').code, 0, 'the picked one is built, whatever the plan says of the other')
   has(p.run('brief', 'SHOP-1').out, join(p.root, `docs/prototypes/${id}/a-design.md`), 'its brief gives the design by a path that holds in any worktree')
 }

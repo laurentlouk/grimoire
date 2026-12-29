@@ -555,7 +555,11 @@ export function init(p, o, now = Date.now()) {
   }
   for (const v of variants(plan)) if (picked === null || !answered(v.id)) checkPick(p.root, v.file)
   for (const v of variants(JSON.stringify(raw))) checkPick(p.root, v.file)
-  for (const [, id, variant] of `${plan}\n${JSON.stringify(raw)}`.matchAll(/<!--\s*grimoire:prototype\s+(\S+)\s*(\S*?)\s*-->/g)) {
+  // a marker that does not read as one is refused, as the gate does; `/grimoire:prototype` is the skill's name
+  const said = `${plan}\n${JSON.stringify(raw)}`
+  const markers = [...said.matchAll(new RegExp(MARKER.source, 'g'))]
+  if ([...said.matchAll(/(?<!\/)grimoire:prototype/gi)].length !== markers.length) refuse('the plan or the tasks mention grimoire:prototype without a valid marker (<!-- grimoire:prototype <id> <a|b> -->), so what they build cannot be checked')
+  for (const [, id, variant] of markers) {
     if (id !== picked) refuse(`the plan or the tasks carry the marker of prototype ${id}: give its spec with --spec, so its pick can be checked`)
     checkPick(p.root, `docs/prototypes/${id}/${variant}-design.md`)
   }
