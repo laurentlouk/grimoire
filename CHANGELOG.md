@@ -18,7 +18,7 @@ The build loop is one closed run. Nobody can talk to a task while it goes, a cha
 - **A project already set up** keeps its own team agents: re-run `/grimoire:setup` to take the template's model and effort.
 - **The public map** shows the two new skills, a path of its own for `conduct`, and how it works in two drawings.
 
-Tests: `scripts/conduct.test.mjs`, 240 checks, and `workflows/tests/port.test.mjs`, 101 checks. The second runs the workflow's own commands on scratch repositories, in bash and zsh.
+Tests: `scripts/conduct.test.mjs`, 245 checks, and `workflows/tests/port.test.mjs`, 101 checks. The second runs the workflow's own commands on scratch repositories, in bash and zsh.
 
 ## 0.135.2 — The loop's timing tests, fixed at the cause: a fake clock and injected limits, no wall-clock race
 

@@ -21,7 +21,7 @@ const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-conduct-')))
 process.on('exit', () => rmSync(TMP, { recursive: true, force: true }))
 
 const CONFIG = { baseBranch: 'origin/main', repos: [
-  { name: 'api', path: 'repositories/api', remote: 'git@github.com:acme/api.git', agent: 'api-engineer', branchModel: 'project', strictPaths: ['src/ledger/**'] },
+  { name: 'api', path: 'repositories/api', remote: 'git@github.com:acme/api.git', agent: 'api-engineer', branchModel: 'project', strictPaths: [' src/ledger/** '] },
   { name: 'web', path: 'repositories/web', remote: 'https://github.com/acme/web', agent: 'web-engineer' },
 ] }
 const TASKS = [
@@ -202,6 +202,17 @@ console.log("the owner's pick")
   mkdirSync(other); writeFileSync(join(other, 'a-design.md'), `${marker('2026-12-28-export', 'a')}\n`)
   writeFileSync(join(p.root, 'both.md'), 'After docs/prototypes/2026-12-28-export/a-design.md\n')
   has(p.init(...spec, '--plan', 'both.md').err, 'no pick yet', 'another prototype nobody answered is still refused')
+  writeFileSync(join(other, 'pick.json'), JSON.stringify({ prototype: '2026-12-28-export', pick: 'neither' }))
+  const tasks = (...list) => writeFileSync(join(p.root, 'tasks.json'), JSON.stringify([{ ...TASKS[0], ...list[0] }]))
+  for (const [title, why] of [
+    ['Build docs/prototypes/2026-12-28-export/a-design.md', 'the owner picked "neither"'],
+    [`Build docs/prototypes/${id}/b-design.md`, 'the owner picked "a"'],
+    [`${marker(id, 'b')} build it`, 'the owner picked "a"'],
+    [`${marker('2026-12-28-export', 'a')} build it`, 'carry the marker of prototype 2026-12-28-export'],
+  ]) { tasks({ title }); has(p.init(...spec).err, why, `a task may only name what was picked: ${title}`) }
+  writeFileSync(join(p.root, 'tasks.json'), JSON.stringify(TASKS))
+  writeFileSync(join(other, 'pick.json'), JSON.stringify({ prototype: 'another', pick: 'neither' }))
+  eq(p.init(...spec, '--plan', 'both.md').code, 1, "another prototype's answer is no answer")
   writeFileSync(join(other, 'pick.json'), JSON.stringify({ prototype: '2026-12-28-export', pick: 'neither' }))
   writeFileSync(join(p.root, 'plan.md'), `${readFileSync(join(p.root, 'plan.md'), 'utf8')}The first round, docs/prototypes/2026-12-28-export/a-design.md, was turned down.\n`)
   eq(p.init(...spec, '--plan', 'plan.md').code, 0, 'the picked one is built, whatever the plan says of the other')

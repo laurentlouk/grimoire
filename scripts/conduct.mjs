@@ -48,6 +48,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadConfig, mainCheckout } from './project-config.mjs'
 import { loadRouter, rulesOf } from './policy-counterfactual.mjs'
 import { MARKER, judge } from '../hooks/scripts/pick-gate.mjs'
+import { PROTOTYPE_ID } from '../hooks/scripts/pick-roots.mjs'
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const MODES = ['step', 'checkpoint', 'factory']
@@ -213,7 +214,7 @@ function classifyOne(t, tasks, config, declared, changed = [], router = loadRout
     files, tags: repo.tags || [],
     crossRepo: builtOn(tasks, t).filter((b) => b.repo !== t.repo).map((b) => b.id),
     downstream: Object.values(tasks).filter((o) => !isFinal(o) && o.blockedBy.includes(t.id)).length,
-  }, { ...rules, strictPaths: [...rules.strictPaths, ...(repo.strictPaths || [])].map((g) => g.replace(/[\s`]/g, '_')) })
+  }, { ...rules, strictPaths: [...rules.strictPaths, ...(repo.strictPaths || [])].map((g) => g.trim().replace(/[\s`]/g, '_')) })
   return { policy: c.auto, docsOnly: files.length === 0 || c.docsOnly, why: [...c.floor, ...c.raise][0] || null }
 }
 function classify(tasks, config) {
@@ -540,14 +541,24 @@ export function init(p, o, now = Date.now()) {
   const raw = readJson(o.tasks ?? badCall('init needs --tasks'))
   if (o.spec !== undefined) checkPick(p.root, o.spec)
   // what the plan or the tasks say they build is checked all the same, however they write its path
-  const said = `${o.plan === undefined ? '' : readFileSync(path.resolve(p.root, o.plan), 'utf8')}\n${JSON.stringify(raw)}`
+  const plan = o.plan === undefined ? '' : readFileSync(path.resolve(p.root, o.plan), 'utf8')
   // the prototype whose pick the gate has just checked, read as the gate reads it: null for any other spec
   const picked = o.spec === undefined ? null
     : (MARKER.exec(readFileSync(path.resolve(p.root, o.spec), 'utf8'))?.[1] ?? /(?:^|[\\/])docs[\\/]+prototypes[\\/]+([^\\/]+)[\\/]/i.exec(path.resolve(p.root, o.spec))?.[1] ?? null)
-  // a plan built on a pick may speak of an earlier round: settled, once the owner answered it too
-  const settled = (id) => picked !== null && (id === picked || (() => { try { return ['a', 'b', 'neither'].includes(JSON.parse(readFileSync(path.join(p.root, 'docs', 'prototypes', id, 'pick.json'), 'utf8')).pick) } catch { return false } })())
-  for (const [, id, file] of said.matchAll(/prototypes[\\/]+([A-Za-z0-9._-]+)[\\/]+([ab]-design\.md)/gi)) if (!settled(id)) checkPick(p.root, `docs/prototypes/${id}/${file.toLowerCase()}`)
-  for (const [, id] of said.matchAll(/<!--\s*grimoire:prototype\s+(\S+)/g)) if (!settled(id)) refuse(`the plan or the tasks carry the marker of prototype ${id}: give its spec with --spec, so its pick can be checked`)
+  const variants = (from) => [...from.matchAll(/prototypes[\\/]+([A-Za-z0-9._-]+)[\\/]+([ab])-design\.md/gi)].map((m) => ({ id: m[1], file: `docs/prototypes/${m[1]}/${m[2].toLowerCase()}-design.md` }))
+  // a plan built on a pick may speak of the variant left out, or of an earlier round the owner answered.
+  // It is prose, and the spec says what is built. A task is work: it names the picked variant or none
+  const answered = (id) => {
+    if (id === picked) return true
+    if (!PROTOTYPE_ID.test(id)) return false
+    try { const x = JSON.parse(readFileSync(path.join(p.root, 'docs', 'prototypes', id, 'pick.json'), 'utf8')); return x.prototype === id && ['a', 'b', 'neither'].includes(x.pick) } catch { return false }
+  }
+  for (const v of variants(plan)) if (picked === null || !answered(v.id)) checkPick(p.root, v.file)
+  for (const v of variants(JSON.stringify(raw))) checkPick(p.root, v.file)
+  for (const [, id, variant] of `${plan}\n${JSON.stringify(raw)}`.matchAll(/<!--\s*grimoire:prototype\s+(\S+)\s*(\S*?)\s*-->/g)) {
+    if (id !== picked) refuse(`the plan or the tasks carry the marker of prototype ${id}: give its spec with --spec, so its pick can be checked`)
+    checkPick(p.root, `docs/prototypes/${id}/${variant}-design.md`)
+  }
   if (!Array.isArray(raw) || !raw.length) badCall(`${o.tasks}: expected a list of tasks`)
   const tasks = {}
   for (const [i, r] of raw.entries()) { const t = readTask(r, `tasks[${i}]`); if (own(tasks, t.id)) badCall(`${t.id} is there twice`); tasks[t.id] = fresh(t) }
