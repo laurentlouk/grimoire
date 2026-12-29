@@ -45,13 +45,13 @@ function repo({ files = {}, name = `r${n++}` } = {}) {
  * Launches a port on it. `build(id, dir)` writes a batch's files (then they are committed, unless it
  * returns false), `repair(dir, prompt, label)` fixes the branch, `runs(label, result)` changes what a run returned.
  */
-async function port(r, args = {}, { build = () => {}, repair = () => {}, runs = (_, x) => x, map = null } = {}) {
+async function port(r, args = {}, { build = () => {}, repair = () => {}, runs = (_, x) => x, map = null, plan = () => {} } = {}) {
   const calls = [], prompts = {}, models = []
   let shell = 0
   const agent = async (prompt, o) => {
     calls.push(o.label); prompts[o.label] = prompt; models.push([o.label, o.model, o.effort])
     const [kind, id] = o.label.split(':')
-    if (kind === 'map') return map
+    if (kind === 'map') { await plan(); return map }
     if (kind === 'convert') {
       const made = sh(/`(git -C .+? worktree add .+?)`/.exec(prompt)[1])
       if (made.exit) return { done: false, summary: made.out }
@@ -138,6 +138,13 @@ for (const [i, [, why]] of refusals.entries()) {
   eq([dead.result.status, sh(`git -C ${r.dir} rev-parse port/t`).out], ['refused', first.result.head], 'a relaunch whose runners die removes nothing of the first run')
   const once = await port(repo(), { ids: ['a'] }, { runs: (l, x) => (l === 'baseline' ? null : x) })
   eq(once.result.status, 'proved', 'a runner that dies after it made the worktree does not cost the slug')
+  // a second launch while the first is still planning
+  const live = repo()
+  let other = null
+  const held = await port(live, { batches: undefined, ids: undefined }, { get map() { return { rules: '', batches: [{ id: 'a', title: 'A', files: ['a.txt'], needs: [] }] } }, runs: (l, x) => x, plan: async () => { other = await port(live, { ids: ['b'] }) } })
+  eq([other.result.status, held.result.status], ['refused', 'proved'], 'a second launch does not take over one that is still planning')
+  const swept = await port(repo(), { batches: [] })
+  eq(swept.calls.filter((c) => c.startsWith('cleanup')).length, 1, 'the cleanup is asked for once')
   const slip = await port(repo(), { ids: ['a'] }, { runs: (l, x) => (l === 'merge:a' ? { ...x, head: 'abc123' } : x) })
   eq([slip.result.status, slip.result.head.length], ['proved', 40], 'a head that is no commit is asked for again')
   for (const label of ['map', 'baseline']) {
@@ -242,6 +249,8 @@ console.log('the proof')
 }
 
 {
+  const glob = await port(repo(), { batches: [{ id: 'a', files: ['a.*'] }] })
+  eq(glob.result.status, 'proved', 'a batch may name its files by a glob')
   const half = await port(repo(), { batches: [{ id: 'a', files: ['a.txt', 'b.txt', 'c.txt'] }] })
   eq([half.result.status, half.result.untouched], ['partial', ['b.txt', 'c.txt']], 'files that were to change and did not are named, and the run is not called proved')
   const tired = await port(repo(), { ids: ['a'], gone: '! grep -q old ?.txt' }, { repair: () => { throw new Error('budget') } })

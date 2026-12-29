@@ -69,7 +69,7 @@ When one does not hold, say which, and use `conduct`, or `roast` when the design
 | `status` | Do |
 | --- | --- |
 | `proved` | Go on below. |
-| `partial` | Some batches are in, at a head where the check passed. Read `untouched` first: when it is there, everything is in and the full proof passed, but those files were to change and did not. A file that had no need to change is fine: say so, and go on as `proved`. For the others, or when batches are missing: read why, settle the cause, then launch the rest from that head, with a new `slug`. |
+| `partial` | Some batches are in, at a head where the check passed. Read `untouched` first: when it is there, everything is in and the full proof passed, but those files were to change and did not. A file that had no need to change is fine: say so, and go on as `proved`. When `reason` says that nobody could read it, compare the batches' files with the diff yourself. For the others, or when batches are missing: read why, settle the cause, then launch the rest from that head, with a new `slug`. |
 | `red` | The full proof fails after its repairs, or a failed batch could not be taken back out. Read `reason`, and find the cause with `debug`. |
 | `refused` | Nothing was changed, and nothing is left behind. `reason` says what is missing. |
 

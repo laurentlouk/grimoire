@@ -103,20 +103,20 @@ const ask = async (prompt, o) => { try { return await agent(prompt, o) } catch (
 
 // ── the runner: it runs commands and returns what they print ──
 /** Runs the steps, once more when the runner itself died, or gave no commit: that says nothing about the code. */
-async function runner(label, phaseName, steps) {
-  const prompt = `Run these commands in order, exactly as written, and return what they give. Change nothing yourself, and fix nothing. Stop at the first one that fails. A command that fails is a result, not a problem to solve. Run a long one in the background, and wait for it to end.
+async function runner(label, phaseName, steps, { again = steps, needsHead = true } = {}) {
+  const prompt = (list_) => `Run these commands in order, exactly as written, and return what they give. Change nothing yourself, and fix nothing. Stop at the first one that fails. A command that fails is a result, not a problem to solve. Run a long one in the background, and wait for it to end.
 
-${steps.map((s, i) => `${i + 1}. ${s.name}:\n\`\`\`sh\n${s.run}\n\`\`\``).join('\n')}
+${list_.map((s, i) => `${i + 1}. ${s.name}:\n\`\`\`sh\n${s.run}\n\`\`\``).join('\n')}
 
 Then, whatever happened, run the head command, and return what it printed:
 \`\`\`sh
 git -C ${q(a.repo)} rev-parse ${q(`refs/heads/${BRANCH}`)}
 \`\`\``
-  const go = async (l) => {
-    const r = await ask(prompt, { label: l, phase: phaseName, schema: RUN, ...RUNNER })
-    return r && (r.steps.some((s) => s.exit !== 0) || /^[0-9a-f]{40}$/.test(r.head)) ? r : null
+  const go = async (l, list_) => {
+    const r = await ask(prompt(list_), { label: l, phase: phaseName, schema: RUN, ...RUNNER })
+    return r && (!needsHead || r.steps.some((s) => s.exit !== 0) || /^[0-9a-f]{40}$/.test(r.head)) ? r : null
   }
-  return (await go(label)) || go(`${label} (again)`)
+  return (await go(label, steps)) || go(`${label} (again)`, again)
 }
 /** null when every step ran and passed, else what is wrong, in words a repairer can use. */
 const wrong = (r, steps) => {
@@ -165,8 +165,7 @@ let rules = str(a.rules) || ''
 const setupStep = (dir, name = 'setup') => (SETUP ? [step(name, inside(dir, SETUP))] : [])
 const UNUSED = `{ test "$(git -C ${q(a.repo)} rev-parse -q --verify ${q(`refs/heads/${BRANCH}`)})" = ${a.base} && test -d ${q(main)} && test ! -e ${q(`${TREE}/lanes`)} && test ! -e ${q(fresh)} && test -z "$(${git} status --porcelain)"; }`
 const baseSteps = [
-  // a branch still at the base, with no lane, holds nobody's work: a runner that died here left it
-  step('new', `if git -C ${q(a.repo)} show-ref --verify --quiet ${q(`refs/heads/${BRANCH}`)} || test -e ${q(TREE)}; then ${UNUSED} || { echo ${q(`${BRANCH} or ${TREE} is there already`)}; exit 1; }; fi`),
+  step('new', `if git -C ${q(a.repo)} show-ref --verify --quiet ${q(`refs/heads/${BRANCH}`)} || test -e ${q(TREE)}; then echo ${q(`${BRANCH} or ${TREE} is there already`)}; exit 1; fi`),
   step('worktree', `test -d ${q(main)} || git -C ${q(a.repo)} worktree add -b ${q(BRANCH)} ${q(main)} ${a.base}`),
   ...FROZEN.map((f, i) => step(`frozen${i + 1}`, filled(`${git} ls-files -- ${spec(f)}`, `no tracked file matches ${f}, so it protects nothing`))),
   ...setupStep(main),
@@ -176,7 +175,8 @@ const baseSteps = [
   step('tidy', empty(`${git} status --porcelain`, 'the setup, the check or the proof leaves files that git neither tracks nor ignores: ignore them, or have the command remove them:')),
   ...(GONE ? [step('notyet', `if ${inside(main, GONE)}; then echo 'the "gone" command passes already, so it would prove nothing'; exit 1; fi`)] : []),
 ]
-const baseline = await runner('baseline', 'Baseline', baseSteps)
+// the second try alone may find what the first left: a branch still at the base, with no lane
+const baseline = await runner('baseline', 'Baseline', baseSteps, { again: [step('new', `${UNUSED} || { ${baseSteps[0].run}; }`), ...baseSteps.slice(1)] })
 /**
  * Refuses after the baseline: what the run made is taken away, so the same slug can be used again. The
  * command itself checks that the branch is at the base with no lane: it never removes a run's work.
@@ -184,7 +184,7 @@ const baseline = await runner('baseline', 'Baseline', baseSteps)
 async function stop(reason) {
   if (!baseline || baseline.steps.some((s) => s.name === 'new' && s.exit === 0)) {
     const untouched = `test ! -e ${q(`${TREE}/lanes`)} && test "$(git -C ${q(a.repo)} rev-parse -q --verify ${q(`refs/heads/${BRANCH}`)})" = ${a.base}`
-    await runner('cleanup', 'Baseline', [step('remove', `${untouched} || { echo ${q(`${BRANCH} holds work, or was never made: nothing is removed`)}; exit 1; }; git -C ${q(a.repo)} worktree remove --force ${q(main)}; git -C ${q(a.repo)} branch -D ${q(BRANCH)}; rm -rf ${q(TREE)}; git -C ${q(a.repo)} worktree prune`)])
+    await runner('cleanup', 'Baseline', [step('remove', `${untouched} || { echo ${q(`${BRANCH} holds work, or was never made: nothing is removed`)}; exit 1; }; git -C ${q(a.repo)} worktree remove --force ${q(main)}; git -C ${q(a.repo)} branch -D ${q(BRANCH)}; rm -rf ${q(TREE)}; git -C ${q(a.repo)} worktree prune`)], { needsHead: false })
   }
   return refused(reason)
 }
@@ -328,7 +328,7 @@ out.proof = final.run ? final.run.steps.filter((s) => s.name === 'proof' || s.na
 if (!final.ok) return { status: 'red', reason: final.why, ...out }
 // a file left as it was behaves as it did, so no proof sees it: it is said, and the run is not called proved
 const files = batches.flatMap((b) => b.files)
-const kept = await runner('untouched', 'Prove', [step('untouched', empty(`for f in ${files.map(q).join(' ')}; do ${git} diff --quiet ${a.base} HEAD -- ":(top,literal)$f" && printf '%s\\n' "$f"; done; true`, 'to change, and unchanged:'))])
+const kept = await runner('untouched', 'Prove', [step('untouched', empty(`{ ${files.map((f) => `if ${git} diff --quiet ${a.base} HEAD -- ${spec(f)}; then printf '%s\\n' ${q(f)}; fi`).join('; ')}; }`, 'to change, and unchanged:'))])
 const same = kept && kept.steps.find((s) => s.name === 'untouched')
 if (!same) return { status: 'partial', reason: 'the proof passes, but nobody could read whether every file changed', ...out }
 if (same.exit === 0) return { status: 'proved', ...out }

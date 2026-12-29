@@ -47,7 +47,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadConfig, mainCheckout } from './project-config.mjs'
 import { loadRouter, rulesOf } from './policy-counterfactual.mjs'
-import { judge } from '../hooks/scripts/pick-gate.mjs'
+import { MARKER, judge } from '../hooks/scripts/pick-gate.mjs'
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const MODES = ['step', 'checkpoint', 'factory']
@@ -202,20 +202,23 @@ export function meet(a, b) {
 
 const POLICIES = ['fast', 'balanced', 'strict']
 /** A task's review policy, from the build loop's own router: { policy, docsOnly, why }, on the files given. */
-function classifyOne(t, tasks, config, files, router = loadRouter()) {
+function classifyOne(t, tasks, config, declared, changed = [], router = loadRouter()) {
   if (isFinal(t)) return { policy: 'strict', docsOnly: false, why: 'the final pull request' }
   const rules = rulesOf(router, config.policies)
   const repo = config.repos.find((r) => r.name === t.repo) || {}
+  // the router reads a declared entry up to its first space ("path (why)"). A path the forge gives is
+  // whole, so nothing in it may look like the end of one; a rule's own spaces follow
+  const files = [...new Set([...declared, ...changed.map((f) => f.replace(/[\s`*]/g, '_'))])]
   const c = router.classifyPolicy({
     files, tags: repo.tags || [],
     crossRepo: builtOn(tasks, t).filter((b) => b.repo !== t.repo).map((b) => b.id),
     downstream: Object.values(tasks).filter((o) => !isFinal(o) && o.blockedBy.includes(t.id)).length,
-  }, { ...rules, strictPaths: [...rules.strictPaths, ...(repo.strictPaths || [])] })
+  }, { ...rules, strictPaths: [...rules.strictPaths, ...(repo.strictPaths || [])].map((g) => g.replace(/[\s`]/g, '_')) })
   return { policy: c.auto, docsOnly: files.length === 0 || c.docsOnly, why: [...c.floor, ...c.raise][0] || null }
 }
 function classify(tasks, config) {
   const router = loadRouter()
-  for (const t of Object.values(tasks)) if (t.state === 'waiting') { const c = classifyOne(t, tasks, config, t.files, router); t.policy = c.policy; t.docsOnly = c.docsOnly }
+  for (const t of Object.values(tasks)) if (t.state === 'waiting') { const c = classifyOne(t, tasks, config, t.files, [], router); t.policy = c.policy; t.docsOnly = c.docsOnly }
 }
 
 // ─────────────────────────── where a repository's work lands ───────────────────────────
@@ -386,11 +389,11 @@ function gh(url, args) {
   if (r.status !== 0) refuse(`gh could not read ${url}: ${(r.stderr || r.error?.message || 'no answer').trim().split('\n')[0]}`)
   return r.stdout
 }
-/** Every file a pull request changes, a renamed one's old path too. `gh pr view` stops at a hundred. */
-function readFiles(url, count) {
+/** Every file a pull request changes, a renamed one's old path too. `gh pr view` stops at a hundred, and the forge at a few thousand: `whole` refuses a list that stops short. */
+function readFiles(url, count, whole) {
   const [, host, repo, number] = PR_URL.exec(url)
   const rows = gh(url, ['api', '--hostname', host, '--paginate', `repos/${repo}/pulls/${number}/files?per_page=100`, '--jq', '.[] | [.filename, .previous_filename // ""] | @tsv']).split('\n').filter(Boolean).map((l) => l.split('\t'))
-  if (!Number.isInteger(count) || rows.length < count) refuse(`${url} changes ${count ?? 'an unknown number of'} files, and only ${rows.length} can be read: split it, so that all of it is checked`)
+  if (whole && (!Number.isInteger(count) || rows.length < count)) refuse(`${url} changes ${count ?? 'an unknown number of'} files, and only ${rows.length} can be read: split it, so that all of it is checked`)
   return [...new Set(rows.flat().filter(Boolean))]
 }
 const isOurs = (at, url) => { const m = PR_URL.exec(url); return `${m[1]}/${m[2]}`.toLowerCase() === at.slug || refuse(`${url} is not a pull request of ${at.slug}`) }
@@ -399,8 +402,8 @@ const isOurs = (at, url) => { const m = PR_URL.exec(url); return `${m[1]}/${m[2]
 function checkPr(s, t, r, pr) {
   const at = s.targets[t.repo]
   isOurs(at, r.pr)
-  // merged already is right for one reported before: someone added a commit, then merged it
-  const merged = pr.state === 'MERGED' && t.state === 'reported' && t.report.pr === r.pr
+  // merged already is right for one taken in before: someone added a commit, or merged it while it was reworked
+  const merged = pr.state === 'MERGED' && t.known === r.pr
   if (!merged && (pr.state !== 'OPEN' || pr.isDraft)) refuse(`${r.pr} is ${pr.isDraft ? 'a draft' : String(pr.state).toLowerCase()}, not open`)
   if (pr.headRefOid !== r.head) refuse(`${r.pr} is at ${String(pr.headRefOid).slice(0, 7)}, not ${r.head.slice(0, 7)}: report on what it holds now`)
   if (pr.headRefName !== r.branch) refuse(`${r.pr} is from ${pr.headRefName}, not ${r.branch}`)
@@ -536,13 +539,15 @@ export function init(p, o, now = Date.now()) {
   for (const k of ['spec', 'plan']) if (o[k] !== undefined && !existsSync(path.resolve(p.root, o[k]))) refuse(`--${k}: ${o[k]} does not exist`)
   const raw = readJson(o.tasks ?? badCall('init needs --tasks'))
   if (o.spec !== undefined) checkPick(p.root, o.spec)
-  // what the plan or the tasks say they build is checked all the same, however they write its path. The
-  // spec's own prototype is settled: a plan may name the variant that was not picked, to say so
+  // what the plan or the tasks say they build is checked all the same, however they write its path
   const said = `${o.plan === undefined ? '' : readFileSync(path.resolve(p.root, o.plan), 'utf8')}\n${JSON.stringify(raw)}`
-  const spec = o.spec === undefined ? '' : readFileSync(path.resolve(p.root, o.spec), 'utf8')
-  const picked = [/prototypes\/([A-Za-z0-9._-]+)\//.exec(o.spec ?? '')?.[1], /<!--\s*grimoire:prototype\s+(\S+)/.exec(spec)?.[1]]
-  for (const [, id, file] of said.matchAll(/prototypes\/([A-Za-z0-9._-]+)\/([ab]-design\.md)/g)) if (!picked.includes(id)) checkPick(p.root, `docs/prototypes/${id}/${file}`)
-  for (const [, id] of said.matchAll(/<!--\s*grimoire:prototype\s+(\S+)/g)) if (!picked.includes(id)) refuse(`the plan or the tasks carry the marker of prototype ${id}: give its spec with --spec, so its pick can be checked`)
+  // the prototype whose pick the gate has just checked, read as the gate reads it: null for any other spec
+  const picked = o.spec === undefined ? null
+    : (MARKER.exec(readFileSync(path.resolve(p.root, o.spec), 'utf8'))?.[1] ?? /(?:^|[\\/])docs[\\/]+prototypes[\\/]+([^\\/]+)[\\/]/i.exec(path.resolve(p.root, o.spec))?.[1] ?? null)
+  // a plan built on a pick may speak of an earlier round: settled, once the owner answered it too
+  const settled = (id) => picked !== null && (id === picked || (() => { try { return ['a', 'b', 'neither'].includes(JSON.parse(readFileSync(path.join(p.root, 'docs', 'prototypes', id, 'pick.json'), 'utf8')).pick) } catch { return false } })())
+  for (const [, id, file] of said.matchAll(/prototypes[\\/]+([A-Za-z0-9._-]+)[\\/]+([ab]-design\.md)/gi)) if (!settled(id)) checkPick(p.root, `docs/prototypes/${id}/${file.toLowerCase()}`)
+  for (const [, id] of said.matchAll(/<!--\s*grimoire:prototype\s+(\S+)/g)) if (!settled(id)) refuse(`the plan or the tasks carry the marker of prototype ${id}: give its spec with --spec, so its pick can be checked`)
   if (!Array.isArray(raw) || !raw.length) badCall(`${o.tasks}: expected a list of tasks`)
   const tasks = {}
   for (const [i, r] of raw.entries()) { const t = readTask(r, `tasks[${i}]`); if (own(tasks, t.id)) badCall(`${t.id} is there twice`); tasks[t.id] = fresh(t) }
@@ -669,14 +674,14 @@ export const commands = {
       // what the forge says changed, not what the report says: a file on a strict path raises the review
       const { files } = told
       if (!files.length) refuse(`${r.pr} changes no file`)
-      const c = classifyOne(t, s.tasks, p.config, [...new Set([...t.files, ...files])])
+      const c = classifyOne(t, s.tasks, p.config, t.files, files)
       if (!c.docsOnly && t.noCode) refuse(`${id} was given out as work with no code, and ${r.pr} changes code: fail it, and it is given out again as code`)
       const policy = POLICIES[Math.max(POLICIES.indexOf(c.policy), POLICIES.indexOf(t.policy))]
       if (POLICIES.indexOf(r.review.policy) < POLICIES.indexOf(policy)) refuse(`${r.pr} was reviewed as ${r.review.policy}, and what it changes asks for ${policy}${c.why ? ` (${c.why})` : ''}: have it reviewed again`)
       release(s, t, { done: true })
       // a yes to merge was for what was reported before
       s.approvals = s.approvals.filter((a) => a !== `land:${id}`)
-      Object.assign(t, { state: 'reported', policy, report: { ...r, files }, pr: r.pr, branch: r.branch, why: null, byPerson: null })
+      Object.assign(t, { state: 'reported', policy, report: { ...r, files }, pr: r.pr, known: r.pr, branch: r.branch, why: null, byPerson: null })
       emit({ type: 'review', task: id, stage: 'quality', persona: r.review.by, verdict: 'PASS', gating: 0, polish: 0, round: t.tries })
       if (intoBase(s, t)) { emit({ type: 'ship', repo: t.repo, pushed: true, head: r.head, prUrl: r.pr, draft: false }); emit({ type: 'gate', repo: t.repo, status: 'DONE', applies: true, prUrl: r.pr }) }
       return `${id} is reported: ${r.pr} at ${r.head.slice(0, 7)}, for ${merger(s, t) === 'owner' ? 'a person' : 'you'} to merge into ${landsIn(s, t)}`
@@ -688,7 +693,11 @@ export const commands = {
       if (!r.status.startsWith('DONE') || !hasPr(t)) return null
       isOurs(s.targets[t.repo], r.pr) // before gh is asked anything
       const pr = readPr(r.pr)
-      return { ...pr, files: readFiles(r.pr, pr.changedFiles) }
+      // a final pull request is strict whatever it holds, and cannot be split: a short list does for it
+      const files = readFiles(r.pr, pr.changedFiles, !isFinal(t))
+      const now = readPr(r.pr)
+      if (['headRefOid', 'baseRefName', 'changedFiles'].some((k) => now[k] !== pr[k])) refuse(`${r.pr} changed while it was read: report on what it holds now`)
+      return { ...now, files }
     })
   },
 
@@ -826,7 +835,7 @@ function failed(s, t, reason, emit, lost = false) {
   release(s, t, { lost })
   const n = lost ? ++t.lost : ++t.tries
   t.byPerson = null
-  if (t.noCode && t.files.length) t.kind = 'code' // in doubt, it is code
+  if (!lost && t.noCode && t.files.length) t.kind = 'code' // in doubt, it is code
   t.report = null
   t.question = null
   t.why = reason
