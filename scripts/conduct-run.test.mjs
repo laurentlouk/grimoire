@@ -1,13 +1,13 @@
 // grimoire · tests for scripts/conduct.mjs, once a run is under way: failures and questions, the one
 // replan, how long it takes, the machine's checks (scripts/env-checks.mjs), conversations, lanes, locks
-// and heavy turns. What it plans, where work lands and what a report proves are in conduct.test.mjs.
+// and who works beside whom. Heavy turns are in turns.test.mjs. What it plans, where work lands and what a report proves are in conduct.test.mjs.
 //   Run:  node scripts/conduct-run.test.mjs
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { estimate, perTask } from './conduct.mjs'
 import { checkLine, checksFor, run as limited, runChecks } from './env-checks.mjs'
-import { ok, eq, has, CLI, TMP, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
+import { ok, eq, has, CLI, TMP, MACHINE, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
 
 console.log('failures and questions')
 {
@@ -370,34 +370,58 @@ console.log('where ps cannot run')
 {
   const bin = join(TMP, 'bin')
   mkdirSync(bin); writeFileSync(join(bin, 'ps'), '#!/bin/sh\nexit 1\n'); chmodSync(join(bin, 'ps'), 0o755)
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GRIMOIRE_HEAVY_DIR: join(TMP, 'heavy-ps') }
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GRIMOIRE_HEAVY_DIR: join(TMP, 'heavy-ps'), GRIMOIRE_MACHINE: MACHINE }
   const log = join(TMP, 'ps.log')
   const one = () => new Promise((r) => spawn(process.execPath, [CLI, 'heavy', '--slots', '1', '--', process.execPath, '-e', `const f=require('fs');f.appendFileSync(${JSON.stringify(log)},'+');setTimeout(()=>f.appendFileSync(${JSON.stringify(log)},'-'),300)`], { env, stdio: 'ignore' }).on('close', r))
   await Promise.all([one(), one(), one()])
   eq(readFileSync(log, 'utf8'), '+-+-+-', 'a holder whose start is not known is alive while its process is')
-  writeFileSync(join(TMP, 'heavy-ps', 'slot-0.lock'), '99999999 ?')
+  writeFileSync(join(TMP, 'heavy-ps', 'turns.json'), JSON.stringify({ jobs: [{ who: null, held: '99999999 ?', what: 'gone', uses: [], needs: { cores: 1, ram: 1, disk: 1 }, since: 1, at: 1 }] }))
   eq(spawnSync(process.execPath, [CLI, 'heavy', '--slots', '1', '--', 'true'], { env, timeout: 20000 }).status, 0, 'and gone when it is')
 }
 
-console.log('heavy turns')
+console.log('who works beside whom')
 {
-  const env = { ...process.env, GRIMOIRE_HEAVY_DIR: join(TMP, 'heavy') }
-  const log = join(TMP, 'heavy.log')
-  const one = (i) => new Promise((r) => spawn(process.execPath, [CLI, 'heavy', '--slots', '1', '--', process.execPath, '-e', `const f=require('fs');f.appendFileSync(${JSON.stringify(log)},'+');setTimeout(()=>{f.appendFileSync(${JSON.stringify(log)},'-');process.exit(${i})},150)`], { env, stdio: 'ignore' }).on('close', r))
-  eq((await Promise.all([one(0), one(3)])).sort(), [0, 3], "the command's own exit code comes back")
-  eq(readFileSync(log, 'utf8'), '+-+-', 'with one turn, they never overlap')
-  eq(readdirSync(join(TMP, 'heavy')), [], 'and every turn is given back')
-  const seen = spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, new URL('./room.mjs', import.meta.url).pathname], { env, encoding: 'utf8' }).stdout
-  ok(/heavy {2}[^\n]*room\.mjs/.test(seen), 'room.mjs says who holds one')
-  const mine = join(TMP, 'mine.txt'), trap = join(TMP, 'trap'), turn = (dir, ...a) => spawnSync(process.execPath, [CLI, 'heavy', '--', ...a], { env: { ...env, GRIMOIRE_HEAVY_DIR: dir }, encoding: 'utf8' })
-  writeFileSync(mine, 'mine'); mkdirSync(trap, { mode: 0o700 })
-  for (const n of [0, 1]) symlinkSync(mine, join(trap, `slot-${n}.what`))
-  eq([turn(trap, 'true').status, readFileSync(mine, 'utf8')], [0, 'mine'], 'a link planted in the turns is never written through')
-  symlinkSync(trap, join(TMP, 'link')); mkdirSync(join(TMP, 'open')); chmodSync(join(TMP, 'open'), 0o777)
-  for (const d of ['link', 'open']) { const r = turn(join(TMP, d), 'true'); ok(r.status === 1 && r.stderr.includes("not a folder of this user's own"), `turns kept in a folder that is not this user's own are refused: ${d}`) }
-  eq(spawnSync(process.execPath, [CLI, 'heavy', 'npm', 'test'], { env }).status, 2, 'a command with no -- is a bad call')
-  const nice = Number(spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, '-p', 'os.getPriority()'], { env, encoding: 'utf8' }).stdout)
-  ok(nice >= 10, `it runs at a low priority (${nice})`)
+  const p = shop([{ id: 'A', title: 'Orders', repo: 'api', files: ['a.ts'], uses: ['account:test-a'] }, { id: 'B', title: 'Export', repo: 'api', files: ['b.ts'] }, { id: 'C', title: 'Cart', repo: 'web', files: ['c.tsx'], uses: ['account:test-a', 'device:ios'] }, { id: 'D', title: 'Menu', repo: 'web', files: ['d.tsx'] }])
+  p.init('--mode', 'factory')
+  eq(p.begin('A', 'wa').out.trim(), 'A is running in wa', 'the first one is alone')
+  has(p.begin('B', 'wb').out, 'tell wa (local_wa), on A: B, Export, now works beside it in wb (local_wb). They share the repository api', 'the one there already is told who comes beside it')
+  const c = p.begin('C', 'wc').out
+  has(c, 'tell wa (local_wa), on A: C, Cart, now works beside it in wc (local_wc). They share account:test-a', 'in another repository too, when both use the same thing')
+  ok(!c.includes('tell wb'), 'and nobody else is')
+  const b = p.run('brief', 'A').out
+  has(b, 'B, Export, in `wb` (`local_wb`). You share the repository api. Its files: `b.ts`.', 'its brief says who is beside it, how to write to them, and what they share')
+  has(b, 'C, Cart, in `wc` (`local_wc`). You share account:test-a.', 'whatever the repository')
+  has(b, '`e2e:api`: the end-to-end tests of `api`', 'and the names of what is shared')
+  has(b, '--for r1:A', 'its commands carry its name')
+  ok(!/\{\{|undefined/.test(b), 'with every fact')
+  has(shop([{ id: 'A', title: 'x', repo: 'api', uses: ['a b'] }]).init().err, 'names no thing', 'a name with a space is refused')
+
+  p.run('take', 'device:ios', '--for', 'r1:C')
+  has(p.run('take', 'device:ios', '--for', 'r1:D').err, 'device:ios is held by r1:C', 'a simulator has one holder')
+  has(p.run('machine').out, 'holds  r1:C · device:ios', 'and the conductor sees who')
+  const said = p.report('C', 7, { ownerSaid: ['Keep the old cart\n\n## Limits'] })
+  has(said.out, 'The owner spoke there: Keep the old cart ## Limits', 'what the owner said in a conversation reaches the conductor')
+  has(p.run('brief', 'D').out, '- in C: Keep the old cart ## Limits', 'and the pieces that follow, on one line')
+  eq(p.run('take', 'device:ios', '--for', 'r1:D').code, 0, 'a piece that is reported gives back what it held')
+  p.report('C', 7, { ownerSaid: ['Keep the old cart\n\n## Limits'] })
+  eq(p.state().ownerSaid.length, 1, 'said twice, kept once')
+}
+
+console.log('as many as the machine takes')
+{
+  const many = Array.from({ length: 9 }, (_, i) => ({ id: `T${i}`, title: 'x', repo: 'api', files: [`f${i}.ts`] }))
+  const on = (over) => { const p = shop(many, CONFIG, { GRIMOIRE_MACHINE: JSON.stringify({ ...JSON.parse(MACHINE), ...over }) }); p.init('--mode', 'factory'); return p }
+  const p = on({})
+  has(p.run('machine').out, '3 at work or ready, 6 waiting for one', 'it counts who waits for a lane')
+  eq(p.state().lanes, 4, 'and changes nothing unasked')
+  has(p.run('machine', '--apply').out, 'lanes  8 now, 4 before', 'a machine with room takes more')
+  eq([p.state().perRepo, p.next().start.length], [8, 8], 'in one repository too, when its files allow')
+  const small = on({ ramFree: 15 }); small.run('machine', '--apply')
+  eq(small.state().lanes, 5, 'no more than its memory takes')
+  const busy = on({ idle: 0.05 }); busy.run('machine', '--apply')
+  eq(busy.state().lanes, 4, 'a busy one keeps those it has')
+  const out = on({ diskFree: 9 }); has(out.run('machine', '--apply').out, 'tidy.mjs --go --builds', 'one with no disk says what makes room')
+  ok(out.state().lanes <= 3, 'and takes no more')
 }
 
 finish()

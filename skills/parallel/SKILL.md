@@ -32,13 +32,17 @@ node <plugin root>/scripts/room.mjs
 
 The plugin root is the directory two levels above this `SKILL.md`.
 
+It reads how much of the processor is idle, and how much memory and disk are left. It shows who runs what, who waits and why, which simulators are on, and what would make room.
+
 | It says | Start |
 | --- | --- |
 | `free` | more work, builds and tests included |
 | `busy` | light work only: reading, reviews, documents, code whose tests can wait |
-| `full` | nothing. Let what runs finish, or `tidy` first when the disk is short |
+| `full` | nothing. Let what runs finish, or make room first, as it says |
 
-Ask it again before each new batch, never once for the day. Tell the user when the machine is the limit: more conversations would make it slower.
+- Ask it again before each new batch, never once for the day.
+- **Never judge by the load.** Each sleeping simulator counts there as a hundred waiting jobs. A load of 300 with an idle processor is a free machine.
+- Tell the user when the machine is the limit: more conversations would make it slower.
 
 ## 3. Start it
 
@@ -51,18 +55,30 @@ Ask it again before each new batch, never once for the day. Tell the user when t
   - Never copy a Python environment (`.venv`): it still points at the first checkout.
 - **In a project led by conversations,** `conduct` does the splitting. `conduct.mjs lanes <n>` changes how many tasks run at once, and `--per-repo <n>` how many of them in one repository.
 
-## 4. Heavy work takes turns
+## 4. Heavy work starts when there is room
 
-A build, a full test suite, an end-to-end run and a simulator are heavy. Run each one through a turn, in the background:
+A build, a full test suite, an end-to-end run and a simulator are heavy. Run each one this way, in the background:
 
 ```
-node <plugin root>/scripts/conduct.mjs heavy -- <command>
+node <plugin root>/scripts/conduct.mjs heavy --for <who> --uses <names> -- <command>
 ```
 
-- Two run at a time on the machine, whoever started them. The others wait.
-- Put one command in a turn, never a script that sleeps or waits. One with `&&`, `cd` or a variable in front is given whole: `heavy -- sh -c 'cd api && npm test'`.
+- **As many run as fit.** A command starts once the processor, the memory and the disk have room for it beside the others, whoever started them. What it needs comes from what it used the last time. `--cores`, `--ram` and `--disk` say it by hand.
+- **A small one passes a big one** that does not fit yet, for ten minutes. Then the big one is next.
+- **What only one can use has a name:** `e2e:api`, `device:<its id>`, `port:8080`, `account:test-a`. Two commands with the same name never overlap. When a stack can run twice at once, with its own ports and data, `"machine": { "shares": { "e2e:api": 2 } }` in `grimoire.config.json` says so.
+- **For something held outside of a command,** such as a simulator you tap in: `conduct.mjs take <name> --for <who> --wait`, then `give <name> --for <who>`. It runs out after 30 minutes, so nobody is blocked by one who forgot. Take it again to keep it.
+- Put one command in it, never a script that sleeps or waits. One with `&&`, `cd` or a variable in front is given whole: `heavy -- sh -c 'cd api && npm test'`.
 - **Run the narrow test while you work,** and the full suite once, at the end. For several pieces that land together, run the full suite once on all of them.
 - While a long suite runs, do light work beside it.
+
+### Watch each other
+
+Conversations that share something talk to each other, and not only through the one that leads:
+
+- Say it before you change what another one uses: a schema, a port, a test account, a fixture.
+- When you need what another one holds, ask it, with `notify_when_idle: true`: you are woken when its turn ends. Never poll.
+- When a test fails on something shared, ask who else was on it before you look for a bug.
+- Shut down the simulator you started when your check is done, and never one that is not yours.
 
 ## 5. Keep it moving
 
@@ -89,5 +105,5 @@ node <plugin root>/scripts/conduct.mjs heavy -- <command>
 Room:     free | busy | full: <why>
 Together: <piece> · <piece> · <piece>
 After:    <piece>, once <what> is in
-Turns:    <heavy job> now, <heavy job> next
+Heavy:    <job> and <job> now · <job> waits for <what>
 ```

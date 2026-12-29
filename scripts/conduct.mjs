@@ -35,13 +35,19 @@
 //  node scripts/conduct.mjs end     [--halted --reason <text>]
 //  node scripts/conduct.mjs reopen                      go on with a run that was ended
 //  node scripts/conduct.mjs list    [--json]            the runs a conductor leads
-//  node scripts/conduct.mjs heavy   [--slots 2] -- <command…>   one of the machine's heavy turns
+//  node scripts/conduct.mjs heavy   [--for <run>:<task>] [--uses <name,name>] [--kind build|test|e2e|device] [--cores <n>] [--ram <GB>] [--disk <GB>] -- <command…>
+//                                   runs a heavy command once the machine has room for it, and what it uses is free (turns.mjs)
+//  node scripts/conduct.mjs take    <name> --for <run>:<task> [--minutes 30] [--wait]   holds a simulator, a port, an account
+//  node scripts/conduct.mjs give    [<name>] --for <run>:<task>   gives it back, or all of it
+//  node scripts/conduct.mjs first   <task…>             whose heavy commands go before the others; none: the oldest first
+//  node scripts/conduct.mjs machine [--apply] [--json]  the machine, who holds what, and how many tasks it takes at once; --apply sets that
 //
 //  Every command takes --root (the cwd by default) and --run (the one open run by default).
 //  Exit 0 done · 1 refused, with why · 2 a bad call.
 //
 //  A task: { id, title, repo, slice?, files?: [path], blockedBy?: [id], kind?: "code"|"other",
-//  complex?: true, screens?: [an artboard of the design folder it builds], note?: how to go about it }. One of kind "other" with no files is work with no pull request: a ticket, a
+//  complex?: true, screens?: [an artboard of the design folder it builds],
+//  uses?: [what it shares with others beside its files: "e2e:api", "device:ios", "account:test-a"], note?: how to go about it }. One of kind "other" with no files is work with no pull request: a ticket, a
 //  look-up. A repository's work lands in a branch of the project, and the repository gets one task
 //  more, <repo>:final, that branch's pull request into the base. Only a repository with a single task,
 //  tied to no other repository, goes straight to the base.
@@ -52,7 +58,7 @@
 //  The run folder is the build loop's (run.json, events/, landed.jsonl), so render-logs, live, the
 //  manager and video out read it as they are. `run.json` says engine: "conduct", and has no
 //  checkpoint: orchestrate never resumes it.
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { constants } from 'node:os'
 import path from 'node:path'
@@ -61,7 +67,9 @@ import { loadConfig, mainCheckout } from './project-config.mjs'
 import { loadRouter, rulesOf } from './policy-counterfactual.mjs'
 import { LANDED, loadRuns } from './render-logs.mjs'
 import { battery, checkLine, checksFor, runChecks } from './env-checks.mjs'
-import { heavyDir } from './room.mjs'
+import { myself, withLock } from './lock.mjs'
+import { KINDS, giveBack, heavyDir, kindOf, lease, needsOf, queueOf, readBook, readMachine, remember, usageOf, whyWait, withBook } from './turns.mjs'
+import { lanesFor, room, roomText } from './room.mjs'
 import { MARKER, judge } from '../hooks/scripts/pick-gate.mjs'
 import { PROTOTYPE_ID } from '../hooks/scripts/pick-roots.mjs'
 import { doneVerdict, pickOf } from './done.mjs'
@@ -148,6 +156,7 @@ export function modelFor(task, models = DEFAULT_MODELS) {
 }
 
 // ─────────────────────────── the tasks ───────────────────────────
+const THING = /^[A-Za-z0-9][\w.:@/-]{0,99}$/ // e2e:api, device:<its id>, port:8080, account:test-a
 const isFinal = (t) => t.final === true
 const over = (t) => t.state === 'landed' || t.state === 'dropped'
 /** Does it end in a pull request? A ticket or a look-up does not. */
@@ -169,13 +178,14 @@ function readTask(raw, at) {
   const title = line(raw.title), repo = text(raw.repo)
   if (!title) badCall(`${id}: no title`)
   if (!repo) badCall(`${id}: no repo`)
-  for (const k of ['files', 'blockedBy', 'screens']) if (raw[k] !== undefined && !strings(raw[k])) badCall(`${id}: ${k} must be a list of strings`)
+  for (const k of ['files', 'blockedBy', 'screens', 'uses']) if (raw[k] !== undefined && !strings(raw[k])) badCall(`${id}: ${k} must be a list of strings`)
   if (raw.kind !== undefined && !['code', 'other'].includes(raw.kind)) badCall(`${id}: kind must be "code" or "other"`)
   if (raw.complex !== undefined && typeof raw.complex !== 'boolean') badCall(`${id}: complex must be true or false`)
   if (raw.note !== undefined && !text(raw.note)) badCall(`${id}: note must be a text`)
+  for (const x of raw.uses ?? []) if (!THING.test(x.trim())) badCall(`${id}: uses: ${JSON.stringify(x)} names no thing, as in e2e:api, device:ios, account:test-a`)
   const slice = raw.slice === undefined ? 1 : raw.slice
   if (!Number.isInteger(slice) || slice < 0) badCall(`${id}: slice must be a whole number`)
-  return { id, title, repo, slice, files: [...new Set((raw.files || []).map(line))], blockedBy: [...new Set((raw.blockedBy || []).map((b) => b.trim()))], kind: raw.kind || 'code', complex: raw.complex === true, ...(raw.screens?.length ? { screens: [...new Set(raw.screens.map(line))] } : {}), ...(raw.note === undefined ? {} : { note: mask(raw.note.trim()) }) }
+  return { id, title, repo, slice, files: [...new Set((raw.files || []).map(line))], blockedBy: [...new Set((raw.blockedBy || []).map((b) => b.trim()))], kind: raw.kind || 'code', complex: raw.complex === true, ...(raw.uses?.length ? { uses: [...new Set(raw.uses.map((x) => x.trim()))] } : {}), ...(raw.screens?.length ? { screens: [...new Set(raw.screens.map(line))] } : {}), ...(raw.note === undefined ? {} : { note: mask(raw.note.trim()) }) }
 }
 
 /** A list of tasks, each read, none there twice. */
@@ -470,10 +480,10 @@ export function readReport(raw, t) {
     need(raw.pr === undefined, 'no pr: this work changes no file. When it had to, say BLOCKED and why')
   }
   if (raw.status === 'DONE_WITH_CONCERNS') need(strings(raw.concerns) && raw.concerns.length, 'concerns')
-  for (const k of ['followUps', 'humanChecks']) if (raw[k] !== undefined) need(strings(raw[k]), `${k} (a list of texts)`)
+  for (const k of ['followUps', 'humanChecks', 'ownerSaid']) if (raw[k] !== undefined) need(strings(raw[k]), `${k} (a list of texts)`)
   if (lacks.length) refuse(`the report of ${t.id} lacks: ${lacks.join('; ')}`)
   const kept = {}
-  for (const k of ['task', 'status', 'summary', 'question', 'result', 'pr', 'head', 'branch', 'checks', 'review', 'concerns', 'followUps', 'humanChecks']) if (raw[k] !== undefined) kept[k] = mask(raw[k])
+  for (const k of ['task', 'status', 'summary', 'question', 'result', 'pr', 'head', 'branch', 'checks', 'review', 'concerns', 'followUps', 'humanChecks', 'ownerSaid']) if (raw[k] !== undefined) kept[k] = mask(raw[k])
   return kept
 }
 
@@ -521,46 +531,7 @@ function project(root) {
 }
 
 const write = (file, data) => { const tmp = `${file}.${process.pid}`; writeFileSync(tmp, data); renameSync(tmp, file) }
-const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-
-/** When a process started, or null when there is none: a pid alone is given again to another process. */
-const born = (pid) => { const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }); return (r.stdout || '').trim() || null }
-let me = null
-const exists = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
-/** Is a lock's holder gone? Where `ps` cannot tell when it started, one whose pid exists is alive. An empty lock is one being written, unless it is old. */
-function dead(file) {
-  let held
-  try { held = readFileSync(file, 'utf8') } catch { return false }
-  const m = /^(\d+) (.*)$/.exec(held)
-  if (m) { const now = m[2] === '?' ? null : born(Number(m[1])); return now === null ? !exists(Number(m[1])) : now !== m[2] }
-  try { return Date.now() - lstatSync(file).mtimeMs > 5000 } catch { return false }
-}
-const create = (file) => {
-  me ??= `${process.pid} ${born(process.pid) ?? '?'}`
-  try {
-    const fd = openSync(file, 'wx')
-    writeSync(fd, me)
-    closeSync(fd)
-    return true
-  } catch (e) { if (e.code === 'EEXIST') return false; throw e }
-}
-/**
- * Takes a lock file, or returns false. A dead holder's lock is removed under a second one, and read
- * again there: of two that see the same dead holder, the later one finds the earlier one's new lock.
- */
-function take(file) {
-  if (create(file)) return true
-  if (!dead(file)) return false
-  const breaker = `${file}.break`
-  if (!create(breaker)) { if (dead(breaker)) rmSync(breaker, { force: true }); return false }
-  try { if (dead(file)) rmSync(file, { force: true }) } finally { rmSync(breaker, { force: true }) }
-  return create(file)
-}
-function locked(dir, fn) {
-  const file = path.join(dir, '.conduct.lock')
-  for (let i = 0; !take(file); i++) { if (i > 200) refuse(`${file} is held by another conduct command`); nap(50) }
-  try { return fn() } finally { rmSync(file, { force: true }) }
-}
+const locked = (dir, fn) => withLock(path.join(dir, '.conduct.lock'), fn, (file) => refuse(`${file} is held by another conduct command`))
 
 /** A run's state, as kept, with what done.mjs last said of it when it must be whole: asked again each time, since work may have landed. */
 function readState(p, dir) {
@@ -625,6 +596,7 @@ function release(state, t, { done = false, lost = false } = {}) {
     if (done && !w.done.includes(t.id)) w.done.push(t.id)
     t.lastWorker = t.worker
     t.worker = null
+    try { giveBack(whoOf(state, t.id)) } catch { /* the machine's book is not the run's: what it held runs out by itself */ }
   }
   if (w && lost) w.retired = true
 }
@@ -823,7 +795,8 @@ export const commands = {
     Object.assign(t, { state: 'running', worker: name, report: null, question: null, noCode: t.kind === 'other' && t.docsOnly && !isFinal(t) })
     emit({ type: 'route', task: id, repo: t.repo, agent: name, model: go.model, effort: go.effort, policy: t.policy, reason: `${t.policy === 'strict' ? 'strict' : t.kind === 'other' && t.docsOnly ? (t.complex ? 'complex' : 'no code') : 'code'}${t.tries ? `, try ${t.tries + 1}` : ''}` })
     emit({ type: 'dispatch', task: id, repo: t.repo, agent: name, model: go.model, lane: w.via, cycle: t.tries + 1 })
-    return `${id} is running in ${name}`
+    const near = neighbours(s, t).filter((x) => x.task.state !== 'reported' && x.task.worker)
+    return [`${id} is running in ${name}`, ...near.map(({ task: o, what }) => `tell ${o.worker}${s.workers[o.worker].via === 'session' ? ` (${s.workers[o.worker].id})` : ''}, on ${o.id}: ${id}, ${t.title}, now works beside it in ${name}${w.via === 'session' ? ` (${w.id})` : ''}. They share ${what.join(', ')}`)].join('\n')
   }),
 
   report: (p, [id], o) => {
@@ -833,20 +806,23 @@ export const commands = {
       const t = taskOf(s, id)
       mustBe(t, 'running', 'reported')
       const r = readReport(raw, t)
+      // a report made again says the same again
+      s.ownerSaid = [...(s.ownerSaid ?? []).filter((x) => x.task !== id || !(r.ownerSaid ?? []).some((y) => flat(y) === x.text)), ...(r.ownerSaid ?? []).map((y) => ({ task: id, text: flat(y) }))]
+      const news = r.ownerSaid?.length ? `. The owner spoke there: ${r.ownerSaid.map(flat).join(' · ')}` : ''
       if (!r.status.startsWith('DONE')) {
         mustBe(t, 'running')
         Object.assign(t, { pr: r.pr ?? t.pr, branch: r.branch ?? t.branch })
         if (r.status === 'BLOCKED') return failed(s, t, r.summary, emit)
         Object.assign(t, { state: 'asked', question: r.question, questions: [...t.questions, r.question] })
         emit({ type: 'resolve', task: id, scout: 'owner', answered: false, question: r.question })
-        return `${id} asks the owner: ${r.question}`
+        return `${id} asks the owner: ${r.question}${news}`
       }
       if (!hasPr(t)) {
         release(s, t, { done: true })
         Object.assign(t, { state: 'landed', report: r, why: null, landed: { at, merge: null } })
         appendLanded(dir, s, t, at)
         emit({ type: 'settle', task: id, repo: t.repo, status: r.status, policy: t.policy })
-        return `${id} is done: ${r.result}`
+        return `${id} is done: ${r.result}${news}`
       }
       checkPr(s, t, r, told)
       // what the forge says changed, not what the report says: a file on a strict path raises the review
@@ -862,7 +838,7 @@ export const commands = {
       Object.assign(t, { state: 'reported', policy, report: { ...r, files }, pr: r.pr, known: r.pr, branch: r.branch, why: null, byPerson: null })
       emit({ type: 'review', task: id, stage: 'quality', persona: r.review.by, verdict: 'PASS', gating: 0, polish: 0, round: t.tries })
       if (intoBase(s, t)) { emit({ type: 'ship', repo: t.repo, pushed: true, head: r.head, prUrl: r.pr, draft: false }); emit({ type: 'gate', repo: t.repo, status: 'DONE', applies: true, prUrl: r.pr }) }
-      return `${id} is reported: ${r.pr} at ${r.head.slice(0, 7)}, for ${merger(s, t) === 'owner' ? 'a person' : 'you'} to merge into ${landsIn(s, t)}`
+      return `${id} is reported: ${r.pr} at ${r.head.slice(0, 7)}, for ${merger(s, t) === 'owner' ? 'a person' : 'you'} to merge into ${landsIn(s, t)}${news}`
     }, (s) => {
       isOpen(s)
       const t = taskOf(s, id)
@@ -1048,6 +1024,12 @@ export const commands = {
     return `${dir}\n${why}`
   }),
 
+  first: (p, tasks, o) => {
+    const s = readState(p, path.join(p.runs, findRun(p, o.run))), who = tasks.map((id) => whoOf(s, taskOf(s, id).id))
+    withBook((book) => { book.first = [...who, ...book.first.filter((f) => !f.startsWith(`${s.runId}:`))] })
+    return who.length ? `${tasks.join(', ')}: next for the machine` : 'the oldest goes first'
+  },
+
   end: (p, _, o) => change(p, o.run, (s, emit, { dir, at }) => {
     isOpen(s)
     const halted = o.halted === true
@@ -1149,7 +1131,10 @@ export function brief(p, s, id, file = 'brief.md') {
     DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``, delta && `what it changes in stored data, the delta: \`${delta}\`${writesDelta}`, s.design && hasPr(t) && `the drawn screens: \`${s.design}\`${t.screens ? `. This piece builds ${t.screens.map(code).join(', ')}` : '. When this piece builds one of them, its issue says which'}. Each one is built exactly as it is drawn, and compared with its drawing. See them with \`node ${PLUGIN}/scripts/design.mjs render ${s.design} <a folder of yours>\`, and give the builder and the reviewer this whole point, as their "Screens" section`].filter(Boolean)),
     FILES: list(t.files.map(code)),
     LANDED: list(t.blockedBy.filter((b) => s.tasks[b].state === 'landed').map((b) => `${b}, ${s.tasks[b].title}: ${s.tasks[b].report.pr ?? flat(s.tasks[b].report.result)}`)),
-    OTHERS: list(Object.values(s.tasks).filter((o) => o.id !== t.id && o.repo === t.repo && hasPr(o) && ['running', 'asked', 'reported'].includes(o.state)).map((o) => `${o.id}, ${o.title}: ${o.files.map(code).join(', ') || 'files not declared'}`)),
+    OTHERS: list(neighbours(s, t).map(({ task: o, what }) => `${o.id}, ${o.title}, in ${talk(s, o)}. You share ${what.join(', ')}.${o.repo === t.repo && hasPr(o) ? ` Its files: ${o.files.map(code).join(', ') || 'not declared'}.` : ''}`)),
+    HEAVY: `node ${PLUGIN}/scripts/conduct.mjs heavy --root ${p.root} --for ${whoOf(s, t.id)}`, HOLD: `node ${PLUGIN}/scripts/conduct.mjs take <name> --root ${p.root} --for ${whoOf(s, t.id)} --wait`, GIVE: `node ${PLUGIN}/scripts/conduct.mjs give --root ${p.root} --for ${whoOf(s, t.id)}`,
+    USES: list([...(hasPr(t) ? [`\`e2e:${t.repo}\`: the end-to-end tests of \`${t.repo}\``] : []), ...(t.uses ?? []).filter((x) => x !== `e2e:${t.repo}`).map(code), '`device:<its id>`: a simulator, an emulator or a phone, the one you use']),
+    SAID: list((s.ownerSaid ?? []).filter((x) => x.task !== t.id).map((x) => `in ${x.task}: ${x.text}`)),
     AGAIN: t.tries + t.lost === 0 && !t.why ? 'This is the first try.'
       : [`An earlier try did not land${t.why ? `: ${flat(t.why)}` : '.'}`, t.branch && !final ? `Its work is on \`${t.branch}\`${t.pr ? `, pull request ${t.pr}` : ''}. Go on with that branch and that pull request: read it first, and keep what is right.` : t.pr && final ? `Its pull request is ${t.pr}. Go on with it.` : t.lastWorker && !final ? `It was built in the conversation \`${t.lastWorker}\`. Look for a branch it left before you start again.` : null].filter(Boolean).join('\n\n'),
     WHERE: !hasPr(t) ? `- The repository's checkout is \`${checkout}\`. Read it, and never edit it.`
@@ -1161,7 +1146,7 @@ export function brief(p, s, id, file = 'brief.md') {
     SIGMA: s.sigma ? 'the owner said yes to Sigma\'s gate for this project. Run it before the pull request when you change an app\'s UI, and say in its description what it checked.' : 'the owner was not asked for Sigma\'s gate, or said no. Do not ask, and do not run it. When you change an app\'s UI, the description says `Sigma: not run`.',
     REPORT: JSON.stringify(!hasPr(t) ? { task: t.id, status: 'DONE', summary: '<two or three sentences>', result: '<what was found, or what was done and where>', followUps: ['<work you found that is outside this piece>'] } : {
       task: t.id, status: 'DONE', summary: '<two or three sentences: what it does now, and what the next pieces must know>', pr: '<its URL, https://…/pull/<number>>', head: '<its head commit, 40 characters>', branch: final ? at.branch : '<your branch>',
-      checks: [{ command: '<as run on that head>', exit: 0 }], review: { verdict: 'PASS', policy: t.policy, by: '<the agent that reviewed>', open: [] }, followUps: ['<work you found that is outside this piece>'], ...(final ? {} : { humanChecks: ['<a step only a person can do, and what they should see>'] }),
+      checks: [{ command: '<as run on that head>', exit: 0 }], review: { verdict: 'PASS', policy: t.policy, by: '<the agent that reviewed>', open: [] }, followUps: ['<work you found that is outside this piece>'], ...(final ? {} : { humanChecks: ['<a step only a person can do, and what they should see>'] }), ownerSaid: ['<what the owner told you here that changes the plan or another piece>'],
     }, null, 2),
   }
   return readFileSync(path.join(PLUGIN, 'skills', 'conduct', file), 'utf8').replace(/\{\{([A-Z]+)\}\}/g, (all, k) => (k in facts ? facts[k] : refuse(`${file} names ${all}, which is no fact of a task`)))
@@ -1181,6 +1166,15 @@ export function learn(p, s) {
   return readFileSync(path.join(PLUGIN, 'skills', 'conduct', 'learn.md'), 'utf8').replace(/\{\{([A-Z]+)\}\}/g, (all, k) => (k in facts ? facts[k] : refuse(`learn.md names ${all}, which is no fact of a run`)))
 }
 
+/** Whose heavy commands and things these are, on a machine that several runs share. */
+const whoOf = (s, id) => `${s.runId}:${id}`
+/** The tasks at work now that share something with `t`: [{ task, what: [names] }]. The same repository is shared, its tests above all. */
+export function neighbours(s, t) {
+  return Object.values(s.tasks).filter((o) => o.id !== t.id && ['running', 'asked', 'reported'].includes(o.state)).map((o) => ({ task: o, what: [...(o.repo === t.repo && hasPr(o) && hasPr(t) ? [`the repository ${t.repo}`] : []), ...(o.uses ?? []).filter((x) => (t.uses ?? []).includes(x))] })).filter((x) => x.what.length)
+}
+/** A task's conversation, as another one can write to it. */
+const talk = (s, o) => { const w = s.workers[o.worker ?? o.lastWorker]; return w ? (w.via === 'session' ? `\`${w.name}\` (\`${w.id}\`)` : `the agent \`${w.name}\`, reached through the conductor`) : 'no conversation yet' }
+
 /** The repositories where these tasks end in a pull request. */
 const reposOf = (tasks) => [...new Set(tasks.filter(hasPr).map((t) => t.repo))]
 
@@ -1194,39 +1188,66 @@ async function checkMachine(p, repos, when, say) {
 }
 
 // ─────────────────────────── heavy turns ───────────────────────────
-/** Runs a command once one of the machine's slots is free, at a low priority. Resolves to its exit code. */
-export async function heavy(command, { slots = 2, pollMs = 2000 } = {}) {
+/** The repository a command runs in, whatever worktree of it: what it used is remembered under that name. */
+function repoName(cwd) {
+  const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' })
+  return path.basename(r.status === 0 ? r.stdout.trim().replace(/\/\.git$/, '') : cwd)
+}
+/**
+ * Runs a command once the machine has room for it and what it uses is free, at a low priority. Resolves
+ * to its exit code. `asked`: { cores, ram, disk }; `uses`: what only so many may use at once.
+ */
+export async function heavy(command, { who = null, kind = kindOf(command.join(' ')), uses = [], asked = {}, max = null, shares = {}, pollMs = 2000 } = {}) {
   let dir
   try { dir = heavyDir() } catch (e) { refuse(e.message) }
-  let mine = null
-  for (let told = false; !mine;) {
-    for (let i = 0; i < slots && !mine; i++) { const f = path.join(dir, `slot-${i}.lock`); if (take(f)) mine = f }
-    if (mine) break
-    if (!told) { process.stderr.write(`heavy: waiting for one of ${slots} turns\n`); told = true }
-    await new Promise((r) => setTimeout(r, pollMs))
-  }
-  const what = mine.replace(/\.lock$/, '.what')
-  // made new each time, never through a file or a link that is there already
-  try { rmSync(what, { force: true }); writeFileSync(what, mask(`${path.basename(process.cwd())}: ${command.join(' ')}`).slice(0, 160), { flag: 'wx', mode: 0o600 }) } catch { /* room.mjs then says "a command" */ }
-  const child = spawn('nice', ['-n', '10', ...command], { stdio: 'inherit' })
-  const pass = (sig) => child.kill(sig)
-  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
+  const what = mask(`${repoName(process.cwd())}: ${command.join(' ')}`).replace(/\s+/g, ' ').slice(0, 160), held = myself(), since = Date.now()
+  const read = () => readMachine(process.cwd())
+  let m = await read(), told = null
+  withBook((book) => { book.jobs.push({ who, held, what, kind, uses, max, shares, needs: needsOf(what, kind, asked, book.seen, m.cores), since, at: null }) }, dir)
+  const leave = () => withBook((book) => { book.jobs = book.jobs.filter((j) => j.held !== held); book.first = book.first.filter((f) => f !== who || book.jobs.some((j) => j.who === f)) }, dir)
+  let child = null, cut = null
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'], pass = (sig) => { cut = sig; child?.kill(sig) }
   for (const sig of signals) process.on(sig, pass)
+  let watch = null
   try {
-    return await new Promise((resolve, reject) => {
+    for (;;) {
+      const stop = withBook((book) => { const w = whyWait(held, book, m); if (!w) book.jobs.find((j) => j.held === held).at = Date.now(); return w }, dir)
+      if (!stop || cut) break
+      if (stop.on !== told) { process.stderr.write(`heavy: waiting. ${stop.why}\n`); told = stop.on } // once per cause: the rest is noise
+      await new Promise((r) => setTimeout(r, pollMs))
+      m = await read()
+    }
+    if (cut) return 128 + (constants.signals[cut] ?? 0)
+    const start = Date.now(), used = { cores: 0, ram: 0 }, all = []
+    child = spawn('nice', ['-n', '10', ...command], { stdio: 'inherit' })
+    watch = setInterval(() => { const u = usageOf(child.pid); if (u) { all.push(u.cores); used.ram = Math.max(used.ram, u.ram) } }, 5000)
+    const code = await new Promise((resolve, reject) => {
       child.on('error', reject)
-      child.on('close', (code, sig) => resolve(code ?? 128 + (constants.signals[sig] ?? 0)))
+      child.on('close', (c, sig) => resolve(c ?? 128 + (constants.signals[sig] ?? 0)))
     })
+    // one too short to be seen says nothing, and one that failed may have stopped before its peak
+    if (code === 0 && all.length) { used.cores = all.reduce((a, b) => a + b, 0) / all.length; withBook((book) => remember(book.seen, what, { ...used, secs: (Date.now() - start) / 1000 }), dir) }
+    return code
   } finally {
+    clearInterval(watch)
     for (const sig of signals) process.off(sig, pass)
-    rmSync(what, { force: true })
-    rmSync(mine, { force: true })
+    leave()
   }
 }
 
+/** What the project says of its machine: how many may use a thing at once, `machine.shares`. */
+function sharesOf(config) {
+  const shares = config?.machine?.shares ?? {}
+  if (!isObj(shares) || Object.entries(shares).some(([k, v]) => !THING.test(k) || !Number.isInteger(v) || v < 1)) badCall('machine.shares in grimoire.config.json: expected { "<name>": <how many at once> }')
+  return shares
+}
+/** The names after a flag: `--uses a,b`. */
+const things = (v) => (v === undefined ? [] : v.split(',').map((x) => x.trim()).filter(Boolean).map((x) => (THING.test(x) ? x : badCall(`${JSON.stringify(x)} names no thing: letters, digits and . : @ / - _`))))
+const numbered = (o, k) => (o[k] === undefined ? undefined : Number(o[k]) > 0 ? Number(o[k]) : badCall(`--${k}: expected a number over 0`))
+
 // ─────────────────────────── the command line ───────────────────────────
-const FLAGS = new Set(['json', 'mermaid', 'halted', 'lost', 'sigma', 'unchecked', 'stall', 'replan', 'owner'])
-const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'design', 'worker', 'id', 'via', 'file', 'reason', 'note', 'slots', 'per-repo'])
+const FLAGS = new Set(['json', 'mermaid', 'halted', 'lost', 'sigma', 'unchecked', 'stall', 'replan', 'owner', 'apply', 'wait'])
+const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'design', 'worker', 'id', 'via', 'file', 'reason', 'note', 'slots', 'per-repo', 'for', 'uses', 'kind', 'cores', 'ram', 'disk', 'minutes'])
 function parse(argv) {
   const o = {}, rest = []
   for (let i = 0; i < argv.length; i++) {
@@ -1246,9 +1267,11 @@ async function main(argv) {
   if (cmd === 'heavy') {
     const at = args.indexOf('--')
     if (at < 0 || at === args.length - 1) badCall('heavy: give the command after --')
-    const slots = Number(parse(args.slice(0, at)).o.slots ?? 2)
-    if (!Number.isInteger(slots) || slots < 1) badCall('--slots: expected a whole number, 1 or more')
-    return heavy(args.slice(at + 1), { slots })
+    const { o } = parse(args.slice(0, at)), max = o.slots === undefined ? null : Number(o.slots)
+    if (max !== null && (!Number.isInteger(max) || max < 1)) badCall('--slots: expected a whole number, 1 or more')
+    if (o.kind !== undefined && !(o.kind in KINDS)) badCall(`--kind: expected one of ${Object.keys(KINDS).join(', ')}`)
+    const { config } = loadConfig(o.root ?? process.cwd()) // a folder with no project has no shares of its own
+    return heavy(args.slice(at + 1), { who: o.for ?? null, ...(o.kind ? { kind: o.kind } : {}), uses: things(o.uses), asked: { cores: numbered(o, 'cores'), ram: numbered(o, 'ram'), disk: numbered(o, 'disk') }, max, shares: sharesOf(config) })
   }
   const { o, rest } = parse(args)
   const p = project(o.root ?? process.cwd())
@@ -1273,6 +1296,24 @@ async function main(argv) {
     const ofRun = o.run !== undefined || openRuns(p.runs).some((s) => s.status === 'running')
     const names = ofRun ? Object.entries(read().targets).filter(([, t]) => t.slug).map(([name]) => name) : p.config.repos.map((r) => r.name)
     if (!(await checkMachine(p, names, o.stall ? 'stall' : 'start', say))) return 1
+  } else if (cmd === 'take' || cmd === 'give') {
+    const who = text(o.for) ?? badCall(`${cmd} needs --for, <run>:<task>`), minutes = numbered(o, 'minutes')
+    const names = things(rest[0])
+    if (rest.length > 1 || names.length > 1 || (cmd === 'take' && !names.length)) badCall(`${cmd} takes one name, as in device:<its id>`)
+    if (cmd === 'give') { const back = giveBack(who, names[0] ?? null); say(back.length ? `given back: ${back.join(', ')}` : 'nothing was held'); return 0 }
+    for (let told = false; ; told = true) {
+      const got = lease(names[0], who, { ...(minutes ? { minutes } : {}), shares: sharesOf(p.config) })
+      if (got.until) { say(`${names[0]} is yours until ${new Date(got.until).toTimeString().slice(0, 5)}. Take it again to keep it longer, and give it back as soon as you are done`); return 0 }
+      if (!o.wait) refuse(`${names[0]} is held by ${got.by.join('; ')}`)
+      if (!told) process.stderr.write(`take: waiting. ${names[0]} is held by ${got.by.join('; ')}\n`)
+      await new Promise((r) => setTimeout(r, 2000))
+    }
+  } else if (cmd === 'machine') {
+    const now = await room(p.root), s = read(), n = next(s, p.models)
+    const working = n.running.length + n.start.length, wanted = n.waiting.filter((w) => w.why === 'a free lane').length
+    const lanes = lanesFor(now, { lanes: s.lanes, working, wanted })
+    if (o.apply && lanes !== s.lanes) commands.lanes(p, [String(lanes)], { run: s.runId })
+    say(o.json ? { ...now, lanes: { now: o.apply ? lanes : s.lanes, advised: lanes, working, wanted } } : `${roomText(now)}\nlanes  ${lanes === s.lanes ? `${lanes}, as they are` : o.apply ? `${lanes} now, ${s.lanes} before` : `${s.lanes}, and ${lanes} would suit the machine: --apply sets that`} (${working} at work or ready, ${wanted} waiting for one)`)
   } else if (cmd === 'learn') { const l = learn(p, read()); say(l ?? 'a clean run: nothing to learn from yet') }
   else if (cmd === 'next') { const n = next(read(), p.models); say(o.json ? n : nextText(n)) }
   else if (cmd === 'status') { const s = read(); say(o.json ? s : o.mermaid ? mermaid(s) : statusText(s, next(s, p.models))) }

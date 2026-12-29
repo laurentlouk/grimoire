@@ -183,7 +183,7 @@
     {
       "from": "preview", "to": "loop-result", "label": "you say yes, and it is built: in conversations you can open, or as one closed run",
       "when": "it starts and nothing stops it",
-      "sources": ["skills/conduct/SKILL.md:84-185", "skills/orchestrate/SKILL.md:244-245", "skills/orchestrate/SKILL.md:301-307", "skills/orchestrate/SKILL.md:348-356"]
+      "sources": ["skills/conduct/SKILL.md:84-207", "skills/orchestrate/SKILL.md:244-245", "skills/orchestrate/SKILL.md:301-307", "skills/orchestrate/SKILL.md:348-356"]
     },
     {
       "from": "preview", "to": "loop-stopped", "label": "the run refuses to start, or halts on the way", "by": "app",

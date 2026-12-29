@@ -1,12 +1,11 @@
-// grimoire · tests for scripts/tidy.mjs (what finished work left, and what must stay) and scripts/room.mjs
-// (is there room for more), on real repositories, worktrees and processes.
+// grimoire · tests for scripts/tidy.mjs (what finished work left, and what must stay), on real
+// repositories, worktrees and processes.
 //   Run:  node scripts/tidy.test.mjs
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { size } from './tidy.mjs'
-import { judge, roomText, turnsTaken } from './room.mjs'
 
 let PASS = 0, FAIL = 0
 const ok = (c, m) => { if (c) PASS++; else FAIL++; console.log(`   ${c ? '✓' : '✗ FAIL:'} ${m}`) }
@@ -180,21 +179,6 @@ const bad = (...a) => { const r = spawnSync(process.execPath, [CLI, ...a], { env
 put(TMP, { 'broken/grimoire.config.json': '{', 'odd/grimoire.config.json': JSON.stringify({ tidy: { builds: ['../src'] } }), 'dots/grimoire.config.json': JSON.stringify({ tidy: { builds: ['..'] } }) })
 for (const a of [['--force'], ['--root', '/nonexistent'], ['--root', '--go'], ['--root', join(TMP, 'broken')], ['--root', join(TMP, 'odd')], ['--root', join(TMP, 'dots')]]) ok(bad(...a), `refused, in a line: ${a.join(' ').replace(TMP, '…')}`)
 
-console.log('room on the machine')
-const idle = { cores: 10, load: 3, diskFree: 200 }
-for (const [over, verdict, text] of [[{}, 'free', ''], [{ load: 20 }, 'busy', '20 jobs for 10 cores'], [{ load: 280 }, 'full', '280 jobs'], [{ diskFree: 30 }, 'busy', '30 GB of disk left'], [{ diskFree: 10 }, 'full', '10 GB'], [{ turns: 2 }, 'busy', 'heavy turns are taken'], [{ turns: 1 }, 'free', '']]) {
-  const r = judge({ ...idle, ...over })
-  ok(r.verdict === verdict && r.why.join().includes(text), `${JSON.stringify(over)}: ${verdict}${text && `, ${text}`} (${r.verdict}: ${r.why})`)
-}
-ok(roomText({ ...judge({ ...idle, turns: 2 }), ...idle, held: ['api: npm test'] }).includes('heavy  api: npm test'), 'it says who holds a turn')
-{
-  const d = join(TMP, 'turns'); mkdirSync(d, { mode: 0o700 })
-  put(d, { 'slot-0.lock': '99999999 x', 'slot-0.what': 'dead', 'slot-1.lock': `${process.pid} x`, 'slot-1.what': 'api: npm test' })
-  eq(turnsTaken(d), ['api: npm test'], 'a turn whose holder died is free')
-  const shut = join(TMP, 'shut'); mkdirSync(shut); chmodSync(shut, 0o777)
-  const r = spawnSync(process.execPath, [new URL('./room.mjs', import.meta.url).pathname], { env: { ...env, GRIMOIRE_HEAVY_DIR: shut }, encoding: 'utf8' })
-  ok(r.status === 0 && r.stdout.includes('cannot be read'), 'turns that cannot be read are said, and stop nothing')
-}
 eq([size(512), size(20480), size(3 * 1048576)], ['512 KB', '20 MB', '3.0 GB'], 'sizes a person reads')
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)
