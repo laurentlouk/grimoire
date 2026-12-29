@@ -124,13 +124,16 @@ flowchart LR
   you([You]) <--> lead["Conductor<br/>this conversation"]
   lead <--> plan[("The plan, in a file")]
   lead -- brief --> a["Conversation A"] & b["Conversation B"] & c["Conversation C"]
-  a & b & c -- "report: a reviewed PR" --> lead
-  lead -- "checks, then merges" --> branch[["Project branch"]]
+  a & b & c -- "small, reviewed PRs" --> branch[["Project branch"]]
+  a & b & c -- report --> lead
+  lead -. "checks each PR, merges it" .-> branch
+  you -. "you can write in any of them" .-> a
   branch -- "one final PR, the full gate" --> main[["main"]]
 ```
 
 - You can open any conversation, write in it, and change the plan on the way. What you say there reaches the conductor, and the pieces that follow.
 - You choose how often it asks: `step` (each task, each merge), `checkpoint` (the plan, then each slice; the default) or `factory` (never, unless only you can decide).
+- Each conversation opens its own pull requests, small ones: one per issue, and several for a big issue. What waits for that issue waits for the last one.
 - The plan lives in a file, so a new conversation picks up where the last one stopped.
 - It checks the machine before it starts (commit signing, push, your own checks), and says what the plan changes and how long it should take.
 - In `factory` mode, a task that fails three times is planned another way once, before it comes to you.

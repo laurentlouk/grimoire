@@ -10,12 +10,14 @@ Many conversations share one machine, and `conduct` knew little of it. It ran tw
 - **`conduct.mjs machine --apply`** shows who runs what, who waits and for whom, which simulators nobody holds, and what would make room. It sets how many tasks run at once: up to eight on ten cores, no more than the memory takes, and none stopped.
 - **`conduct.mjs first <task>`** puts a piece's commands before the others.
 - **Conversations watch each other.** Each brief says who works beside it, how to write to them, and what they share: the repository, or a thing in `uses`. `start` prints whom to tell when a new one comes. They say it before they change what another one uses, and ask to be woken when what they need is free.
-- **The owner may write in any conversation.** What they say there that changes the plan comes back in the report, in `ownerSaid`, and the briefs that follow carry it.
+- **The owner may write in any conversation.** What they say there that changes the plan comes back in the report, in `ownerSaid`. The conductor reads their message in that conversation, then `conduct.mjs heard <task>` puts it in the briefs that follow.
+- **A big issue goes out in several small pull requests.** The conversation opens the first one, and lists what is left in `parts`. Each part is a piece of its own, `SHOP-12.2` and on, with its own review. What waits for the issue waits for the last part.
+- **A task's id holds only letters, digits and `# . / : @ _ -`,** since it goes into commands. Every path in a brief's commands is quoted.
 - **`room.mjs`** no longer judges by the load. It says when a high one is only sleeping simulators.
 
 It replaces the two fixed turns of `conduct.mjs heavy`. `--slots <n>` still asks to be one of at most n.
 
-Tests: `scripts/turns.test.mjs`, 67 checks, new. `scripts/conduct-run.test.mjs`, 184 checks.
+Tests: `scripts/turns.test.mjs`, 77 checks, new. `scripts/conduct-run.test.mjs`, 211 checks.
 
 ## 0.137.0 — The factory ends when the whole prototype is built, with both videos
 

@@ -39,6 +39,7 @@
 //                                   runs a heavy command once the machine has room for it, and what it uses is free (turns.mjs)
 //  node scripts/conduct.mjs take    <name> --for <run>:<task> [--minutes 30] [--wait]   holds a simulator, a port, an account
 //  node scripts/conduct.mjs give    [<name>] --for <run>:<task>   gives it back, or all of it
+//  node scripts/conduct.mjs heard   <task> [--not]      what its report says the owner said there is true, or is not
 //  node scripts/conduct.mjs first   <task…>             whose heavy commands go before the others; none: the oldest first
 //  node scripts/conduct.mjs machine [--apply] [--json]  the machine, who holds what, and how many tasks it takes at once; --apply sets that
 //
@@ -55,6 +56,9 @@
 //  A run built from a picked prototype is `whole`: every repository gets a project branch, and no final
 //  pull request starts before done.mjs has said that the whole prototype is built. `next` says `check`.
 //
+//  A report may say what is left of its issue, `parts`: each becomes a task of its own, <issue>.2 and on,
+//  with its own pull request, and what waited for the issue waits for the last one.
+//
 //  The run folder is the build loop's (run.json, events/, landed.jsonl), so render-logs, live, the
 //  manager and video out read it as they are. `run.json` says engine: "conduct", and has no
 //  checkpoint: orchestrate never resumes it.
@@ -68,7 +72,7 @@ import { loadRouter, rulesOf } from './policy-counterfactual.mjs'
 import { LANDED, loadRuns } from './render-logs.mjs'
 import { battery, checkLine, checksFor, runChecks } from './env-checks.mjs'
 import { myself, withLock } from './lock.mjs'
-import { KINDS, giveBack, heavyDir, kindOf, lease, needsOf, queueOf, readBook, readMachine, remember, usageOf, whyWait, withBook } from './turns.mjs'
+import { KINDS, giveBack, heavyDir, holdJob, kindOf, lease, needsOf, readMachine, remember, stopWaiting, usageOf, whyWait, withBook } from './turns.mjs'
 import { lanesFor, room, roomText } from './room.mjs'
 import { MARKER, judge } from '../hooks/scripts/pick-gate.mjs'
 import { PROTOTYPE_ID } from '../hooks/scripts/pick-roots.mjs'
@@ -82,7 +86,8 @@ export const MAX_TASKS_PER_WORKER = 5 // past it, a conversation's context costs
 const LANES = 4 // tasks running at once
 const PER_REPO = 3
 const RUN_ID = /^(?!\.+$)[A-Za-z0-9._-]{1,120}$/
-const TASK_ID = /^[^\s:][^\s]{0,79}$/
+const TASK_ID = /^[A-Za-z0-9#][\w#./:@-]{0,79}$/ // it goes into commands
+const WHO = /^[\w.-]{1,120}:[\w#./:@-]{1,80}$/
 const FINAL = /:final$/ // the loop's own name for a repository's last slot, which its readers know
 const PR_URL = /^https:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)$/ // it goes into commands: nothing else in it
 const BRANCH = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_./-]{0,200}$/
@@ -172,7 +177,7 @@ const own = (tasks, id) => (Object.hasOwn(tasks, id) ? tasks[id] : undefined)
 function readTask(raw, at) {
   if (!isObj(raw)) badCall(`${at}: expected an object`)
   const id = text(raw.id)
-  if (!id || !TASK_ID.test(id)) badCall(`${at}: id ${JSON.stringify(raw.id)} must be 1 to 80 characters, with no space, and not start with ":"`)
+  if (!id || !TASK_ID.test(id)) badCall(`${at}: id ${JSON.stringify(raw.id)} must be 1 to 80 letters, digits and # . / : @ _ -, and start with a letter, a digit or #`)
   if (FINAL.test(id)) badCall(`${id}: ids ending with ":final" are the script's own`)
   if (id in {}) badCall(`${id}: this id is reserved`)
   const title = line(raw.title), repo = text(raw.repo)
@@ -365,7 +370,7 @@ export function next(state, models = DEFAULT_MODELS) {
   // others follow it, so that every branch gets to its base: what was found since is another run's
   const closing = !passed && !workLeft(state) && all.some((t) => isFinal(t) && t.state !== 'waiting' && (t.worker || t.lastWorker))
   const idle = Object.values(state.workers).filter((w) => w.via === 'session' && !w.task && !w.retired && w.done.length < MAX_TASKS_PER_WORKER)
-  for (const t of all.filter((x) => x.state === 'waiting').sort((a, b) => a.slice - b.slice || b.tries - a.tries)) {
+  for (const t of all.filter((x) => x.state === 'waiting').sort((a, b) => a.slice - b.slice || b.tries - a.tries || !!b.issue - !!a.issue)) { // an issue begun goes on first, where it is known
     const on = t.blockedBy.filter((b) => state.tasks[b].state !== 'landed')
     if (on.length) { waiting.push({ task: t.id, for: on }); continue }
     // work added after a yes is not in it: every final pull request waits for that too
@@ -379,7 +384,7 @@ export function next(state, models = DEFAULT_MODELS) {
     if (lanes.length >= state.lanes || lanes.filter((o) => o.repo === t.repo).length >= state.perRepo) { waiting.push({ task: t.id, for: [], why: 'a free lane' }); continue }
     const m = modelFor(t, models)
     const fits = idle.filter((w) => w.repo === t.repo && w.model === m.model && !start.some((s) => s.reuse === w.name))
-    const w = fits.find((x) => x.name === t.lastWorker) || fits[0] || null
+    const w = fits.find((x) => x.name === (t.lastWorker ?? state.tasks[t.from]?.lastWorker)) || fits[0] || null
     start.push({ task: t.id, title: t.title, repo: t.repo, ...m, reuse: w ? w.name : null, session: w ? w.id : null })
   }
   // a changed plan is asked for at once, while the owner is there, and not when the next task is ready
@@ -395,11 +400,12 @@ export function next(state, models = DEFAULT_MODELS) {
     if (gate) ask.push({ kind: 'approve', target: gate, tasks: [t.id] })
     else land.push({ task: t.id, pr: t.report.pr, head: t.report.head, into: landsIn(state, t), by: merger(state, t), after: mergesAfter(state, t) })
   }
+  const said = Object.values((state.ownerSaid ?? []).filter((x) => x.ok === null).reduce((a, x) => { (a[x.task] ??= { task: x.task, session: state.workers[state.tasks[x.task]?.worker ?? state.tasks[x.task]?.lastWorker]?.id ?? null, texts: [] }).texts.push(x.text); return a }, {}))
   const running = all.filter((t) => t.state === 'running').map((t) => ({ task: t.id, worker: t.worker, session: state.workers[t.worker]?.id ?? null }))
   const finished = (passed || closing) && all.every((t) => over(t) || awaitsPerson(state, t))
   const now = land.some((x) => x.by === 'owner' || !x.after.length)
   const check = !passed && !closing && !busy.length && !start.length && !replan.length && !gates.size ? state.checked?.why ?? 'nothing has checked that everything is built' : null
-  return { start, land, replan, ask, running, waiting, check, finished, stuck: !finished && !check && !start.length && !now && !replan.length && !ask.length && !running.length }
+  return { start, land, replan, ask, said, running, waiting, check, finished, stuck: !finished && !check && !start.length && !now && !replan.length && !ask.length && !running.length }
 }
 
 // ─────────────────────────── how long ───────────────────────────
@@ -480,10 +486,11 @@ export function readReport(raw, t) {
     need(raw.pr === undefined, 'no pr: this work changes no file. When it had to, say BLOCKED and why')
   }
   if (raw.status === 'DONE_WITH_CONCERNS') need(strings(raw.concerns) && raw.concerns.length, 'concerns')
-  for (const k of ['followUps', 'humanChecks', 'ownerSaid']) if (raw[k] !== undefined) need(strings(raw[k]), `${k} (a list of texts)`)
+  for (const k of ['followUps', 'humanChecks', 'ownerSaid']) if (raw[k] !== undefined) need(strings(raw[k]) && !raw[k].some((x) => /^<.*>$/.test(x.trim())), `${k} (a list of texts, in your own words: leave it out when there is none)`)
+  if (raw.parts !== undefined) need(raw.status.startsWith('DONE') && hasPr(t) && !isFinal(t) && Array.isArray(raw.parts) && raw.parts.length > 0 && raw.parts.length < 20 && raw.parts.every((x) => isObj(x) && line(x.title) && !/^<.*>$/.test(line(x.title)) && (x.files === undefined || strings(x.files)) && (x.note === undefined || text(x.note))), 'parts (with a pull request: what is left of the issue, [{ "title": "…", "files": ["…"], "note": "…" }], in order)')
   if (lacks.length) refuse(`the report of ${t.id} lacks: ${lacks.join('; ')}`)
   const kept = {}
-  for (const k of ['task', 'status', 'summary', 'question', 'result', 'pr', 'head', 'branch', 'checks', 'review', 'concerns', 'followUps', 'humanChecks', 'ownerSaid']) if (raw[k] !== undefined) kept[k] = mask(raw[k])
+  for (const k of ['task', 'status', 'summary', 'question', 'result', 'pr', 'head', 'branch', 'checks', 'review', 'concerns', 'followUps', 'humanChecks', 'ownerSaid', 'parts']) if (raw[k] !== undefined) kept[k] = mask(raw[k])
   return kept
 }
 
@@ -723,6 +730,20 @@ function putIn(p, s, read) {
   classify(s.tasks, p.config)
 }
 
+/**
+ * What is left of an issue that goes out in several small pull requests: one task per part, one after the
+ * other, in the repository and the slice of the first. What waited for the issue waits for its last part.
+ */
+function addParts(p, s, t, parts) {
+  const issue = t.issue ?? t.id, had = Object.values(s.tasks).filter((x) => x.issue === issue).length
+  const made = parts.map((x, i) => ({ ...readTask({ id: `${issue}.${had + i + 2}`, title: x.title, repo: t.repo, slice: t.slice, files: x.files ?? [], blockedBy: [i ? `${issue}.${had + i + 1}` : t.id], ...(t.uses ? { uses: t.uses } : {}), ...(x.note ? { note: x.note } : {}) }, `parts[${i}]`), issue }))
+  for (const x of made) if (own(s.tasks, x.id)) refuse(`${x.id} is a task already`)
+  const last = made.at(-1).id
+  for (const o of Object.values(s.tasks)) if (!isFinal(o) && o.state === 'waiting' && o.blockedBy.includes(t.id)) o.blockedBy = [...o.blockedBy, last]
+  putIn(p, s, made)
+  return made.map((x) => x.id)
+}
+
 /** A changed plan is not the one the owner said yes to: outside factory mode it is asked again. */
 function forgetApprovals(s, read) { s.approvals = s.approvals.filter((a) => a !== 'plan' && a !== 'unfinished' && !read.some((t) => a === `start:${t.id}` || a === `land:${t.id}`)) }
 
@@ -807,8 +828,9 @@ export const commands = {
       mustBe(t, 'running', 'reported')
       const r = readReport(raw, t)
       // a report made again says the same again
-      s.ownerSaid = [...(s.ownerSaid ?? []).filter((x) => x.task !== id || !(r.ownerSaid ?? []).some((y) => flat(y) === x.text)), ...(r.ownerSaid ?? []).map((y) => ({ task: id, text: flat(y) }))]
-      const news = r.ownerSaid?.length ? `. The owner spoke there: ${r.ownerSaid.map(flat).join(' · ')}` : ''
+      const heard = (r.ownerSaid ?? []).map(flat).filter((y) => !(s.ownerSaid ?? []).some((x) => x.task === id && x.text === y))
+      s.ownerSaid = [...(s.ownerSaid ?? []), ...heard.map((text) => ({ task: id, text, ok: null }))]
+      const news = heard.length ? `. It says that the owner spoke there: ${heard.join(' · ')}. Look at that conversation, then \`heard ${id}\`` : ''
       if (!r.status.startsWith('DONE')) {
         mustBe(t, 'running')
         Object.assign(t, { pr: r.pr ?? t.pr, branch: r.branch ?? t.branch })
@@ -836,9 +858,13 @@ export const commands = {
       // a yes to merge was for what was reported before
       s.approvals = s.approvals.filter((a) => a !== `land:${id}`)
       Object.assign(t, { state: 'reported', policy, report: { ...r, files }, pr: r.pr, known: r.pr, branch: r.branch, why: null, byPerson: null })
+      // reported again after a fix, its parts are there already
+      const parts = r.parts && !Object.values(s.tasks).some((x) => x.from === id) ? addParts(p, s, t, r.parts) : []
+      for (const x of parts) s.tasks[x].from = id
+      if (parts.length) emit({ type: 'replan', n: 1, decision: 'ADD', reason: `${parts.join(', ')}: what is left of ${t.issue ?? id}`, requeued: parts.length })
       emit({ type: 'review', task: id, stage: 'quality', persona: r.review.by, verdict: 'PASS', gating: 0, polish: 0, round: t.tries })
       if (intoBase(s, t)) { emit({ type: 'ship', repo: t.repo, pushed: true, head: r.head, prUrl: r.pr, draft: false }); emit({ type: 'gate', repo: t.repo, status: 'DONE', applies: true, prUrl: r.pr }) }
-      return `${id} is reported: ${r.pr} at ${r.head.slice(0, 7)}, for ${merger(s, t) === 'owner' ? 'a person' : 'you'} to merge into ${landsIn(s, t)}${news}`
+      return `${id} is reported: ${r.pr} at ${r.head.slice(0, 7)}, for ${merger(s, t) === 'owner' ? 'a person' : 'you'} to merge into ${landsIn(s, t)}${parts.length ? `. The issue goes on in ${parts.join(', ')}` : ''}${news}`
     }, (s) => {
       isOpen(s)
       const t = taskOf(s, id)
@@ -1008,6 +1034,7 @@ export const commands = {
     const whole = (v, what) => (/^[1-9]\d?$/.test(v ?? '') ? Number(v) : badCall(`${what}: expected a whole number, 1 to 99`))
     s.lanes = whole(n, 'lanes')
     s.perRepo = Math.min(s.lanes, o['per-repo'] === undefined ? s.lanes : whole(o['per-repo'], '--per-repo'))
+    if (!o.kept) s.perRepoSet = o['per-repo'] === undefined ? null : s.perRepo // the owner's limit outlives what the machine sets
     emit({ type: 'claim', action: `lanes ${s.lanes}, ${s.perRepo} in one repository`, by: 'conductor' })
     return `${s.lanes} task(s) at once, ${s.perRepo} in one repository`
   }),
@@ -1022,6 +1049,15 @@ export const commands = {
     if (!existsSync(file) || readFileSync(file, 'utf8') !== now) write(file, now)
     emit({ type: 'claim', action: `check that everything is built: ${why}`, by: 'conductor' })
     return `${dir}\n${why}`
+  }),
+
+  heard: (p, [id], o) => change(p, o.run, (s, emit) => {
+    taskOf(s, id)
+    const all = (s.ownerSaid ?? []).filter((x) => x.task === id && x.ok !== false)
+    if (!all.length) refuse(`${id} reports nothing that the owner said`)
+    for (const x of all) x.ok = o.not !== true
+    emit({ type: 'claim', action: `${o.not ? 'left out' : 'passed on'} what the owner said in ${id}`, by: 'conductor' })
+    return o.not ? `left out: it is in no brief` : `the briefs that follow carry it: ${all.map((x) => x.text).join(' · ')}`
   }),
 
   first: (p, tasks, o) => {
@@ -1084,6 +1120,7 @@ export function nextText(n) {
   for (const x of n.land) out.push(`merge  ${x.task} · ${x.pr} at ${x.head.slice(0, 7)} into ${x.into} · by ${x.by === 'owner' ? 'a person' : 'you'}${x.after.length ? `, after ${x.after.join(', ')}` : ''}`)
   for (const x of n.replan) out.push(`replan ${x.task} · ${x.model}, ${x.effort} · ${x.reason}`)
   for (const x of n.ask) out.push(x.kind === 'approve' ? `ask    ${x.target} (${x.tasks.join(', ')})` : x.kind === 'question' ? `ask    ${x.task} asks: ${x.question}` : `ask    ${x.task} is stopped: ${x.reason}`)
+  for (const x of n.said) out.push(`heard  ${x.task} says that the owner said: ${x.texts.join(' · ')}. Look in ${x.session ?? 'its conversation'}, then \`heard ${x.task}\`, or \`heard ${x.task} --not\``)
   for (const x of n.running) out.push(`runs   ${x.task} in ${x.worker}`)
   for (const x of n.waiting) out.push(`waits  ${x.task} for ${x.for.join(', ') || x.why}${x.for.length && x.why ? ` (${x.why})` : ''}`)
   if (n.check) out.push(`check  is all of it built? ${n.check}. Run \`batch\`, then done.mjs (the factory skill, "Is it done?")`)
@@ -1109,6 +1146,9 @@ export function brief(p, s, id, file = 'brief.md') {
   // the builder adds to the delta on its own branch when it lives in this repository, else where it is
   const inside = delta && !path.relative(checkoutOf(p, at), delta).startsWith('..') ? path.relative(checkoutOf(p, at), delta) : null
   const writesDelta = !delta || !hasPr(t) || file !== 'brief.md' ? '' : `. You write in it what you had to add, as the \`implement\` skill says ("Changes to stored data")${inside ? `: in your worktree's own copy, \`${inside}\`, never the one in the checkout` : ''}. Another task may have added to it too: in a conflict, keep both`
+  const sh = (v) => (/^[\w@%+=:,./-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`) // a path may hold a space, or worse
+  const cli = (cmd) => `node ${sh(path.join(PLUGIN, 'scripts', 'conduct.mjs'))} ${cmd} --root ${sh(p.root)} --for ${sh(whoOf(s, t.id))}`
+  const later = t.issue && Object.values(s.tasks).some((x) => x.issue === t.issue && !over(x) && x.blockedBy.includes(t.id)) // parts of the issue come after this one
   const list = (xs) => (xs.length ? xs.map((x) => `- ${x}`).join('\n') : '- none')
   const code = (f) => `\`${f.replace(/`/g, '')}\`` // a declared entry may carry its own
   const lines = (...xs) => xs.filter(Boolean).map((x) => `- ${x}`).join('\n')
@@ -1119,7 +1159,7 @@ export function brief(p, s, id, file = 'brief.md') {
     WORK: final
       ? `This is the project's final pull request in \`${t.repo}\`: \`${at.branch}\` into \`${at.base}\`. No issue describes it. Follow \`${PLUGIN}/workflows/project-branches.md\` and the \`review\` skill's "The final PR": merge the base in, run the full gate on the merged tree, give it the merged-tree guard and the terminal lenses, and open the pull request. Close every issue it carries in its description.`
       : hasPr(t)
-        ? `Build the issue \`${t.id}\` with the \`implement\` skill, then gate it with the \`review\` skill, until it passes with nothing open. Read the issue in the tracker first, with its comments. Where it and the design disagree, the design wins, unless a later comment by the owner says otherwise.`
+        ? `${t.issue ? `Build one part of the issue \`${t.issue}\`, "${t.title}"` : `Build the issue \`${t.id}\``} with the \`implement\` skill, then gate it with the \`review\` skill, until it passes with nothing open.${t.issue ? ' The parts before it are merged. Build this one alone, and add none: what is left has its own.' : ''} Read the issue in the tracker first, with its comments. Where it and the design disagree, the design wins, unless a later comment by the owner says otherwise.`
         : `Do what \`${t.id}\` asks. It changes no file of a repository, so it ends in a result, not in a pull request. Read it in the tracker first, with its comments.`,
     NOTE: t.note ? `\n**How to go about it,** settled after earlier tries. It changes the way, never what the issue asks nor the limits below:\n\n${t.note.split('\n').map((l) => `> ${l}`).join('\n')}\n` : '',
     BUILDER: hasPr(t) ? `- **What the builder is told:** paste \`${PLUGIN}/workflows/briefs/implement.md\` whole into its brief, under the task. Those rules come from runs that went wrong. Where it says the loop, the header or the engine, that is you: the builder commits and returns, and you push and open the pull request.${delta ? ' Give it the delta\'s path and this task\'s changes in it, under "Data model changes".' : ''}` : '- **It is yours to do:** no builder is needed. Send a scout for a fact, when that is faster.',
@@ -1128,25 +1168,25 @@ export function brief(p, s, id, file = 'brief.md') {
     HISTORY: list(t.history.map((h, i) => `try ${i + 1}, in \`${h.worker}\`: ${flat(h.why)}${h.branch ? ` (branch \`${h.branch}\`${h.pr ? `, ${h.pr}` : ''})` : ''}`)),
     AFTER: list(Object.values(s.tasks).filter((o) => !isFinal(o) && o.blockedBy.includes(t.id)).map((o) => `${o.id}, ${o.title}`)),
     TASKJSON: JSON.stringify([{ id: t.id, title: t.title, repo: t.repo, slice: t.slice, files: t.files, blockedBy: t.blockedBy, kind: t.kind, ...(t.complex ? { complex: true } : {}), note: '<what is done another way, and why the earlier tries failed>' }], null, 2),
-    DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``, delta && `what it changes in stored data, the delta: \`${delta}\`${writesDelta}`, s.design && hasPr(t) && `the drawn screens: \`${s.design}\`${t.screens ? `. This piece builds ${t.screens.map(code).join(', ')}` : '. When this piece builds one of them, its issue says which'}. Each one is built exactly as it is drawn, and compared with its drawing. See them with \`node ${PLUGIN}/scripts/design.mjs render ${s.design} <a folder of yours>\`, and give the builder and the reviewer this whole point, as their "Screens" section`].filter(Boolean)),
+    DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``, delta && `what it changes in stored data, the delta: \`${delta}\`${writesDelta}`, s.design && hasPr(t) && `the drawn screens: \`${s.design}\`${t.screens ? `. This piece builds ${t.screens.map(code).join(', ')}` : '. When this piece builds one of them, its issue says which'}. Each one is built exactly as it is drawn, and compared with its drawing. See them with \`node ${sh(path.join(PLUGIN, 'scripts', 'design.mjs'))} render ${sh(s.design)} <a folder of yours>\`, and give the builder and the reviewer this whole point, as their "Screens" section`].filter(Boolean)),
     FILES: list(t.files.map(code)),
     LANDED: list(t.blockedBy.filter((b) => s.tasks[b].state === 'landed').map((b) => `${b}, ${s.tasks[b].title}: ${s.tasks[b].report.pr ?? flat(s.tasks[b].report.result)}`)),
     OTHERS: list(neighbours(s, t).map(({ task: o, what }) => `${o.id}, ${o.title}, in ${talk(s, o)}. You share ${what.join(', ')}.${o.repo === t.repo && hasPr(o) ? ` Its files: ${o.files.map(code).join(', ') || 'not declared'}.` : ''}`)),
-    HEAVY: `node ${PLUGIN}/scripts/conduct.mjs heavy --root ${p.root} --for ${whoOf(s, t.id)}`, HOLD: `node ${PLUGIN}/scripts/conduct.mjs take <name> --root ${p.root} --for ${whoOf(s, t.id)} --wait`, GIVE: `node ${PLUGIN}/scripts/conduct.mjs give --root ${p.root} --for ${whoOf(s, t.id)}`,
+    HEAVY: cli('heavy'), HOLD: `${cli('take <name>')} --wait`, GIVE: cli('give'),
     USES: list([...(hasPr(t) ? [`\`e2e:${t.repo}\`: the end-to-end tests of \`${t.repo}\``] : []), ...(t.uses ?? []).filter((x) => x !== `e2e:${t.repo}`).map(code), '`device:<its id>`: a simulator, an emulator or a phone, the one you use']),
-    SAID: list((s.ownerSaid ?? []).filter((x) => x.task !== t.id).map((x) => `in ${x.task}: ${x.text}`)),
+    SAID: list((s.ownerSaid ?? []).filter((x) => x.ok === true).map((x) => `${x.task === t.id ? 'on this piece' : `in ${x.task}`}: ${x.text}`)),
     AGAIN: t.tries + t.lost === 0 && !t.why ? 'This is the first try.'
       : [`An earlier try did not land${t.why ? `: ${flat(t.why)}` : '.'}`, t.branch && !final ? `Its work is on \`${t.branch}\`${t.pr ? `, pull request ${t.pr}` : ''}. Go on with that branch and that pull request: read it first, and keep what is right.` : t.pr && final ? `Its pull request is ${t.pr}. Go on with it.` : t.lastWorker && !final ? `It was built in the conversation \`${t.lastWorker}\`. Look for a branch it left before you start again.` : null].filter(Boolean).join('\n\n'),
     WHERE: !hasPr(t) ? `- The repository's checkout is \`${checkout}\`. Read it, and never edit it.`
       : final ? lines(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work on \`${at.branch}\` itself, in a git worktree of that repository under your own folder, from \`origin/${at.branch}\`. Fetch first.`, `Your pull request is \`${at.branch}\` into \`${at.base}\`.`)
-        : lines(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work in a git worktree of that repository, under your own folder, on a branch of your own cut from \`origin/${into}\`. Fetch first.${at.branched ? ` Its name never starts with \`${into.split('/')[0]}/\`: the rules of the project's branch would apply to it.` : ''}`, at.branched && `When \`origin/${into}\` does not exist yet, create it: \`git push origin origin/${at.base}:refs/heads/${into}\`.`, `Your pull request goes into \`${into}\`. Its description says \`${at.branched ? `Part of ${t.id}` : `Closes ${t.id}`}\`${at.branched ? ', never a closing keyword' : ''}.`),
+        : lines(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work in a git worktree of that repository, under your own folder, on a branch of your own cut from \`origin/${into}\`. Fetch first.${at.branched ? ` Its name never starts with \`${into.split('/')[0]}/\`: the rules of the project's branch would apply to it.` : ''}`, at.branched && `When \`origin/${into}\` does not exist yet, create it: \`git push origin origin/${at.base}:refs/heads/${into}\`.`, `Your pull request goes into \`${into}\`. Its description says ${at.branched || later ? `\`Part of ${t.issue ?? t.id}\`, never a closing keyword` : `\`Closes ${t.issue ?? t.id}\`, or \`Part of ${t.issue ?? t.id}\` when you leave parts of it for later`}.`),
     PUSH: !hasPr(t) ? 'You push nothing, and open no pull request.'
       : final ? `You push \`${at.branch}\` for the base merge and this pull request's own fixes. You never push \`${at.base}\`.`
         : `You push your own branch, and nothing else${at.branched ? `, except to create \`${into}\`` : ''}. You never push \`${at.base}\`.`,
     SIGMA: s.sigma ? 'the owner said yes to Sigma\'s gate for this project. Run it before the pull request when you change an app\'s UI, and say in its description what it checked.' : 'the owner was not asked for Sigma\'s gate, or said no. Do not ask, and do not run it. When you change an app\'s UI, the description says `Sigma: not run`.',
-    REPORT: JSON.stringify(!hasPr(t) ? { task: t.id, status: 'DONE', summary: '<two or three sentences>', result: '<what was found, or what was done and where>', followUps: ['<work you found that is outside this piece>'] } : {
+    REPORT: JSON.stringify(!hasPr(t) ? { task: t.id, status: 'DONE', summary: '<two or three sentences>', result: '<what was found, or what was done and where>', followUps: ['<work you found that is outside this piece>'], ownerSaid: ['<what the owner told you here that changes the plan or another piece>'] } : {
       task: t.id, status: 'DONE', summary: '<two or three sentences: what it does now, and what the next pieces must know>', pr: '<its URL, https://…/pull/<number>>', head: '<its head commit, 40 characters>', branch: final ? at.branch : '<your branch>',
-      checks: [{ command: '<as run on that head>', exit: 0 }], review: { verdict: 'PASS', policy: t.policy, by: '<the agent that reviewed>', open: [] }, followUps: ['<work you found that is outside this piece>'], ...(final ? {} : { humanChecks: ['<a step only a person can do, and what they should see>'] }), ownerSaid: ['<what the owner told you here that changes the plan or another piece>'],
+      checks: [{ command: '<as run on that head>', exit: 0 }], review: { verdict: 'PASS', policy: t.policy, by: '<the agent that reviewed>', open: [] }, followUps: ['<work you found that is outside this piece>'], ...(final ? {} : { parts: [{ title: '<the next small part of this issue, when it is not whole yet>', files: ['<its files>'] }], humanChecks: ['<a step only a person can do, and what they should see>'] }), ownerSaid: ['<what the owner told you here that changes the plan or another piece>'],
     }, null, 2),
   }
   return readFileSync(path.join(PLUGIN, 'skills', 'conduct', file), 'utf8').replace(/\{\{([A-Z]+)\}\}/g, (all, k) => (k in facts ? facts[k] : refuse(`${file} names ${all}, which is no fact of a task`)))
@@ -1198,20 +1238,27 @@ function repoName(cwd) {
  * to its exit code. `asked`: { cores, ram, disk }; `uses`: what only so many may use at once.
  */
 export async function heavy(command, { who = null, kind = kindOf(command.join(' ')), uses = [], asked = {}, max = null, shares = {}, pollMs = 2000 } = {}) {
+  // inside another one's turn: its own room and its names are there already, and waiting for them would never end
+  if (process.env.GRIMOIRE_HEAVY !== undefined) {
+    const has = process.env.GRIMOIRE_HEAVY.split(','), more = uses.filter((u) => !has.includes(u))
+    if (more.length) refuse(`this runs inside another heavy command, which does not use ${more.join(', ')}: name it there, in its own --uses`)
+    return await new Promise((resolve, reject) => spawn(command[0], command.slice(1), { stdio: 'inherit' }).on('error', reject).on('close', (c, sig) => resolve(c ?? 128 + (constants.signals[sig] ?? 0))))
+  }
   let dir
   try { dir = heavyDir() } catch (e) { refuse(e.message) }
   const what = mask(`${repoName(process.cwd())}: ${command.join(' ')}`).replace(/\s+/g, ' ').slice(0, 160), held = myself(), since = Date.now()
   const read = () => readMachine(process.cwd())
   let m = await read(), told = null
-  withBook((book) => { book.jobs.push({ who, held, what, kind, uses, max, shares, needs: needsOf(what, kind, asked, book.seen, m.cores), since, at: null }) }, dir)
-  const leave = () => withBook((book) => { book.jobs = book.jobs.filter((j) => j.held !== held); book.first = book.first.filter((f) => f !== who || book.jobs.some((j) => j.who === f)) }, dir)
+  const ask = (book) => { let j = book.jobs.find((x) => x.held === held); if (!j) book.jobs.push(j = { who, held, what, kind, uses, max, shares, needs: needsOf(what, kind, asked, book.seen, m.cores), since, at: null }); return j }
+  withBook(ask, dir)
+  const leave = () => withBook((book) => { book.jobs = book.jobs.filter((j) => j.held !== held) }, dir)
   let child = null, cut = null
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'], pass = (sig) => { cut = sig; child?.kill(sig) }
   for (const sig of signals) process.on(sig, pass)
   let watch = null
   try {
     for (;;) {
-      const stop = withBook((book) => { const w = whyWait(held, book, m); if (!w) book.jobs.find((j) => j.held === held).at = Date.now(); return w }, dir)
+      const stop = withBook((book) => { const j = ask(book), w = whyWait(held, book, m); if (!w) j.at = Date.now(); return w }, dir) // asked again, were the book lost
       if (!stop || cut) break
       if (stop.on !== told) { process.stderr.write(`heavy: waiting. ${stop.why}\n`); told = stop.on } // once per cause: the rest is noise
       await new Promise((r) => setTimeout(r, pollMs))
@@ -1219,7 +1266,7 @@ export async function heavy(command, { who = null, kind = kindOf(command.join(' 
     }
     if (cut) return 128 + (constants.signals[cut] ?? 0)
     const start = Date.now(), used = { cores: 0, ram: 0 }, all = []
-    child = spawn('nice', ['-n', '10', ...command], { stdio: 'inherit' })
+    child = spawn('nice', ['-n', '10', ...command], { stdio: 'inherit', env: { ...process.env, GRIMOIRE_HEAVY: uses.join(',') } })
     watch = setInterval(() => { const u = usageOf(child.pid); if (u) { all.push(u.cores); used.ram = Math.max(used.ram, u.ram) } }, 5000)
     const code = await new Promise((resolve, reject) => {
       child.on('error', reject)
@@ -1243,10 +1290,12 @@ function sharesOf(config) {
 }
 /** The names after a flag: `--uses a,b`. */
 const things = (v) => (v === undefined ? [] : v.split(',').map((x) => x.trim()).filter(Boolean).map((x) => (THING.test(x) ? x : badCall(`${JSON.stringify(x)} names no thing: letters, digits and . : @ / - _`))))
+/** Who a command or a hold is for: `<run>:<task>`. */
+const named = (v) => (WHO.test(v ?? '') ? v : badCall('--for: expected <run>:<task>, as the brief gives it'))
 const numbered = (o, k) => (o[k] === undefined ? undefined : Number(o[k]) > 0 ? Number(o[k]) : badCall(`--${k}: expected a number over 0`))
 
 // ─────────────────────────── the command line ───────────────────────────
-const FLAGS = new Set(['json', 'mermaid', 'halted', 'lost', 'sigma', 'unchecked', 'stall', 'replan', 'owner', 'apply', 'wait'])
+const FLAGS = new Set(['json', 'mermaid', 'halted', 'lost', 'sigma', 'unchecked', 'stall', 'replan', 'owner', 'apply', 'wait', 'not'])
 const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'design', 'worker', 'id', 'via', 'file', 'reason', 'note', 'slots', 'per-repo', 'for', 'uses', 'kind', 'cores', 'ram', 'disk', 'minutes'])
 function parse(argv) {
   const o = {}, rest = []
@@ -1267,11 +1316,12 @@ async function main(argv) {
   if (cmd === 'heavy') {
     const at = args.indexOf('--')
     if (at < 0 || at === args.length - 1) badCall('heavy: give the command after --')
-    const { o } = parse(args.slice(0, at)), max = o.slots === undefined ? null : Number(o.slots)
+    const { o, rest } = parse(args.slice(0, at)), max = o.slots === undefined ? null : Number(o.slots)
     if (max !== null && (!Number.isInteger(max) || max < 1)) badCall('--slots: expected a whole number, 1 or more')
+    if (rest.length) badCall(`heavy: ${rest.join(' ')} is no flag. The command comes after --, and a path with a space needs quotes`)
     if (o.kind !== undefined && !(o.kind in KINDS)) badCall(`--kind: expected one of ${Object.keys(KINDS).join(', ')}`)
     const { config } = loadConfig(o.root ?? process.cwd()) // a folder with no project has no shares of its own
-    return heavy(args.slice(at + 1), { who: o.for ?? null, ...(o.kind ? { kind: o.kind } : {}), uses: things(o.uses), asked: { cores: numbered(o, 'cores'), ram: numbered(o, 'ram'), disk: numbered(o, 'disk') }, max, shares: sharesOf(config) })
+    return heavy(args.slice(at + 1), { who: o.for === undefined ? null : named(o.for), ...(o.kind ? { kind: o.kind } : {}), uses: things(o.uses), asked: { cores: numbered(o, 'cores'), ram: numbered(o, 'ram'), disk: numbered(o, 'disk') }, max, shares: sharesOf(config) })
   }
   const { o, rest } = parse(args)
   const p = project(o.root ?? process.cwd())
@@ -1297,22 +1347,25 @@ async function main(argv) {
     const names = ofRun ? Object.entries(read().targets).filter(([, t]) => t.slug).map(([name]) => name) : p.config.repos.map((r) => r.name)
     if (!(await checkMachine(p, names, o.stall ? 'stall' : 'start', say))) return 1
   } else if (cmd === 'take' || cmd === 'give') {
-    const who = text(o.for) ?? badCall(`${cmd} needs --for, <run>:<task>`), minutes = numbered(o, 'minutes')
-    const names = things(rest[0])
+    const who = named(o.for), minutes = numbered(o, 'minutes'), names = things(rest[0])
     if (rest.length > 1 || names.length > 1 || (cmd === 'take' && !names.length)) badCall(`${cmd} takes one name, as in device:<its id>`)
     if (cmd === 'give') { const back = giveBack(who, names[0] ?? null); say(back.length ? `given back: ${back.join(', ')}` : 'nothing was held'); return 0 }
+    const job = holdJob(names[0], who, myself(), sharesOf(p.config)), at = (t) => new Date(t).toTimeString().slice(0, 5)
+    const leave = () => { try { stopWaiting(job.held) } catch { /* it goes with this process */ } }
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { leave(); process.exit(128 + constants.signals[sig]) })
     for (let told = false; ; told = true) {
-      const got = lease(names[0], who, { ...(minutes ? { minutes } : {}), shares: sharesOf(p.config) })
-      if (got.until) { say(`${names[0]} is yours until ${new Date(got.until).toTimeString().slice(0, 5)}. Take it again to keep it longer, and give it back as soon as you are done`); return 0 }
-      if (!o.wait) refuse(`${names[0]} is held by ${got.by.join('; ')}`)
-      if (!told) process.stderr.write(`take: waiting. ${names[0]} is held by ${got.by.join('; ')}\n`)
+      const got = lease(job, minutes ? { minutes } : {})
+      if (got.last) { say(`${names[0]} is yours until ${at(got.until)}, and no longer: ${got.why}. Give it back as soon as you can`); return 0 }
+      if (got.until) { say(`${names[0]} is yours until ${at(got.until)}. Take it again to keep it longer, and give it back as soon as you are done`); return 0 }
+      if (!o.wait) { leave(); refuse(got.why) }
+      if (!told) process.stderr.write(`take: waiting. ${got.why}\n`)
       await new Promise((r) => setTimeout(r, 2000))
     }
   } else if (cmd === 'machine') {
     const now = await room(p.root), s = read(), n = next(s, p.models)
     const working = n.running.length + n.start.length, wanted = n.waiting.filter((w) => w.why === 'a free lane').length
     const lanes = lanesFor(now, { lanes: s.lanes, working, wanted })
-    if (o.apply && lanes !== s.lanes) commands.lanes(p, [String(lanes)], { run: s.runId })
+    if (o.apply && lanes !== s.lanes) commands.lanes(p, [String(lanes)], { run: s.runId, ...(s.perRepoSet ? { 'per-repo': String(Math.min(lanes, s.perRepoSet)) } : {}), kept: true })
     say(o.json ? { ...now, lanes: { now: o.apply ? lanes : s.lanes, advised: lanes, working, wanted } } : `${roomText(now)}\nlanes  ${lanes === s.lanes ? `${lanes}, as they are` : o.apply ? `${lanes} now, ${s.lanes} before` : `${s.lanes}, and ${lanes} would suit the machine: --apply sets that`} (${working} at work or ready, ${wanted} waiting for one)`)
   } else if (cmd === 'learn') { const l = learn(p, read()); say(l ?? 'a clean run: nothing to learn from yet') }
   else if (cmd === 'next') { const n = next(read(), p.models); say(o.json ? n : nextText(n)) }

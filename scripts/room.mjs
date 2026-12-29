@@ -33,16 +33,19 @@ export function judge({ idle, ramFree, diskFree, waiting = 0 }) {
   return { verdict: full ? 'full' : why.length ? 'busy' : 'free', why }
 }
 
+/** How many work at once at the start of a run, and again after a machine that was full. */
+export const START = 4
 /**
  * How many conversations this machine takes at once, from what it is doing now. They mostly read and
  * write, and their heavy commands wait their turn, so there can be more of them than builds. `working`:
- * those at work; `wanted`: the tasks that wait for nothing but a lane.
+ * those at work; `wanted`: the tasks that wait for nothing but a lane. A full machine takes no more, a
+ * busy one keeps what it had, and a moment that was full is not held against the rest of the day.
  */
-export function lanesFor({ verdict, waiting, cores, ramFree }, { lanes, working, wanted }) {
-  if (verdict === 'full' || waiting > 1) return Math.max(1, Math.min(lanes, working)) // those there keep going, and no more
-  if (verdict !== 'free' || !wanted) return lanes
-  const most = Math.max(2, Math.min(10, Math.round(cores * 0.8))), fit = working + Math.floor((ramFree - LIMITS.ram) / PER_CONVERSATION)
-  return Math.max(1, Math.min(most, fit, working + wanted))
+export function lanesFor({ verdict, cores, ramFree }, { lanes, working, wanted }) {
+  if (verdict === 'full') return Math.max(1, Math.min(lanes, working)) // those there keep going
+  if (!wanted) return lanes
+  const most = Math.max(2, Math.min(10, Math.round(cores * 0.8))), fit = Math.max(1, Math.min(most, working + Math.floor((ramFree - LIMITS.ram) / PER_CONVERSATION), working + wanted))
+  return verdict === 'free' ? fit : Math.max(lanes, Math.min(START, fit))
 }
 
 /** The simulators and emulators that are on: [{ id, name }]. None where the tools are not there. */

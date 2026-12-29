@@ -125,7 +125,7 @@
       "group": "build",
       "sources": [
         "skills/factory/SKILL.md:183-204",
-        "skills/conduct/SKILL.md:84-207"
+        "skills/conduct/SKILL.md:84-213"
       ]
     },
     {
@@ -135,7 +135,7 @@
       "sources": [
         "skills/factory/SKILL.md:205-269",
         "scripts/done.mjs:1-20",
-        "scripts/conduct.mjs:339"
+        "scripts/conduct.mjs:344"
       ],
       "note": "The final pull requests wait for it, so nothing reaches the base before the whole prototype is built. It asks you nothing."
     },
@@ -144,7 +144,7 @@
       "label": "The run stopped: told why, and what each piece needs",
       "group": "build",
       "sources": [
-        "skills/conduct/SKILL.md:211",
+        "skills/conduct/SKILL.md:217",
         "scripts/change-review.mjs:125",
         "src/reel/facts-out.ts:738"
       ]
@@ -220,9 +220,9 @@
     { "from": "machine-fix", "to": "building", "label": "You fix it, and the build starts", "by": "user", "sources": ["skills/factory/SKILL.md:194"] },
     { "from": "planning", "to": "building", "label": "The build starts with no second question, in conversations you can open", "when": "the machine can do the work", "by": "app", "sources": ["skills/factory/SKILL.md:183-204"] },
     { "from": "building", "to": "owner-question", "label": "One task waits for you", "by": "app", "sources": ["skills/factory/SKILL.md:202"] },
-    { "from": "owner-question", "to": "building", "label": "You answer, and that task goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:190"] },
-    { "from": "building", "to": "halted", "label": "The run stops before the end", "by": "app", "sources": ["skills/conduct/SKILL.md:211"] },
-    { "from": "halted", "to": "building", "label": "You fix the cause, and the same run goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:74", "skills/conduct/SKILL.md:211"] },
+    { "from": "owner-question", "to": "building", "label": "You answer, and that task goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:191"] },
+    { "from": "building", "to": "halted", "label": "The run stops before the end", "by": "app", "sources": ["skills/conduct/SKILL.md:217"] },
+    { "from": "halted", "to": "building", "label": "You fix the cause, and the same run goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:74", "skills/conduct/SKILL.md:217"] },
     { "from": "building", "to": "checking", "label": "Every ticket there is has landed", "by": "app", "sources": ["skills/factory/SKILL.md:205-269"] },
     { "from": "checking", "to": "building", "label": "What is missing becomes the next batch, without asking", "when": "one point is open", "by": "app", "sources": ["skills/factory/SKILL.md:270-307"] },
     { "from": "checking", "to": "owner-question", "label": "Asked about a point two batches could not close", "by": "app", "sources": ["skills/factory/SKILL.md:308-320"] },

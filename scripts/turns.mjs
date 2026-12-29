@@ -70,7 +70,9 @@ export function readBook(dir = heavyDir(), now = Date.now()) {
   let b
   try { b = lstatSync(file).isFile() ? JSON.parse(readFileSync(file, 'utf8')) : EMPTY } catch { b = EMPTY }
   const list = (v) => (Array.isArray(v) ? v : [])
-  return { jobs: list(b.jobs).filter((j) => !gone(j.held)), leases: list(b.leases).filter((l) => l.until > now), first: list(b.first), seen: b.seen && typeof b.seen === 'object' ? b.seen : {} }
+  const jobs = list(b.jobs).filter((j) => !gone(j.held))
+  // a hold lasts as long as a command of its holder runs, whatever its time
+  return { jobs, leases: list(b.leases).filter((l) => l.until > now || jobs.some((j) => j.at && !j.hold && j.who === l.who)), first: list(b.first), seen: b.seen && typeof b.seen === 'object' ? b.seen : {} }
 }
 /** Changes the book, alone: `fn(book)` returns what this returns. */
 export function withBook(fn, dir = heavyDir()) {
@@ -98,6 +100,8 @@ function blocked(job, running, book, m, now) {
     const by = holders(name, running, book.leases, job.who, now)
     if (by.length >= seats(name, job.shares)) return { on: name, why: `${name} is held by ${by.join('; ')}` }
   }
+  if (job.hold) return null // it takes a thing, and nothing of the machine
+  running = running.filter((j) => !j.hold)
   if (job.max && running.length >= job.max) return { on: 'turns', why: `${running.length} at a time: ${running.map((j) => about(j, now)).join('; ')}` }
   if (m.diskFree < job.needs.disk + FLOOR.disk) return { on: 'disk', why: `${Math.round(m.diskFree)} GB of disk left, and it needs ${job.needs.disk}: tidy up first` }
   if (!running.length) return null // one always goes: whatever else fills the machine is not ours to wait for
@@ -122,7 +126,9 @@ export function whyWait(held, book, m, now = Date.now()) {
   const kept = []
   for (const j of queueOf(book)) {
     const stop = blocked(j, running, book, m, now)
-    const before = stop ? null : kept.find((k) => !['disk'].includes(k.on) && (k.names ? j.uses.some((u) => k.names.includes(u)) : true))
+    const before = stop ? null : kept.find((k) => !['disk'].includes(k.on) && (k.names ? j.uses.some((u) => k.names.includes(u)) : !j.hold)
+      // it waits for what this one holds: held back too, neither would ever move
+      && !(k.names && book.leases.some((l) => l.who === j.who && k.names.includes(l.name))))
     if (j.held === held) return stop ?? (before ? { on: 'its turn', why: `after ${about(before.job, now)}, which waits for ${before.on}` } : null)
     if (!stop && !before) { running = [...running, { ...j, at: now }]; continue }
     if (stop && (now - j.since > PATIENCE || book.first.includes(j.who))) kept.push({ job: j, on: stop.on, names: j.uses.includes(stop.on) ? [stop.on] : null })
@@ -134,7 +140,8 @@ export function whyWait(held, book, m, now = Date.now()) {
 /** What a command needs: what was asked, else what it used here before, else its kind's. */
 export function needsOf(key, kind, asked, seen, cores) {
   const k = KINDS[kind], was = seen[key]
-  const known = was ? { cores: Math.min(cores, Math.max(1, Math.ceil(was.cores))), ram: Math.max(1, Math.ceil(was.ram * 1.2)), disk: k.disk } : k
+  // never under half its kind: what it hands to a daemon or a container is not seen
+  const known = was ? { cores: Math.min(cores, Math.max(Math.ceil(k.cores / 2), Math.ceil(was.cores))), ram: Math.max(Math.ceil(k.ram / 2), Math.ceil(was.ram * 1.2)), disk: k.disk } : k
   return { cores: Math.min(cores, asked.cores ?? known.cores), ram: asked.ram ?? known.ram, disk: asked.disk ?? known.disk }
 }
 /** What a process and all it started use now: { cores, ram }. Null when `ps` cannot say. */
@@ -156,24 +163,39 @@ export function remember(seen, key, used) {
 }
 
 // ─────────────────────────── a thing held outside of a command ───────────────────────────
-/** Holds `name` for `who` for a while: { until } or { by: [who holds it] }. Asked again by its holder, it lasts longer. */
-export function lease(name, who, { minutes = LEASE, shares = {} } = {}, dir = heavyDir()) {
+/** An entry that waits for `name`, in the same queue as the commands. */
+export const holdJob = (name, who, held, shares = {}, now = Date.now()) => ({ who, held, what: `takes ${name}`, kind: 'device', uses: [name], max: null, shares, needs: { cores: 0, ram: 0, disk: 0 }, since: now, at: null, hold: true })
+/**
+ * Holds `name` for the entry's holder when its turn has come: { until } or { why }. Its holder may keep it
+ * longer, but not when another one waits for it: { until, last: true } then says until when it has it.
+ */
+export function lease(job, { minutes = LEASE } = {}, dir = heavyDir()) {
+  const [name] = job.uses
   return withBook((book) => {
-    const now = Date.now(), mine = book.leases.find((l) => l.name === name && l.who === who)
-    const by = holders(name, book.jobs.filter((j) => j.at && j.who !== who), book.leases, who, now)
-    if (by.length >= seats(name, shares)) return { by }
-    const until = now + minutes * 60_000
-    if (mine) mine.until = until
-    else book.leases.push({ name, who, until })
+    const now = Date.now(), until = now + minutes * 60_000, mine = book.leases.find((l) => l.name === name && l.who === job.who)
+    const others = queueOf(book).filter((j) => j.held !== job.held && j.who !== job.who && j.uses.includes(name))
+    if (mine) {
+      if (others.length) return { until: mine.until, last: true, why: `${others.map((j) => j.who ?? j.what).join(', ')} waits for it` }
+      mine.until = until
+      return { until }
+    }
+    if (!book.jobs.some((j) => j.held === job.held && j.hold)) book.jobs.push(job)
+    const stop = whyWait(job.held, book, { cores: Infinity, idle: 1, ramFree: Infinity, diskFree: Infinity }, now)
+    if (stop) return { why: stop.why }
+    book.jobs = book.jobs.filter((j) => j.held !== job.held)
+    book.leases.push({ name, who: job.who, until })
     return { until }
   }, dir)
 }
-/** Gives back `name`, or all that `who` holds. Returns the names. */
+/** Leaves the queue. */
+export const stopWaiting = (held, dir = heavyDir()) => withBook((book) => { book.jobs = book.jobs.filter((j) => j.held !== held) }, dir)
+/** Gives back `name`, or all that `who` holds, its place before the others with it. Returns the names. */
 export function giveBack(who, name = null, dir = heavyDir()) {
   if (!existsSync(path.join(dir, 'turns.json'))) return []
   return withBook((book) => {
     const mine = book.leases.filter((l) => l.who === who && (name === null || l.name === name))
     book.leases = book.leases.filter((l) => !mine.includes(l))
+    if (name === null) book.first = book.first.filter((f) => f !== who)
     return mine.map((l) => l.name)
   }, dir)
 }

@@ -73,8 +73,10 @@ flowchart TB
 | D32 | What only one can use has a name (`e2e:api`, `device:<id>`), and a holder. A hold runs out by itself | Handing out turns by message: each one costs the conductor a turn, and one that forgets blocks the rest |
 | D33 | A small command passes a big one that does not fit yet, for ten minutes, or until the conductor puts the big one first | Strict order: the machine waits half empty. No limit: the big one never runs |
 | D34 | Each conversation knows who works beside it and what they share, and writes to them directly | Everything through the conductor: it is one conversation, and it sleeps between two reports |
-| D35 | The owner may write in any conversation. What changes the plan comes back in the report (`ownerSaid`), and goes into the briefs that follow. A yes that a step waits for is given to the conductor alone | Taking a yes from a report: a report is a claim |
+| D35 | The owner may write in any conversation. What changes the plan comes back in the report (`ownerSaid`), and goes into the briefs that follow once the conductor has read the owner's message there. A yes that a step waits for is given to the conductor alone | Taking a yes from a report: a report is a claim |
 | D36 | How many tasks run at once follows the machine (`conduct.mjs machine --apply`), at the conductor's word | Changing by itself at each `next`: the same question would get two answers |
+| D37 | One issue may go out in several small pull requests. The conversation says what is left, and each part is a task | One pull request per issue, whatever its size: a big one is reviewed badly, and holds its files for long. Several under one task: the conductor could not check each at its head |
+| D38 | The conductor merges, never the conversation that built | Each conversation merging its own: two that pass alone can break the branch together, and nobody sees both |
 
 ## The modes
 

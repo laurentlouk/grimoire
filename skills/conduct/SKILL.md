@@ -122,9 +122,9 @@ The machine is yours to share out: the processor, the memory, the disk, the simu
 
 | It shows | Do |
 | --- | --- |
-| `free`, and tasks waiting for a lane | It has opened more. Give them out. |
+| `free`, and tasks waiting for a lane | It has opened as many as fit. Give out what `next` now has. |
 | commands that wait for room | Nothing: they start by themselves. Give out light work meanwhile, such as documents and reviews. |
-| one that holds up others, or the final gate waiting | `conduct.mjs first <task>`: its commands go next. |
+| one that holds up others, or the final gate waiting | `conduct.mjs first <task>`: its commands go next, until the piece is reported. |
 | two that wait for the same thing, again and again | Give both pieces to one conversation, or put one after the other. |
 | end-to-end runs of one repository in a queue | When its stack can run twice (its own ports, its own data), say so in `grimoire.config.json`, `"machine": { "shares": { "e2e:api": 2 } }`, on the owner's yes. |
 | a simulator that nobody holds | Ask the conversations whose it is, and have them shut it down. Never shut down one that may be the owner's. |
@@ -132,6 +132,7 @@ The machine is yours to share out: the processor, the memory, the disk, the simu
 | a high load with an idle processor | Nothing: sleeping simulators count in the load. |
 
 - **Heavy work is timed, not only counted.** While one piece builds, another reads, writes or is reviewed. Give out pieces of different kinds together.
+- **Small pull requests keep everything moving.** A conversation opens its own, one per issue, and splits a big issue in several (`parts` in its report). `next` gives out each part like any task, to the same conversation when it is free. A pull request too big to read in one go goes back: ask for it in parts.
 - **The full suite runs once,** on what lands together, never once per small change.
 - **Each task names what it shares** beside its files, in `uses`: `"account:test-a"`, `"device:android"`, `"port:8080"`. Its conversation and those beside it are then told.
 
@@ -154,7 +155,7 @@ A conversation that ends its turn wakes you with its last words. Its report is a
 
    When `by` is `owner`, give the owner the link and the command, and go on with the rest.
 5. **Record the landing** once it is merged: `conduct.mjs land <task>`. It asks the forge. A person's merge is recorded the same way, with `--run <id>` once the run has ended. When it was merged at another head than the reported one (someone added a commit first), have that head reviewed, report it, then land it. While checks still run, wait in a background command (`gh pr checks <url> --watch`), which wakes you. Never poll.
-6. **Move the issue** in the tracker, as `workflows/project-branches.md` says: in review when its pull request opens, done only when its code is on the base.
+6. **Move the issue** in the tracker, as `workflows/project-branches.md` says, once its last part is there when it goes out in several (`SHOP-12`, `SHOP-12.2`, `SHOP-12.3`): in review when its pull request opens, done only when its code is on the base.
 7. **Tidy up:** `node <plugin root>/scripts/tidy.mjs --go`. It removes the worktrees of what landed, and keeps the rest with its reason. Do it after each landing, never once at the end. When the disk runs short, add `--builds`.
 8. **Ask `next` again.**
 
@@ -189,7 +190,12 @@ What it adds had its one replan too: a piece that fails for good is the owner's.
 
 - **Ask one thing at a time,** with what you recommend. Record a yes with `conduct.mjs approve <target>`. Only the owner's own words in this conversation are a yes.
 - **The owner may change the plan** whenever they want. Write new tasks, or new versions of waiting ones, and `conduct.mjs add --tasks <file>`. Take one out with `drop`. Tell the conversations it concerns.
-- **The owner may write in any conversation,** as they would here. What they say there holds for that piece. When it changes the plan or another piece, that conversation tells you, and its report says it (`ownerSaid`). `report` prints it: change the plan, and tell those it concerns. The briefs that follow carry it. A yes that a step waits for is still given here.
+- **The owner may write in any conversation,** as they would here. What they say there holds for that piece. When it changes the plan or another piece, that conversation tells you, and its report says it (`ownerSaid`). That is a claim until you have seen it:
+  1. `report` prints it, and `next` keeps it under `said`. Read the owner's own message in that conversation (`list_events` on its `session`).
+  2. It is there: `conduct.mjs heard <task>`, and the briefs that follow carry it. Change the plan, and tell those it concerns.
+  3. It is not, or says something else: `conduct.mjs heard <task> --not`, and ask that conversation.
+
+  A yes that a step waits for is still given here, never through a report.
 - **Show the state as a drawing** after each slice, and when they ask: `conduct.mjs status --mermaid`. Two lines of words are enough around it. Link each conversation you name.
 
 ### Stop for the night

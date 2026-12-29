@@ -5,8 +5,8 @@ import { spawnSync } from 'node:child_process'
 
 export const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
-/** When a process started, or null when there is none: a pid alone is given again to another process. */
-export const born = (pid) => { const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }); return (r.stdout || '').trim() || null }
+/** When a process started, in one language and one time zone for all who ask, or null when there is none: a pid alone is given again to another process. */
+export const born = (pid) => { const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }); return (r.stdout || '').trim() || null }
 const exists = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 let me = null
 /** This process, as a lock names it: `<pid> <when it started>`, `?` where `ps` cannot tell. */
