@@ -48,13 +48,14 @@
 //  checkpoint: orchestrate never resumes it.
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
-import { constants, tmpdir } from 'node:os'
+import { constants } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadConfig, mainCheckout } from './project-config.mjs'
 import { loadRouter, rulesOf } from './policy-counterfactual.mjs'
 import { LANDED, loadRuns } from './render-logs.mjs'
 import { battery, checkLine, checksFor, runChecks } from './env-checks.mjs'
+import { heavyDir } from './room.mjs'
 import { MARKER, judge } from '../hooks/scripts/pick-gate.mjs'
 import { PROTOTYPE_ID } from '../hooks/scripts/pick-roots.mjs'
 
@@ -1082,8 +1083,9 @@ async function checkMachine(p, repos, when, say) {
 
 // ─────────────────────────── heavy turns ───────────────────────────
 /** Runs a command once one of the machine's slots is free, at a low priority. Resolves to its exit code. */
-export async function heavy(command, { slots = 2, dir = process.env.GRIMOIRE_HEAVY_DIR || path.join(tmpdir(), 'grimoire-heavy'), pollMs = 2000 } = {}) {
-  mkdirSync(dir, { recursive: true })
+export async function heavy(command, { slots = 2, pollMs = 2000 } = {}) {
+  let dir
+  try { dir = heavyDir() } catch (e) { refuse(e.message) }
   let mine = null
   for (let told = false; !mine;) {
     for (let i = 0; i < slots && !mine; i++) { const f = path.join(dir, `slot-${i}.lock`); if (take(f)) mine = f }
@@ -1092,7 +1094,8 @@ export async function heavy(command, { slots = 2, dir = process.env.GRIMOIRE_HEA
     await new Promise((r) => setTimeout(r, pollMs))
   }
   const what = mine.replace(/\.lock$/, '.what')
-  try { writeFileSync(what, mask(`${path.basename(process.cwd())}: ${command.join(' ')}`).slice(0, 160)) } catch { /* room.mjs then says "a command" */ }
+  // made new each time, never through a file or a link that is there already
+  try { rmSync(what, { force: true }); writeFileSync(what, mask(`${path.basename(process.cwd())}: ${command.join(' ')}`).slice(0, 160), { flag: 'wx', mode: 0o600 }) } catch { /* room.mjs then says "a command" */ }
   const child = spawn('nice', ['-n', '10', ...command], { stdio: 'inherit' })
   const pass = (sig) => child.kill(sig)
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']

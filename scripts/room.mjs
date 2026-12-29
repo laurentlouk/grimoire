@@ -12,7 +12,7 @@
 //   full   start nothing: let what runs finish, or tidy up first
 //
 // Exit 0 always. Plain Node, no dependencies.
-import { readFileSync, readdirSync, statfsSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, statfsSync } from 'node:fs'
 import { availableParallelism, loadavg, tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -30,8 +30,20 @@ export function judge({ cores, load, diskFree, turns = 0, slots = 2 }) {
   return { verdict, why }
 }
 
+/**
+ * The folder of the heavy turns, this user's own. The temp folder may be everyone's, so one that is a
+ * link, that another user made, or that others can write in is refused: a file in it could be a trap.
+ */
+export function heavyDir() {
+  const uid = process.getuid?.() ?? 'user', dir = process.env.GRIMOIRE_HEAVY_DIR || path.join(tmpdir(), `grimoire-heavy-${uid}`)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const s = lstatSync(dir)
+  if (!s.isDirectory() || (uid !== 'user' && (s.uid !== uid || (s.mode & 0o022) !== 0))) throw new Error(`${dir} is not a folder of this user's own: remove it, or set GRIMOIRE_HEAVY_DIR`)
+  return dir
+}
+
 /** Who holds a heavy turn: ["<folder>: <command>"]. */
-export function turnsTaken(dir = process.env.GRIMOIRE_HEAVY_DIR || path.join(tmpdir(), 'grimoire-heavy')) {
+export function turnsTaken(dir = heavyDir()) {
   let names = []
   try { names = readdirSync(dir) } catch { return [] }
   return names.filter((n) => /^slot-\d+\.lock$/.test(n)).map((n) => { try { return readFileSync(path.join(dir, n.replace('.lock', '.what')), 'utf8') } catch { return 'a command' } })

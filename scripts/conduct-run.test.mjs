@@ -2,7 +2,7 @@
 // replan, how long it takes, the machine's checks (scripts/env-checks.mjs), conversations, lanes, locks
 // and heavy turns. What it plans, where work lands and what a report proves are in conduct.test.mjs.
 //   Run:  node scripts/conduct-run.test.mjs
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { estimate, perTask } from './conduct.mjs'
@@ -291,6 +291,12 @@ console.log('heavy turns')
   eq(readdirSync(join(TMP, 'heavy')), [], 'and every turn is given back')
   const seen = spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, new URL('./room.mjs', import.meta.url).pathname], { env, encoding: 'utf8' }).stdout
   ok(/heavy {2}[^\n]*room\.mjs/.test(seen), 'room.mjs says who holds one')
+  const mine = join(TMP, 'mine.txt'), trap = join(TMP, 'trap'), turn = (dir, ...a) => spawnSync(process.execPath, [CLI, 'heavy', '--', ...a], { env: { ...env, GRIMOIRE_HEAVY_DIR: dir }, encoding: 'utf8' })
+  writeFileSync(mine, 'mine'); mkdirSync(trap, { mode: 0o700 })
+  for (const n of [0, 1]) symlinkSync(mine, join(trap, `slot-${n}.what`))
+  eq([turn(trap, 'true').status, readFileSync(mine, 'utf8')], [0, 'mine'], 'a link planted in the turns is never written through')
+  symlinkSync(trap, join(TMP, 'link')); mkdirSync(join(TMP, 'open')); chmodSync(join(TMP, 'open'), 0o777)
+  for (const d of ['link', 'open']) { const r = turn(join(TMP, d), 'true'); ok(r.status === 1 && r.stderr.includes("not a folder of this user's own"), `turns kept in a folder that is not this user's own are refused: ${d}`) }
   eq(spawnSync(process.execPath, [CLI, 'heavy', 'npm', 'test'], { env }).status, 2, 'a command with no -- is a bad call')
   const nice = Number(spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, '-p', 'os.getPriority()'], { env, encoding: 'utf8' }).stdout)
   ok(nice >= 10, `it runs at a low priority (${nice})`)
