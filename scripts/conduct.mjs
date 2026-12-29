@@ -351,14 +351,15 @@ export function next(state, models = DEFAULT_MODELS) {
   const start = [], ask = [], waiting = []
   const gates = new Map()
   const passed = isPassed(state)
-  // every final pull request has started, and no work can join them: what was found since is another run's
-  const closing = !passed && all.some(isFinal) && all.every((t) => (isFinal(t) ? t.state !== 'waiting' : over(t)))
+  // the yes was given when the first final pull request started, and no work can join that one any more. The
+  // others follow it, so that every branch gets to its base: what was found since is another run's
+  const closing = !passed && !workLeft(state) && all.some((t) => isFinal(t) && t.state !== 'waiting' && (t.worker || t.lastWorker))
   const idle = Object.values(state.workers).filter((w) => w.via === 'session' && !w.task && !w.retired && w.done.length < MAX_TASKS_PER_WORKER)
   for (const t of all.filter((x) => x.state === 'waiting').sort((a, b) => a.slice - b.slice || b.tries - a.tries)) {
     const on = t.blockedBy.filter((b) => state.tasks[b].state !== 'landed')
     if (on.length) { waiting.push({ task: t.id, for: on }); continue }
     // work added after a yes is not in it: every final pull request waits for that too
-    if (isFinal(t) && state.whole && (!passed || workLeft(state))) { waiting.push({ task: t.id, for: [], why: passed ? 'the work that is left' : 'the check that everything is built' }); continue }
+    if (isFinal(t) && state.whole && ((!passed && !closing) || workLeft(state))) { waiting.push({ task: t.id, for: [], why: workLeft(state) ? 'the work that is left' : 'the check that everything is built' }); continue }
     const gate = startGate(state, t)
     if (gate) { gates.set(gate, [...(gates.get(gate) || []), t.id]); continue }
     const held = [...busy, ...start.map((s) => state.tasks[s.task])]
@@ -1039,7 +1040,7 @@ export const commands = {
     if (s.status === 'halted') isOpen(s) // one that ended is checked as it is: its spec may have changed since
     if (!s.whole) refuse(`${s.runId} is built from no picked prototype: it is done when its tasks are`)
     const why = s.status === 'running' ? next(s, p.models).check : isPassed(s) ? null : s.checked.why
-    if (!why) refuse(isPassed(s) ? 'what landed is checked already: go on with `next`' : 'work is still under way: check once it has landed')
+    if (!why) refuse(isPassed(s) ? 'what landed is checked already: go on with `next`' : 'work is still under way: check once it has landed, or once the run has ended when its final pull requests have started')
     // written only when it says something new: a file saved again is no other batch
     const file = path.join(dir, 'result.json'), now = `${JSON.stringify(resultOf(s), null, 2)}\n`
     if (!existsSync(file) || readFileSync(file, 'utf8') !== now) write(file, now)

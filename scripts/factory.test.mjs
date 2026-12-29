@@ -138,6 +138,33 @@ console.log('work that comes after the yes')
   eq(p.where(), [1, 'build'], 'and the factory follows that one')
 }
 
+{
+  // two repositories: one final pull request is out, the other came back, and the spec changes
+  const two = () => { const p = factory([TASK(1), TASK(2, { repo: 'web' })]); p.reel(`${ID}-in`); p.start(); p.build('SHOP-1', 1); p.build('SHOP-2', 2); p.check([['SHOP-1'], ['SHOP-2']]); return p }
+  const changed = (p) => put(join(p.root, AT, 'a-design.md'), `${SPEC}- A card expires.\n`)
+  const p = two()
+  p.begin('api:final', 'f'); p.report('api:final', 9); p.begin('web:final', 'g'); p.run('fail', 'web:final', '--reason', 'red')
+  changed(p)
+  eq([ids(p.next().start), p.next().check], [['web:final'], null], 'the other one follows: its branch gets to its base too')
+  p.begin('web:final', 'g'); eq(p.report('web:final', 10, { branch: 'conduct/shop-web' }, { headRefName: 'conduct/shop-web' }).code, 0, 'it is reported')
+  eq(p.run('end').code, 0, 'the run ends')
+  put(join(p.root, 'tasks.json'), [TASK(3)])
+  eq(p.run('init', '--project', 'SHOP export', '--key', 'shop', '--tasks', join(p.root, 'tasks.json'), '--run', 'r2', '--unchecked', '--mode', 'factory', '--spec', `${AT}/a-design.md`).code, 0, 'and another one builds the rest')
+
+  const more = two()
+  more.begin('api:final', 'f'); changed(more)
+  put(join(more.root, 'more.json'), [TASK(4, { repo: 'web' })])
+  eq([more.run('add', '--tasks', join(more.root, 'more.json'), '--unchecked').code, ids(more.next().start)], [0, ['SHOP-4']], 'a gap in the repository that is still open is built in this run, before its final pull request')
+
+  const back = factory([TASK(1)])
+  back.start(); back.build('SHOP-1', 1); back.check([['SHOP-1']]); back.begin('api:final', 'f'); back.run('fail', 'api:final', '--reason', 'red'); changed(back)
+  eq([ids(back.next().start), !!back.next().check], [[], true], 'with none out, a changed spec is checked first')
+
+  const held = two()
+  changed(held); held.run('hold', 'web:final', '--reason', 'held by sam')
+  eq(ids(held.next().start), [], 'one that was only put aside has started nothing')
+}
+
 console.log('a piece that failed for good')
 {
   const p = factory([TASK(1), TASK(2), TASK(3, { blockedBy: ['SHOP-2'] })])

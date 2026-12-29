@@ -61,7 +61,7 @@ The video was then made on the run as it stood.
 | D28 | `factory.mjs next` reads the files, and names the one step left. A video counts when its file is whole and newer than what it tells | The conversation's memory: the end of a run reads like the end |
 | D29 | The owner may take it unfinished, in their own words. It holds for what had landed, and the video says so | No way out: a point that cannot be closed would hold the rest for good |
 | D30 | In a conducted run, a piece that failed for good, and what waits for it, is the owner's at once | Counting batches: nothing in the run changes any more, so the count never moves |
-| D31 | Work added after a yes holds every final pull request, in every repository | Trusting the yes: it was about what had landed then |
+| D31 | Work added after a yes holds every final pull request that has not started. Once one has, the others follow it, and what is found later is another run's: the factory is not over until that one is done | Trusting the yes: it was about what had landed then |
 | D32 | A second run on the same prototype goes on in the same branch, and knows what the first one built | Judging it alone: what is built already would be built again |
 
 ## Slices

@@ -19,7 +19,7 @@ A build said that it was finished once its tickets had landed. Nobody asked whet
 - **A prototype with no drawn screens is refused** by `prototype.mjs check`, unless `noScreens` in `decisions.json` says why nothing a user sees changes.
 - **Sigma's preview takes every state a design names,** past its cap. A designed screen left out could never be compared.
 
-Tests: `npm run test:factory` runs the seven files behind these rules, in a CI job of its own. `scripts/factory.test.mjs`, 98 checks, walks a factory from its prototypes to its last video, with the real scripts. New too are `scripts/done.test.mjs`, `scripts/design-match.test.mjs` and `workflows/tests/factory-done.test.mjs`. The new cases in the skills' evals have not been run against a model.
+Tests: `npm run test:factory` runs the seven files behind these rules, in a CI job of its own. `scripts/factory.test.mjs`, 105 checks, walks a factory from its prototypes to its last video, with the real scripts. New too are `scripts/done.test.mjs`, `scripts/design-match.test.mjs` and `workflows/tests/factory-done.test.mjs`. The new cases in the skills' evals have not been run against a model.
 
 ## 0.136.0 — A project built by conversations, a workflow for what the tests can judge, and Opus for code
 
