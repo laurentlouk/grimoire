@@ -77,7 +77,7 @@ flowchart TB
 | D36 | How many tasks run at once follows the machine (`conduct.mjs machine --apply`), at the conductor's word | Changing by itself at each `next`: the same question would get two answers |
 | D37 | One issue may go out in several small pull requests. The conversation says what is left, and each part is a task | One pull request per issue, whatever its size: a big one is reviewed badly, and holds its files for long. Several under one task: the conductor could not check each at its head |
 | D38 | The conductor merges, never the conversation that built | Each conversation merging its own: two that pass alone can break the branch together, and nobody sees both |
-| D39 | A report adds parts, keeps them or stops listing them, and never removes one. What it stops listing is put aside, for the conductor | Taking the new list as the whole truth: a list cut short, or empty by mistake, lost work without a word |
+| D39 | A report only adds parts, at the end of the row. One in the plan is never changed by it. A part that is not needed is named by its id, and the conductor settles it | Taking the new list as the whole truth, or matching it by titles and files: a list cut short lost work, and a title changed by a word was built twice, or before what it needed |
 
 ## The modes
 
