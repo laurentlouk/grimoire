@@ -755,15 +755,19 @@ function putIn(p, s, read) {
 const SETTLE = (id) => `Read the issue and what was built, then \`drop ${id} --reason "<why>"\`, or \`retry ${id} --note "<why>"\` to have it built`
 const sameTitle = (a, b) => flat(a).toLowerCase() === flat(b).toLowerCase()
 /**
- * The path a declared entry surely covers, or null when it is not sure: the owner's yes goes no further than
- * what they could read. A whole folder (`src/orders/**`), a path as it is, a file with a note after it.
+ * Does a declared entry surely cover this path? The owner's yes goes no further than what they could read: a
+ * folder and all in it, a file and nothing else, a pattern as a shell reads it (`*` stays in its folder,
+ * `**` does not). In doubt, no: they are asked again.
  */
-function covers(entry) {
-  const e = entry.replace(/`/g, '').trim().replace(/^\.\//, ''), folder = /^(?:(.*)\/)?\*\*?(?:\/\*)?$/.exec(e)
-  if (folder) return /[*?]/.test(folder[1] ?? '') ? null : folder[1] ?? ''
-  if (/[*?]/.test(e)) return null
-  const noted = /^(.*?\.\w+)(?: [—-] |\s\().*$/.exec(e) // `src/a.ts (new)`: a file, then a note
-  return (noted ? noted[1] : e).replace(/\/$/, '')
+function covers(entry, file) {
+  const e = entry.replace(/`/g, '').trim().replace(/^\.\//, '').replace(/\/$/, '')
+  if (/[*?]/.test(e)) {
+    if (e.split('*').length > 6) return false
+    const as = { '**/': '(?:[^/]+/)*', '**': '.*', '*': '[^/]*', '?': '[^/]' }
+    return new RegExp(`^${e.split(/(\*\*\/|\*\*|\*|\?)/).map((x) => as[x] ?? x.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('')}$`).test(file)
+  }
+  const noted = /^(.*?\.\w+)(?: [—-] |\s\()[^/]*$/.exec(e) // `src/a.ts (new)`: a file, then a note that names no path
+  return file === e || (noted !== null && file === noted[1]) || (!/[^/]\.\w+$/.test(e) && file.startsWith(`${e}/`))
 }
 /**
  * What is left of an issue that goes out in several small pull requests: one task per part, one after the
@@ -788,7 +792,7 @@ function addParts(p, s, t, parts = [], notNeeded = []) {
   for (const y of parts) {
     const x = all.find((z) => sameTitle(z.title, y.title))
     if (x) {
-      if ((y.files ?? []).some((f) => !x.files.includes(f))) refuse(`parts: ${x.id} is "${x.title}" already, ${x.state}, on ${x.files.join(', ') || 'no file declared'}. On ${y.files.join(', ')} it is other work: give it a title of its own`)
+      if ((y.files ?? []).some((f) => !x.files.includes(flat(f)))) refuse(`parts: ${x.id} is "${x.title}" already, ${x.state}, on ${x.files.join(', ') || 'no file declared'}. On ${y.files.join(', ')} it is other work: give it a title of its own. When it is the same work, list it without files, or leave it out`)
       there.push(x.id)
       continue
     }
@@ -798,14 +802,14 @@ function addParts(p, s, t, parts = [], notNeeded = []) {
     const like = all.find((z) => (z.state === 'dropped' || (z.held && !z.aside)) && shares(z, y.files ?? []))
     s.tasks[id] = { ...fresh(readTask({ id, title: y.title, repo: t.repo, slice: t.slice, files: y.files ?? [], blockedBy: [t.id, ...before], ...(t.uses ? { uses: t.uses } : {}) }, `parts: ${id}`)), issue, from: t.id, left: y.note ? mask(flat(y.note)) : null }
     if (like) { Object.assign(s.tasks[id], { state: 'stopped', aside: true, held: `it touches the files of ${like.id} (${like.title}), which was ${like.state === 'dropped' ? 'left out' : 'put aside'}` }); doubt.push(id) }
-    else for (const z of known) if (z.id !== t.id && z.state !== 'dropped' && shares(z, y.files ?? [])) near.push([id, z.id])
+    else for (const z of known) if (z.issue && z.id !== t.id && !over(z) && shares(z, y.files ?? [])) near.push([id, z.id])
     added.push(id)
     known.push(s.tasks[id])
   }
   putIn(p, s, [])
   // the owner's yes was to the issue: a part that goes outside its files, or names none, is asked for
   // a part's own files are read as they are written, to the letter: nothing in them is a note
-  const files = (s.tasks[issue] ?? t).files.map(covers).filter((y) => y !== null), inside = (f) => files.some((y) => y === '' || f === y || f.startsWith(`${y}/`))
+  const files = (s.tasks[issue] ?? t).files, inside = (f) => files.some((y) => covers(y, f))
   if (added.some((x) => !s.tasks[x].files.length || !s.tasks[x].files.every(inside))) forgetApprovals(s, added.map((x) => s.tasks[x]))
   return { added, there, aside: aside.map((x) => x.id), doubt, near, kept }
 }

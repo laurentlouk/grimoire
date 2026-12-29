@@ -17,7 +17,7 @@ Many conversations share one machine, and `conduct` knew little of it. It ran tw
 
 It replaces the two fixed turns of `conduct.mjs heavy`. `--slots <n>` still asks to be one of at most n.
 
-Tests: `scripts/turns.test.mjs`, 78 checks, new. `scripts/conduct-run.test.mjs`, 257 checks. `scripts/conduct-play.test.mjs`, new, plays whole projects at random, in one repository or two: whatever fails, is split, listed again, renamed, put aside, planned another way or left out, a run is never stuck, never early, and no part is ever lost, changed or listed twice.
+Tests: `scripts/turns.test.mjs`, 78 checks, new. `scripts/conduct-run.test.mjs`, 269 checks. `scripts/conduct-play.test.mjs`, new, plays whole projects at random, in one repository or two: whatever fails, is split, listed again, renamed, put aside, planned another way or left out, a run is never stuck, never early, and no part is ever lost, changed or listed twice.
 
 ## 0.137.0 — The factory ends when the whole prototype is built, with both videos
 
