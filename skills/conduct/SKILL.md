@@ -27,8 +27,8 @@ The owner names the work, never the machinery. Read how much there is, say in a 
 
 | The work | How it goes |
 | --- | --- |
-| One issue | Follow `implement`, then `review`, in this conversation. No run, no plan file, no other conversation. |
-| A few issues | A run, one conversation per issue. Issues alone are enough: no spec, no plan. |
+| One issue | Check first that nobody holds it: no open run has it (`conduct.mjs list`), and in the tracker it is not someone else's. Then follow `implement`, then `review`, in this conversation. No run, no plan file, no other conversation. |
+| A few issues | A run, one conversation per issue. Issues alone are enough: no spec, no plan. Issues that share a repository land in one branch, then one final pull request. |
 | A whole project | A run, with the spec, the plan, its slices and a branch of the project. |
 
 Work that grows changes size: when one issue turns out to be several, slice it with `to-issues`, and start a run. The steps below are for a run.
@@ -50,7 +50,7 @@ Work that grows changes size: when one issue turns out to be several, slice it w
    - `files` are the issue's declared files. A task with none runs alone in its repository, so find them in the code first.
    - `kind: "other"` is for work that touches no code. With `files`, it changes documents and ends in a pull request. With none, it is a ticket or a look-up, and ends in a result. Add `complex: true` when it takes real thinking. Leave both out for code.
 6. **Settle Sigma once,** when the project has a `sigma` block and its work changes an app's UI. In `step` and `checkpoint`, ask the owner whether to run its gate, and add `--sigma` on a yes. In `factory`, add it only when they already said so. No conversation asks again.
-7. **Start the run:**
+7. **Start the run.** Leave out `--spec` and `--plan` when there are none. With no tracker project, `--project` is a short name for the work.
 
    ```
    conduct.mjs init --project "<the tracker project>" --key <its key> --tasks <file> --mode <mode> --spec <path> --plan <path>
