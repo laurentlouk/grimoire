@@ -28,7 +28,7 @@
 //  node scripts/conduct.mjs add     --tasks <file.json> new tasks, or new versions of waiting ones. Like replan, it checks
 //                                   the machine for a repository the run did not have (--unchecked skips that)
 //  node scripts/conduct.mjs mode    <mode>
-//  node scripts/conduct.mjs lanes   <n> [--per-repo <n>] how many tasks run at once (4, and 3 in one repository)
+//  node scripts/conduct.mjs lanes   <n> [--per-repo <n>] how many tasks run at once, in one repository too unless --per-repo says fewer (4 and 3 at first)
 //  node scripts/conduct.mjs status  [--json | --mermaid]
 //  node scripts/conduct.mjs end     [--halted --reason <text>]
 //  node scripts/conduct.mjs reopen                      go on with a run that was ended
@@ -968,7 +968,7 @@ export const commands = {
     isOpen(s)
     const whole = (v, what) => (/^[1-9]\d?$/.test(v ?? '') ? Number(v) : badCall(`${what}: expected a whole number, 1 to 99`))
     s.lanes = whole(n, 'lanes')
-    s.perRepo = Math.min(s.lanes, o['per-repo'] === undefined ? s.perRepo : whole(o['per-repo'], '--per-repo'))
+    s.perRepo = Math.min(s.lanes, o['per-repo'] === undefined ? s.lanes : whole(o['per-repo'], '--per-repo'))
     emit({ type: 'claim', action: `lanes ${s.lanes}, ${s.perRepo} in one repository`, by: 'conductor' })
     return `${s.lanes} task(s) at once, ${s.perRepo} in one repository`
   }),

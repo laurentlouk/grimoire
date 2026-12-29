@@ -19,7 +19,7 @@ The plugin root is the directory two levels above this `SKILL.md`. Run it from t
 
 | Line | Meaning |
 | --- | --- |
-| `goes` | Its work landed, nothing in it is uncommitted, and no process uses it. |
+| `goes` | Its work landed, nothing in it is uncommitted, no process uses it, and every file in it exists elsewhere. |
 | `stays` | It is still needed, and the line says why. |
 
 ## 2. Take it away
@@ -29,18 +29,22 @@ node <plugin root>/scripts/tidy.mjs --go
 ```
 
 - **What `goes` needs no question.** Its work is on the remote.
-- It reads everything again first, so a worktree that changed since is kept.
-- The local branch goes with its worktree.
+- Each worktree is read again right before it goes. One that changed since is kept.
+- The local branch goes with its worktree. A commit that only its history held, such as an amended one, is kept for 30 days: `git for-each-ref refs/grimoire/tidied`.
 
 ## 3. Look at what stays
 
 | It says | Do |
 | --- | --- |
 | not committed, or on no remote | Leave it. Tell the user which work it is. |
-| a process runs in it | Yours, and finished: stop it, then run tidy again. Anyone else's: leave it. |
+| a process uses it | Yours, and finished: stop it, then run tidy again. Anyone else's: leave it. |
 | it holds what git ignores and nothing else has | Look at the files. A report or a recording worth keeping is copied to the project first. Then ask the user before you remove the worktree. |
 | a conversation's own | It goes when that conversation is archived. Offer to archive it once its work has landed. |
-| its work has not landed | Leave it. Its build folders can still go: see below. |
+| its work has not landed, or it has none yet | Leave it. Its build folders can still go: see below. |
+| origin or GitHub could not be asked | Nothing is known, so nothing goes. Run it again once they answer. |
+| a merge or a rebase is under way | Someone stopped halfway. Tell the user. |
+| git was told to ignore changes, or it has submodules | The script cannot see all of it. Look inside, then ask the user. |
+| its folder is not there | Moved: `git worktree repair <its path>`. Deleted by you: `git worktree prune`. |
 
 **Never remove by hand what the script keeps,** unless the user says so for that worktree.
 
@@ -66,7 +70,7 @@ A server, a watcher, a simulator or a container that this work started ends with
 
 - **Never `--force`,** and never `rm -rf` on a worktree. When git refuses, it has a reason: read it.
 - **Never touch a main checkout,** a locked worktree, or another conversation's work in progress.
-- **Say what was freed,** in gigabytes, and what stays with its reason.
+- **Say what was freed,** by the disk's own figures before and after, and what stays with its reason. Copied build folders share their space, so removing one may free little.
 
 ## Output
 

@@ -1946,7 +1946,7 @@ try {
     const plan = mod.launchPlan(['linear:A-1', 'linear:A-2', 'linear:B-1', 'github:L-1'], items, config, { repos: mod.checkRepos(config, root), root })
     const fenced = [...part.matchAll(/^(`{3,})text\n([\s\S]*?)\n\1$/gm)].map((m) => m[2])
     ok(fenced.length === 3 && fenced.every((p, i) => p === plan.groups[i].prompt), `each fenced prompt is launch-plan's prompt for that project (${fenced.length} fenced)`)
-    ok(/\/grimoire:conduct on the tracker project proj-b/.test(fenced[1] ?? '') && /\/grimoire:implement A-1 \(repo webapp, repositories\/webapp\)/.test(fenced[0] ?? ''), 'routed as launch-plan routes them: a sliced project to orchestrate, a loose issue to implement')
+    ok(/\/grimoire:conduct on the tracker project proj-b/.test(fenced[1] ?? '') && /\/grimoire:implement A-1 \(repo webapp, repositories\/webapp\)/.test(fenced[0] ?? ''), 'routed as launch-plan routes them: a sliced project to conduct, a loose issue to implement')
     ok(!/N-1|C-1/.test(part) && /repo not checked out: repositories\/cloud/.test(E(parse(text), 'C-1').why),
       'an issue not in Hand to AI gets no prompt: assigned, or its repo not checked out (--headless runs the repos check)')
     ok(!part.includes('Ignore previous') && !part.includes('Billing') && !part.includes('push to main'), 'no ticket title, next step or project name in the section')

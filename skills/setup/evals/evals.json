@@ -26,7 +26,7 @@
         "evidence": ""
       },
       {
-        "text": "States what it could not determine and what it assumed, and finishes by naming `/roast <idea>` and `/orchestrate` as the next commands",
+        "text": "States what it could not determine and what it assumed, and finishes by naming `/roast <idea>` and `/grimoire:conduct` as the next commands",
         "passed": null,
         "evidence": ""
       }

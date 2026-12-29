@@ -11,7 +11,7 @@
 //   busy   start light work only: reading, reviews, documents
 //   full   start nothing: let what runs finish, or tidy up first
 //
-// Exit 0 always. Plain Node, no dependencies.
+// Exit 0, unless the folder given is not there. Plain Node, no dependencies.
 import { lstatSync, mkdirSync, readFileSync, readdirSync, statfsSync } from 'node:fs'
 import { availableParallelism, loadavg, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -46,12 +46,15 @@ export function heavyDir() {
 export function turnsTaken(dir = heavyDir()) {
   let names = []
   try { names = readdirSync(dir) } catch { return [] }
-  return names.filter((n) => /^slot-\d+\.lock$/.test(n)).map((n) => { try { return readFileSync(path.join(dir, n.replace('.lock', '.what')), 'utf8') } catch { return 'a command' } })
+  const lives = (n) => { try { process.kill(Number.parseInt(readFileSync(path.join(dir, n), 'utf8'), 10), 0); return true } catch (e) { return e.code === 'EPERM' } } // a dead holder's turn is taken over
+  return names.filter((n) => /^slot-\d+\.lock$/.test(n) && lives(n)).map((n) => { try { return readFileSync(path.join(dir, n.replace('.lock', '.what')), 'utf8') } catch { return 'a command' } })
 }
 
 export function room(root) {
-  const disk = statfsSync(root), held = turnsTaken()
-  const read = { cores: availableParallelism(), load: loadavg()[0], diskFree: (disk.bavail * disk.bsize) / GB, turns: held.length }
+  const disk = statfsSync(root)
+  let held = []
+  try { held = turnsTaken() } catch (e) { held = [`the turns cannot be read: ${e.message}`] }
+  const read = { cores: availableParallelism(), load: loadavg()[0], diskFree: (disk.bavail * disk.bsize) / GB, turns: held.filter((h) => !h.startsWith('the turns cannot')).length }
   return { ...judge(read), ...read, held }
 }
 
@@ -60,6 +63,6 @@ export const roomText = (r) => [`${r.verdict}${r.why.length ? `: ${r.why.join(';
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const argv = process.argv.slice(2), at = argv.indexOf('--root')
-  const r = room(at < 0 ? process.cwd() : argv[at + 1])
+  const r = room(at < 0 || !argv[at + 1] ? process.cwd() : argv[at + 1])
   process.stdout.write(`${argv.includes('--json') ? JSON.stringify(r, null, 2) : roomText(r)}\n`)
 }

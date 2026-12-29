@@ -72,7 +72,7 @@ Then go on with step 2, "Give out the work".
 
 `conduct.mjs next --json` says what to do now: `start`, `land`, `replan`, `ask`. Do all of it, then end your turn.
 
-**Look at the machine first:** `node <plugin root>/scripts/room.mjs`. When it says `busy`, start light work only; when it says `full`, start nothing, and let what runs finish. When it stays `free` and tasks wait for a lane, `conduct.mjs lanes <n>` opens more. The `parallel` skill says how to split work and share the machine.
+**Look at the machine first:** `node <plugin root>/scripts/room.mjs`. When it says `busy`, start light work only; when it says `full`, start nothing, and let what runs finish. When it stays `free` and tasks wait for a lane, `conduct.mjs lanes <n>` opens more (`--per-repo <n>` keeps fewer in one repository). The `parallel` skill says how to split work and share the machine.
 
 For each entry of `start`:
 

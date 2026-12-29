@@ -328,6 +328,9 @@ console.log('lanes')
   p.run('lanes', '6', '--per-repo', '5')
   eq(p.next().start.length, 5, 'and more when the machine has room')
   p.run('lanes', '2')
+  p.run('lanes', '6')
+  eq(p.next().start.length, 6, 'in one repository too, and a lower number does not stick')
+  p.run('lanes', '2')
   eq([p.next().start.length, p.run('lanes', '0').code, p.run('lanes', 'many').code], [2, 2, 2], 'or fewer, and never none')
 }
 

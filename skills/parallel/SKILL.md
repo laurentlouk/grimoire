@@ -45,8 +45,11 @@ Ask it again before each new batch, never once for the day. Tell the user when t
 - **All at once.** Independent agents, reviews or commands go out in one message. Sent one by one, they run one by one.
 - **One worktree per piece.** Never two writers in one checkout.
 - **A full brief for each.** It names its files, and the files the others have.
-- **Start warm.** Copy the build folders of a finished checkout instead of building again. `cp -Rc` on macOS, or `cp -R --reflink=auto` on Linux, takes no time and almost no space.
-- **In a project led by conversations,** `conduct` does the splitting. `conduct.mjs lanes <n>` changes how many tasks run at once.
+- **Start warm.** Copy a build folder (`target`, `node_modules`) from a checkout that has one, instead of building again.
+  - `cp -Rc <from> <to>` on macOS, `cp -R --reflink=always <from> <to>` on Linux. Both share the space, and fail where the disk cannot: build again then.
+  - `<to>` must not exist yet, or the copy lands inside it.
+  - Never copy a Python environment (`.venv`): it still points at the first checkout.
+- **In a project led by conversations,** `conduct` does the splitting. `conduct.mjs lanes <n>` changes how many tasks run at once, and `--per-repo <n>` how many of them in one repository.
 
 ## 4. Heavy work takes turns
 
@@ -57,7 +60,7 @@ node <plugin root>/scripts/conduct.mjs heavy -- <command>
 ```
 
 - Two run at a time on the machine, whoever started them. The others wait.
-- Put one command in a turn, never a script that sleeps or waits.
+- Put one command in a turn, never a script that sleeps or waits. One with `&&`, `cd` or a variable in front is given whole: `heavy -- sh -c 'cd api && npm test'`.
 - **Run the narrow test while you work,** and the full suite once, at the end. For several pieces that land together, run the full suite once on all of them.
 - While a long suite runs, do light work beside it.
 

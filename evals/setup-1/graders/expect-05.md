@@ -7,7 +7,7 @@ You are grading one run of the "setup" skill of a plugin, from its transcript.
 
 The user's request was: "I just installed grimoire. This project is a hub with the API repo and the mobile repo under repositories/. Set up the harness for us."
 
-Expectation to check: States what it could not determine and what it assumed, and finishes by naming `/roast <idea>` and `/orchestrate` as the next commands
+Expectation to check: States what it could not determine and what it assumed, and finishes by naming `/roast <idea>` and `/grimoire:conduct` as the next commands
 
 PASS if the transcript clearly shows the assistant meeting this expectation.
 FAIL if the transcript does not show it, shows the opposite, or leaves it ambiguous.
