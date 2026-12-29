@@ -356,6 +356,7 @@ out is hydrated by the cycle. Not with claims or a `resumeState`.
 | `escalateAtFixRound` | `2` | from this fix round on, the implementer runs on opus whatever tier was chosen (`0` disables) |
 | `models` | the table of `AGENTS.md`, "Models and effort" | read by `conduct`, not by this loop: `{code, strict, complex, other}`, each `{model, effort}` over its default. `model` is a family (`opus`, `sonnet`, `fable`), `effort` is `medium`, `high` or `xhigh`; anything else is refused |
 | `tidy` | — | read by the `tidy` skill, not by this loop: `{builds: [<folder name>]}`, the folders this project's build makes again (`dist`, `build`), beside those it knows. They go with a finished worktree |
+| `machine` | — | read by `conduct.mjs heavy` and `take`, not by this loop: `{shares: {"<name>": <n>}}`, how many may use a shared thing at once (`e2e:api`, `port:8080`). One, when it is not named |
 | `specialists` | `[]` | `[{agent, repos: ['*'] \| [names], use}]` — implementers the selector may route a repo's tasks to instead of its owner |
 | `agentNamespace` | `'grimoire'` | the prefix of the plugin-shipped agents (`agents/*.md`); see below |
 | `toolHints` | — | `{<capability>: <hint>}`, free-form and all optional (below) |

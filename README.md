@@ -124,17 +124,36 @@ flowchart LR
   you([You]) <--> lead["Conductor<br/>this conversation"]
   lead <--> plan[("The plan, in a file")]
   lead -- brief --> a["Conversation A"] & b["Conversation B"] & c["Conversation C"]
-  a & b & c -- "report: a reviewed PR" --> lead
-  lead -- "checks, then merges" --> branch[["Project branch"]]
+  a & b & c -- "small, reviewed PRs" --> branch[["Project branch"]]
+  a & b & c -- report --> lead
+  lead -. "checks each PR, merges it" .-> branch
+  you -. "you can write in any of them" .-> a
   branch -- "one final PR, the full gate" --> main[["main"]]
 ```
 
-- You can open any conversation, talk to it, and change the plan on the way.
+- You can open any conversation, write in it, and change the plan on the way. What you say there reaches the conductor, and the pieces that follow.
 - You choose how often it asks: `step` (each task, each merge), `checkpoint` (the plan, then each slice; the default) or `factory` (never, unless only you can decide).
+- Each conversation opens its own pull requests, small ones: one per issue, and several for a big issue. What waits for that issue waits for the last one.
 - The plan lives in a file, so a new conversation picks up where the last one stopped.
 - It checks the machine before it starts (commit signing, push, your own checks), and says what the plan changes and how long it should take.
 - In `factory` mode, a task that fails three times is planned another way once, before it comes to you.
 - Where no conversation can be started, a background agent takes the piece instead.
+
+**One machine for all of them.** The conductor shares it out, so that as many conversations as possible work at once:
+
+```mermaid
+flowchart LR
+  a["Conversation A<br/>build"] & b["Conversation B<br/>end-to-end tests"] & c["Conversation C<br/>simulator"] --> room{"Room for it?<br/>processor, memory, disk<br/>and what it uses is free"}
+  room -- yes --> run["Runs beside the others"]
+  room -- "not yet" --> wait["Waits, and says for whom"] --> room
+  lead["Conductor"] -- "more or fewer at once,<br/>who goes first" --> room
+  a <-. "we share the same tests" .-> b
+```
+
+- **Heavy commands start when they fit** (`conduct.mjs heavy`), from what they used the last time. Two that use the same thing, such as one repository's end-to-end tests, never overlap.
+- **A simulator, a port or a test account has one holder** (`conduct.mjs take`), and it is given back by itself when someone forgets.
+- **Conversations know who works beside them,** and write to each other before they change what they share.
+- **`conduct.mjs machine`** shows who runs what, who waits for whom, and what would make room.
 
 | The work | Use |
 | --- | --- |

@@ -58,7 +58,7 @@ flowchart TB
 | D23 | The owner sees what the plan changes, and how long it should take, before the first yes. The time is played forward with the run's own lanes and order, from this machine's landed tasks | A yes to a list of titles |
 | D24 | The builder gets `workflows/briefs/implement.md` whole | A second copy of its rules, which would drift |
 | D25 | A run with something to teach launches `crystallize` at its end. A clean one does not | A reminder: the lessons were lost |
-| D12 | Heavy commands take turns, two at a time on a machine, through `conduct.mjs heavy` | Every conversation building at once: tests then fail on time limits |
+| D12 | Heavy commands go through `conduct.mjs heavy`, two at a time on a machine (D30 replaces the count) | Every conversation building at once: tests then fail on time limits |
 | D13 | Code is Opus. Other work is Sonnet, unless it is complex: then it is Opus too. Haiku and Fable are never picked. Effort is `medium`, `high` or `xhigh`, never `low` | Small models to save tokens |
 | D14 | A model is named by its family, never by its version. Claude Code resolves the family to its newest version. Where the host wants an exact id, the conductor takes the newest of the family it is offered | A version in a file: it ages |
 | D15 | A build on a prototype's spec needs the owner's pick. `conduct.mjs init` asks the pick gate's own `judge` | Relying on the hook: it sees workflow launches only |
@@ -68,6 +68,16 @@ flowchart TB
 | D27 | A worktree goes after each landing, by a script that reads each time that its work landed, that nothing is uncommitted, that no process uses it, and that it holds no file nobody else has. Never by force | Once at the end: the disk was full before. By hand: a report kept in a build folder was nearly lost |
 | D28 | The machine is read before more work starts. Light work runs side by side, heavy work takes turns | A fixed number of conversations: seven that built at once made each other's tests fail |
 | D29 | `conduct` takes work of any size: one issue is built where the owner is, a few get a conversation each, a project gets a run with a branch | A path of its own for one skill at a time: the owner had to choose the machinery before the work |
+| D30 | A heavy command starts when the processor, the memory and the disk have room for it beside the others. What it needs is what it used the last time | Two at a time, whatever they are: two small ones leave the machine idle, two big ones fill it |
+| D31 | The processor's idle share decides, never the load average | The load: with three simulators asleep it read 300 on a machine that was 65 % idle, and held work back for nothing |
+| D32 | What only one can use has a name (`e2e:api`, `device:<id>`), and a holder. A hold runs out by itself | Handing out turns by message: each one costs the conductor a turn, and one that forgets blocks the rest |
+| D33 | A small command passes a big one that does not fit yet, for ten minutes, or until the conductor puts the big one first | Strict order: the machine waits half empty. No limit: the big one never runs |
+| D34 | Each conversation knows who works beside it and what they share, and writes to them directly | Everything through the conductor: it is one conversation, and it sleeps between two reports |
+| D35 | The owner may write in any conversation. What changes the plan comes back in the report (`ownerSaid`), and goes into the briefs that follow once the conductor has read the owner's message there. A yes that a step waits for is given to the conductor alone | Taking a yes from a report: a report is a claim |
+| D36 | How many tasks run at once follows the machine (`conduct.mjs machine --apply`), at the conductor's word | Changing by itself at each `next`: the same question would get two answers |
+| D37 | One issue may go out in several small pull requests. The conversation says what is left, and each part is a task | One pull request per issue, whatever its size: a big one is reviewed badly, and holds its files for long. Several under one task: the conductor could not check each at its head |
+| D38 | The conductor merges, never the conversation that built | Each conversation merging its own: two that pass alone can break the branch together, and nobody sees both |
+| D39 | A report only adds parts, at the end of the row. One in the plan is never changed by it. A part that is not needed is named by its id, and the conductor settles it | Taking the new list as the whole truth, or matching it by titles and files: a list cut short lost work, and a title changed by a word was built twice, or before what it needed |
 
 ## The modes
 

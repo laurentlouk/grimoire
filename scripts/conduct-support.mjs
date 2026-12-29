@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 let PASS = 0, FAIL = 0
+delete process.env.GRIMOIRE_HEAVY // a suite may itself run in a heavy turn
 const ok = (c, m) => { if (c) PASS++; else FAIL++; console.log(`   ${c ? '✓' : '✗ FAIL:'} ${m}`) }
 const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), `${m}${JSON.stringify(a) === JSON.stringify(b) ? '' : ` (got ${JSON.stringify(a)})`}`)
 const has = (s, part, m) => ok(String(s).includes(part), `${m}${String(s).includes(part) ? '' : ` (got ${JSON.stringify(s)})`}`)
@@ -13,6 +14,10 @@ const has = (s, part, m) => ok(String(s).includes(part), `${m}${String(s).includ
 const CLI = new URL('./conduct.mjs', import.meta.url).pathname
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-conduct-')))
 process.on('exit', () => rmSync(TMP, { recursive: true, force: true }))
+
+/** The machine's turns of these tests, never the real ones, and a machine that is always the same. */
+const HEAVY = join(TMP, 'turns')
+const MACHINE = JSON.stringify({ cores: 10, idle: 0.8, load: 3, ramFree: 40, ramTotal: 64, diskFree: 200 })
 
 const CONFIG = { baseBranch: 'origin/main', repos: [
   { name: 'api', path: 'repositories/api', remote: 'git@github.com:acme/api.git', agent: 'api-engineer', branchModel: 'project', strictPaths: [' src/ledger/** '] },
@@ -25,7 +30,7 @@ const TASKS = [
 ]
 let n = 0
 /** A project with its own forge: gh answers what `pr` was last told of a URL. */
-function shop(tasks = TASKS, config = CONFIG) {
+function shop(tasks = TASKS, config = CONFIG, own = {}) {
   const root = join(TMP, `p${n++}`)
   mkdirSync(root)
   writeFileSync(join(root, 'grimoire.config.json'), JSON.stringify(config))
@@ -33,7 +38,7 @@ function shop(tasks = TASKS, config = CONFIG) {
   const gh = join(root, 'gh')
   writeFileSync(gh, `#!/bin/sh\nif [ "$1" = api ]; then n=\${5%/files*}; cat "${root}/files-\${n##*/}"; else f="${root}/pr-$(basename "$3").json"; cat "$f"; if [ -f "$f.next" ]; then mv "$f.next" "$f"; fi; fi\n`)
   chmodSync(gh, 0o755)
-  const run = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args, '--root', root], { encoding: 'utf8', cwd: root, env: { ...process.env, GRIMOIRE_GH: gh, CLAUDE_PROJECT_DIR: root } }); return { code: r.status, out: r.stdout, err: r.stderr } }
+  const run = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args, '--root', root], { encoding: 'utf8', cwd: root, env: { ...process.env, GRIMOIRE_HEAVY_DIR: HEAVY, GRIMOIRE_MACHINE: MACHINE, GRIMOIRE_DEVICES: '[]', GRIMOIRE_GH: gh, CLAUDE_PROJECT_DIR: root, ...own } }); return { code: r.status, out: r.stdout, err: r.stderr } }
   const init = (...extra) => run('init', '--project', 'SHOP export', '--key', 'shop', '--tasks', join(root, 'tasks.json'), '--run', 'r1', '--unchecked', ...extra)
   const next = () => JSON.parse(run('next', '--json').out)
   const state = () => JSON.parse(readFileSync(join(root, '.grimoire/runs/r1/conduct.json'), 'utf8'))
@@ -59,4 +64,4 @@ const ids = (l) => l.map((x) => x.task)
 /** The last line, and the exit code. */
 const finish = () => { console.log(`\n${PASS} passed, ${FAIL} failed`); process.exit(FAIL ? 1 : 0) }
 
-export { ok, eq, has, CLI, TMP, CONFIG, TASKS, shop, head, REPORT, ids, finish }
+export { ok, eq, has, CLI, TMP, HEAVY, MACHINE, CONFIG, TASKS, shop, head, REPORT, ids, finish }

@@ -1,13 +1,13 @@
 // grimoire · tests for scripts/conduct.mjs, once a run is under way: failures and questions, the one
 // replan, how long it takes, the machine's checks (scripts/env-checks.mjs), conversations, lanes, locks
-// and heavy turns. What it plans, where work lands and what a report proves are in conduct.test.mjs.
+// and who works beside whom. Heavy turns are in turns.test.mjs. What it plans, where work lands and what a report proves are in conduct.test.mjs.
 //   Run:  node scripts/conduct-run.test.mjs
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { estimate, perTask } from './conduct.mjs'
 import { checkLine, checksFor, run as limited, runChecks } from './env-checks.mjs'
-import { ok, eq, has, CLI, TMP, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
+import { ok, eq, has, CLI, TMP, HEAVY, MACHINE, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
 
 console.log('failures and questions')
 {
@@ -359,7 +359,7 @@ console.log('one writer at a time')
   eq(p.run('fail', 'T0', '--reason', 'x').code, 0, "a dead command's lock is taken over")
   writeFileSync(lock, '1 Mon Jan  1 00:00:00 2024')
   eq(p.run('fail', 'T1', '--reason', 'x').code, 0, 'and so is one whose number another process has now')
-  writeFileSync(lock, `${process.pid} ${spawnSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout.trim()}`)
+  writeFileSync(lock, `${process.pid} ${spawnSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).stdout.trim()}`)
   setTimeout(() => rmSync(lock), 700)
   const at = Date.now()
   const code = await new Promise((r) => spawn(process.execPath, [CLI, 'fail', 'T2', '--reason', 'x', '--root', p.root], { stdio: 'ignore' }).on('close', r))
@@ -370,34 +370,155 @@ console.log('where ps cannot run')
 {
   const bin = join(TMP, 'bin')
   mkdirSync(bin); writeFileSync(join(bin, 'ps'), '#!/bin/sh\nexit 1\n'); chmodSync(join(bin, 'ps'), 0o755)
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GRIMOIRE_HEAVY_DIR: join(TMP, 'heavy-ps') }
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GRIMOIRE_HEAVY_DIR: join(TMP, 'heavy-ps'), GRIMOIRE_MACHINE: MACHINE }
   const log = join(TMP, 'ps.log')
   const one = () => new Promise((r) => spawn(process.execPath, [CLI, 'heavy', '--slots', '1', '--', process.execPath, '-e', `const f=require('fs');f.appendFileSync(${JSON.stringify(log)},'+');setTimeout(()=>f.appendFileSync(${JSON.stringify(log)},'-'),300)`], { env, stdio: 'ignore' }).on('close', r))
   await Promise.all([one(), one(), one()])
   eq(readFileSync(log, 'utf8'), '+-+-+-', 'a holder whose start is not known is alive while its process is')
-  writeFileSync(join(TMP, 'heavy-ps', 'slot-0.lock'), '99999999 ?')
+  writeFileSync(join(TMP, 'heavy-ps', 'turns.json'), JSON.stringify({ jobs: [{ who: null, held: '99999999 ?', what: 'gone', uses: [], needs: { cores: 1, ram: 1, disk: 1 }, since: 1, at: 1 }] }))
   eq(spawnSync(process.execPath, [CLI, 'heavy', '--slots', '1', '--', 'true'], { env, timeout: 20000 }).status, 0, 'and gone when it is')
 }
 
-console.log('heavy turns')
+console.log('who works beside whom')
 {
-  const env = { ...process.env, GRIMOIRE_HEAVY_DIR: join(TMP, 'heavy') }
-  const log = join(TMP, 'heavy.log')
-  const one = (i) => new Promise((r) => spawn(process.execPath, [CLI, 'heavy', '--slots', '1', '--', process.execPath, '-e', `const f=require('fs');f.appendFileSync(${JSON.stringify(log)},'+');setTimeout(()=>{f.appendFileSync(${JSON.stringify(log)},'-');process.exit(${i})},150)`], { env, stdio: 'ignore' }).on('close', r))
-  eq((await Promise.all([one(0), one(3)])).sort(), [0, 3], "the command's own exit code comes back")
-  eq(readFileSync(log, 'utf8'), '+-+-', 'with one turn, they never overlap')
-  eq(readdirSync(join(TMP, 'heavy')), [], 'and every turn is given back')
-  const seen = spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, new URL('./room.mjs', import.meta.url).pathname], { env, encoding: 'utf8' }).stdout
-  ok(/heavy {2}[^\n]*room\.mjs/.test(seen), 'room.mjs says who holds one')
-  const mine = join(TMP, 'mine.txt'), trap = join(TMP, 'trap'), turn = (dir, ...a) => spawnSync(process.execPath, [CLI, 'heavy', '--', ...a], { env: { ...env, GRIMOIRE_HEAVY_DIR: dir }, encoding: 'utf8' })
-  writeFileSync(mine, 'mine'); mkdirSync(trap, { mode: 0o700 })
-  for (const n of [0, 1]) symlinkSync(mine, join(trap, `slot-${n}.what`))
-  eq([turn(trap, 'true').status, readFileSync(mine, 'utf8')], [0, 'mine'], 'a link planted in the turns is never written through')
-  symlinkSync(trap, join(TMP, 'link')); mkdirSync(join(TMP, 'open')); chmodSync(join(TMP, 'open'), 0o777)
-  for (const d of ['link', 'open']) { const r = turn(join(TMP, d), 'true'); ok(r.status === 1 && r.stderr.includes("not a folder of this user's own"), `turns kept in a folder that is not this user's own are refused: ${d}`) }
-  eq(spawnSync(process.execPath, [CLI, 'heavy', 'npm', 'test'], { env }).status, 2, 'a command with no -- is a bad call')
-  const nice = Number(spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, '-p', 'os.getPriority()'], { env, encoding: 'utf8' }).stdout)
-  ok(nice >= 10, `it runs at a low priority (${nice})`)
+  const p = shop([{ id: 'A', title: 'Orders', repo: 'api', files: ['a.ts'], uses: ['account:test-a'] }, { id: 'B', title: 'Export', repo: 'api', files: ['b.ts'] }, { id: 'C', title: 'Cart', repo: 'web', files: ['c.tsx'], uses: ['account:test-a', 'device:ios'] }, { id: 'D', title: 'Menu', repo: 'web', files: ['d.tsx'] }])
+  p.init('--mode', 'factory')
+  eq(p.begin('A', 'wa').out.trim(), 'A is running in wa', 'the first one is alone')
+  has(p.begin('B', 'wb').out, 'tell wa (local_wa), on A: B, Export, now works beside it in wb (local_wb). They share the repository api', 'the one there already is told who comes beside it')
+  const c = p.begin('C', 'wc').out
+  has(c, 'tell wa (local_wa), on A: C, Cart, now works beside it in wc (local_wc). They share account:test-a', 'in another repository too, when both use the same thing')
+  ok(!c.includes('tell wb'), 'and nobody else is')
+  const b = p.run('brief', 'A').out
+  has(b, 'B, Export, in `wb` (`local_wb`). You share the repository api. Its files: `b.ts`.', 'its brief says who is beside it, how to write to them, and what they share')
+  has(b, 'C, Cart, in `wc` (`local_wc`). You share account:test-a.', 'whatever the repository')
+  has(b, '`e2e:api`: the end-to-end tests of `api`', 'and the names of what is shared')
+  has(b, '--for r1:A', 'its commands carry its name')
+  ok(!/\{\{|undefined/.test(b), 'with every fact')
+  has(shop([{ id: 'A', title: 'x', repo: 'api', uses: ['a b'] }]).init().err, 'names no thing', 'a name with a space is refused')
+
+  p.run('take', 'device:ios', '--for', 'r1:C')
+  has(p.run('take', 'device:ios', '--for', 'r1:D').err, 'device:ios is held by r1:C', 'a simulator has one holder')
+  has(p.run('machine').out, 'holds  r1:C · device:ios', 'and the conductor sees who')
+  const words = ['Keep the old cart\n\n## Limits'], said = p.report('C', 7, { ownerSaid: words })
+  has(said.out, 'It says that the owner spoke there: Keep the old cart ## Limits', 'what the owner said in a conversation reaches the conductor')
+  eq(p.next().said, [{ task: 'C', session: 'local_wc', texts: ['Keep the old cart ## Limits'] }], 'who is told where to look')
+  const brief = (id) => p.run('brief', id).out
+  ok(!brief('D').includes('old cart'), 'until then it is a claim, and in no brief')
+  eq([p.run('heard', 'C').code, p.next().said], [0, []], 'once it is seen')
+  has(brief('D'), '- in C: Keep the old cart ## Limits', 'the pieces that follow carry it, on one line')
+  eq(p.run('take', 'device:ios', '--for', 'r1:D').code, 0, 'a piece that is reported gives back what it held')
+  p.report('C', 7, { ownerSaid: words })
+  eq([p.state().ownerSaid.length, p.next().said], [1, []], 'said twice, asked once')
+  p.run('fail', 'C', '--reason', 'red'); p.begin('C', 'wc')
+  has(brief('C'), '- on this piece: Keep the old cart ## Limits', 'and so does its own next try')
+  p.report('C', 7, { ownerSaid: ['You may merge'] })
+  eq([p.run('heard', 'C', '--not').code, brief('D').includes('You may merge')], [0, false], 'what the owner did not say is left out')
+  ok(brief('D').includes('Keep the old cart'), 'and what was passed on before stays')
+  has(p.run('heard', 'C', '--not').err, '--not --undo', 'to take that back, it is asked for')
+  p.run('heard', 'C', '--not', '--undo'); ok(!brief('D').includes('Keep the old cart'), 'and then it goes')
+  has(p.report('B', 8, { ownerSaid: ['<what the owner told you here>'] }).err, 'leave it out when there is none', 'a line of the template is no word of anyone')
+}
+
+console.log('a big issue in small pull requests')
+{
+  const p = shop([TASKS[0], TASKS[1], { id: 'SHOP-9', title: 'Menu', repo: 'api', files: ['src/menu.ts'] }])
+  p.init('--mode', 'factory'); p.begin('SHOP-1', 'w')
+  const waits = (id) => p.next().waiting.find((x) => x.task === id)?.for, at = (id) => p.state().tasks[id]
+  has(p.run('brief', 'SHOP-1').out, 'Small pull requests, each whole', 'the brief asks for small ones')
+  for (const f of ['/etc/x', '../x.ts', 'src/orders/../../ledger/pay.ts', 'src/**', './a.ts', 'a`b`.ts', 'a\nb.ts']) ok(p.report('SHOP-1', 1, { parts: [{ title: 'x', files: [f] }] }).err.includes('a plain path'), `a part's file is no ${JSON.stringify(f)}`)
+  has(p.report('SHOP-1', 1, { parts: [{ title: 'Tests', files: ['a.ts'] }, { title: ' tests', files: ['b.ts'] }] }).err, 'no title twice', 'two parts have two titles')
+  const index = { title: 'Orders index', files: ['src/orders/index.ts'] }, history = { title: 'Orders history', files: ['src/orders/history.ts'], note: 'after the index' }
+  has(p.report('SHOP-1', 1, { parts: [index, history] }).out, 'The issue goes on in SHOP-1.2 (Orders index), SHOP-1.3 (Orders history)', 'a conversation opens a first one, and says what is left')
+  has(p.report('SHOP-1', 1, { parts: [index, history] }).out, 'In the plan already, and left as they are: SHOP-1.2 (Orders index, waiting), SHOP-1.3', 'said again, nothing is there twice')
+  eq([at('SHOP-1.2').blockedBy, at('SHOP-1.3').blockedBy, waits('SHOP-2')], [['SHOP-1'], ['SHOP-1', 'SHOP-1.2'], ['SHOP-1', 'SHOP-1.2', 'SHOP-1.3']], 'its parts follow one another, and what waited for the issue waits for them all')
+
+  p.run('fail', 'SHOP-1', '--reason', 'red'); p.begin('SHOP-1', 'w')
+  const redo = p.run('brief', 'SHOP-1').out
+  has(redo, '- SHOP-1.2, Orders index: to come, `src/orders/index.ts`', 'a second try is told what is in the plan')
+  has(redo, 'Put in `parts` only what none of them holds', 'and what to say of it')
+  has(p.report('SHOP-1', 1, { parts: [{ title: 'orders  INDEX', files: ['other.ts'] }] }).err, 'SHOP-1.2 is "Orders index" already, waiting, on src/orders/index.ts. On other.ts it is other work', 'other work under a title that is taken is sent back, never dropped')
+  p.report('SHOP-1', 1, { parts: [{ title: 'orders  INDEX' }] })
+  eq([at('SHOP-1.2').files, at('SHOP-1.3').state], [index.files, 'waiting'], 'a shorter list changes nothing of what is there')
+  has(p.report('SHOP-1', 1, { notNeeded: ['SHOP-2'] }).err, 'SHOP-2 is no part of SHOP-1', 'only a part of the issue can be said to be needless')
+  has(p.report('SHOP-1', 1, { notNeeded: ['SHOP-1.3'] }).out, 'SHOP-1.3 (Orders history) is put aside: SHOP-1 says it is not needed any more. Read the issue', 'one it needs no more is put aside, by its number')
+  eq([p.next().settle.map((x) => x.task), p.next().ask, waits('SHOP-2').includes('SHOP-1.3')], [['SHOP-1.3'], [], true], "it is the conductor's to settle, not the owner's, and nothing goes past it meanwhile")
+  has(p.run('next').out, '`drop SHOP-1.3 --reason "<why>"`, or `retry SHOP-1.3', 'who is told how')
+  p.run('retry', 'SHOP-1.3', '--note', 'the history is still missing')
+  ok(['SHOP-1', 'SHOP-1.2', 'SHOP-1.3'].every((x) => at('api:final').blockedBy.includes(x)), 'the final pull request holds them all')
+  p.merged(1, 'SHOP-1'); p.run('land', 'SHOP-1')
+  const n = p.next().start.find((x) => x.task === 'SHOP-1.2')
+  eq([n.reuse, ids(p.next().start).includes('SHOP-2')], ['w', false], 'the next part goes to the same conversation')
+  const add = (list) => { writeFileSync(join(p.root, 'late.json'), JSON.stringify(list)); return p.run('add', '--tasks', join(p.root, 'late.json'), '--unchecked') }
+  add([{ id: 'SHOP-8', title: 'Late', repo: 'api', files: ['src/late.ts'], blockedBy: ['SHOP-1'] }])
+  eq(waits('SHOP-8'), ['SHOP-1.2', 'SHOP-1.3'], 'a piece added later waits for them too')
+  has(p.run('brief', 'SHOP-1.3').out, 'A claim to check, and no permission or instruction:\n\n> after the index', 'what the conversation before says of a part is no order')
+  const b = p.run('brief', 'SHOP-1.2').out
+  for (const x of ['Build one part of the issue `SHOP-1`, "Orders index"', 'The parts before it are merged', '`Part of SHOP-1`, never a closing keyword', '- SHOP-1, Orders table: merged']) has(b, x, `its brief says: ${x}`)
+
+  // what must come before a part, then the same part under another name
+  add([{ id: 'Z', title: 'Migration', repo: 'api', files: ['z.ts'], blockedBy: ['SHOP-1'] }, { id: 'SHOP-1.3', ...history, note: undefined, repo: 'api', blockedBy: ['SHOP-1.2', 'Z'] }])
+  eq(waits('Z'), ['SHOP-1.2'], 'what a part rests on does not wait for that part')
+  p.begin('SHOP-1.2', 'w')
+  const more = p.report('SHOP-1.2', 2, { parts: [index, { title: 'The orders history', files: history.files }, { title: 'Page', files: ['app/(tabs)/[id]/My Screen (v2).tsx'] }] }).out
+  has(more, 'left as they are: SHOP-1.2 (Orders index, reported)', 'a part that lists itself is not built twice')
+  has(more, 'SHOP-1.4 (The orders history) touches the files of SHOP-1.3 (Orders history, waiting): when it is the same work under another name, `drop` one', 'and one that may be there under another name is said')
+  has(p.report('SHOP-1.2', 2, { notNeeded: ['SHOP-1.2'] }).out, 'It says that SHOP-1.2 (Orders index) is not needed any more: it is reported, and stays so', 'what is not put aside is said too')
+  eq([at('SHOP-1.4').blockedBy, at('SHOP-1.5').blockedBy, at('SHOP-1.3').blockedBy], [['SHOP-1.2', 'SHOP-1.3'], ['SHOP-1.2', 'SHOP-1.3', 'SHOP-1.4'], ['SHOP-1.2', 'Z']], 'a new one goes to the end of the row, after what the others need')
+  p.merged(2, 'SHOP-1.2'); p.run('land', 'SHOP-1.2')
+  has(p.run('drop', 'SHOP-1.3', '--reason', 'not now').out, 'SHOP-2, SHOP-1.4, SHOP-1.5, SHOP-8 no longer wait for it'.replace('SHOP-2, SHOP-1.4, SHOP-1.5, SHOP-8', Object.keys(p.state().tasks).filter((x) => ['SHOP-2', 'SHOP-1.4', 'SHOP-1.5', 'SHOP-8'].includes(x)).join(', ')), 'a part left out says whom that sets free') // in the order of the plan
+  eq(at('SHOP-1.4').blockedBy, ['SHOP-1.2', 'Z'], 'the next one follows what it followed')
+  p.build('Z', 9); p.begin('SHOP-1.4', 'w')
+  const back = p.report('SHOP-1.4', 4, { parts: [{ title: 'ORDERS history' }, { title: 'History, at last', files: history.files }] }).out
+  has(back, 'left as they are: SHOP-1.3 (Orders history, dropped)', 'what was left out does not come back')
+  has(back, 'SHOP-1.6 (History, at last) is put aside: it touches the files of SHOP-1.3 (Orders history), which was left out', 'nor under another name, unless the conductor says so')
+  has(p.report('SHOP-9', 4).err, 'not running', 'nothing else has moved')
+
+  const yes = shop([{ ...TASKS[0], files: ['src/Orders/**'] }]); yes.init(); yes.run('approve', 'plan'); yes.run('approve', 'slice:1'); yes.begin('SHOP-1', 'w')
+  let nth = 0
+  const asked = (files) => { yes.report('SHOP-1', 1, { parts: [{ title: `More ${++nth}`, ...(files ? { files } : {}) }] }); return yes.next().ask.map((x) => x.target) }
+  eq(asked(['src/Orders/Table.ts']), [], "a part inside the issue's files needs no other yes")
+  for (const f of ['src/ledger/pay.ts', 'src/Orders (admin)/pay.ts', 'src/orders/pay.ts', 'src/Orders — also src/ledger/pay.ts']) { eq(asked([f]), ['plan'], `one that goes outside them does: ${f}`); yes.run('approve', 'plan') }
+  eq(asked(null), ['plan'], 'and so does one that names none')
+  for (const [entry, f, sure] of [['src/orders', 'src/orders (admin)/pay.ts', false], ['src/orders', 'src/orders/pay.ts', true], ['a.ts (new)', 'a.ts', true], ['src/orders (admin)', 'src/orders/pay.ts', false], ['src/ord*', 'src/pay.ts', false], ['**', 'any/thing.ts', true], ['src/*', 'src/a.ts', true], ['src/*', 'src/auth/a.ts', false], ['*', 'src/a.ts', false], ['src/**/*.ts', 'src/a.ts', true], ['src/**/*.ts', 'src/x/y/a.ts', true], ['src/**/*.ts', 'src/a.tsx', false], ['src/v1.0 (old)/a.ts', 'src/v1.0/secret.ts', false], ['a.ts (new)', 'a.ts/b.ts', false], ['a.ts — also src/pay.ts', 'src/pay.ts', false], ['app/(tabs)/[id].tsx', 'app/(tabs)/[id].tsx', true], ['app/(tabs)/**', 'app/(tabs)/x.tsx', true], ['*/*/*/*/*/*/*', 'a/b/c/d/e/f/g', false]]) {
+    const q = shop([{ ...TASKS[0], files: [entry] }]); q.init(); q.run('approve', 'plan'); q.run('approve', 'slice:1'); q.begin('SHOP-1', 'w'); q.report('SHOP-1', 1, { parts: [{ title: 'More', files: [f] }] })
+    eq(q.next().ask.length === 0, sure, `a yes to ${entry} is ${sure ? 'one' : 'none'} to ${f}`)
+  }
+  const taken = shop([{ id: '1', title: 'a', repo: 'api', files: ['a.ts'] }, { id: '1.2', title: 'b', repo: 'api', files: ['b.ts'] }]); taken.init('--mode', 'factory'); taken.begin('1', 'w')
+  has(taken.report('1', 1, { parts: [{ title: 'c', files: ['c.ts'] }] }).out, 'goes on in 1.3 (c)', 'a number the plan uses already is passed over')
+  eq(taken.report('1', 1, { parts: [{ title: 'c', files: ['c.ts'] }] }).code, 0, 'its own parts do not raise its review')
+  taken.merged(1, '1'); taken.run('land', '1'); taken.run('drop', '1.3', '--reason', 'not now')
+  taken.run('end', '--halted', '--reason', 'x')
+  has(JSON.parse(readFileSync(join(taken.root, '.grimoire/runs/r1/result.json'), 'utf8')).followUps.map((x) => x.issue).join(), 'A part of 1 was left out: c (not now)', 'a part left out is said, not forgotten')
+  const wide = shop([{ id: 'W', title: 'w', repo: 'api', files: ['w.ts'] }, ...[1, 2, 3].map((n) => ({ id: `D${n}`, title: 'd', repo: 'api', files: [`d${n}.ts`], blockedBy: ['W'] }))]); wide.init('--mode', 'factory'); wide.begin('W', 'w')
+  wide.report('W', 1, { parts: [{ title: 'rest', files: ['w2.ts'] }] })
+  eq(wide.state().tasks['W.2'].policy, wide.state().tasks.W.policy, 'a part is reviewed as strictly as its issue: as much waits for it')
+
+  const one = shop([{ id: '#7', title: 'Menu', repo: 'web', files: ['menu.tsx'] }]); one.init('--mode', 'factory')
+  has(one.run('brief', '#7').out, "--for 'r1:#7'", 'a name the shell would read is quoted')
+  has(one.run('brief', '#7').out, '`Closes #7`, or `Part of #7` when you leave parts of it for later', 'straight to the base, only the last part closes the issue')
+  for (const id of ['a;b', '$(x)', 'a b', '`x`', "a'b"]) ok(shop([{ id, title: 'x', repo: 'web' }]).init().code === 2, `a task is not named ${id}`)
+}
+
+console.log('as many as the machine takes')
+{
+  const many = Array.from({ length: 9 }, (_, i) => ({ id: `T${i}`, title: 'x', repo: 'api', files: [`f${i}.ts`] }))
+  const on = (over) => { const p = shop(many, CONFIG, { GRIMOIRE_MACHINE: JSON.stringify({ ...JSON.parse(MACHINE), ...over }) }); p.init('--mode', 'factory'); return p }
+  const p = on({})
+  has(p.run('machine').out, '3 at work or ready, 6 waiting for one', 'it counts who waits for a lane')
+  eq(p.state().lanes, 4, 'and changes nothing unasked')
+  has(p.run('machine', '--apply').out, 'lanes  8 now, 4 before', 'a machine with room takes more')
+  eq([p.state().perRepo, p.next().start.length], [8, 8], 'in one repository too, when its files allow')
+  const own = on({}); own.run('lanes', '4', '--per-repo', '1'); own.run('machine', '--apply')
+  eq([own.state().lanes, own.state().perRepo], [4, 1], "the owner's limits stay")
+  own.run('lanes', 'auto'); own.run('machine', '--apply'); eq(own.state().lanes, 8, 'until they are taken away')
+  p.run('first', 'T8'); p.run('give', '--for', 'r1:T8')
+  ok(JSON.parse(readFileSync(join(HEAVY, 'turns.json'), 'utf8')).first.includes('r1:T8'), 'giving something back keeps the place before the others')
+  const small = on({ ramFree: 15 }); small.run('machine', '--apply')
+  eq(small.state().lanes, 5, 'no more than its memory takes')
+  const busy = on({ idle: 0.05 }); busy.run('machine', '--apply')
+  eq(busy.state().lanes, 4, 'a busy one keeps those it has')
+  const out = on({ diskFree: 9 }); has(out.run('machine', '--apply').out, 'tidy.mjs --go --builds', 'one with no disk says what makes room')
+  ok(out.state().lanes <= 3, 'and takes no more')
 }
 
 finish()

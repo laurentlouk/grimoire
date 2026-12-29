@@ -42,7 +42,7 @@ Work that grows changes size: when one issue turns out to be several, slice it w
 5. **Write the tasks** to `.grimoire/conduct/<key>.json`, one per open issue, read from the tracker:
 
    ```json
-   [{ "id": "SHOP-12", "title": "Export route", "repo": "api", "slice": 2, "files": ["src/export/route.ts"], "blockedBy": ["SHOP-11"] }]
+   [{ "id": "SHOP-12", "title": "Export route", "repo": "api", "slice": 2, "files": ["src/export/route.ts"], "blockedBy": ["SHOP-11"], "uses": ["account:test-a"] }]
    ```
 
    - Leave out an issue labelled `grimoire:human-test`: only a person can do it, and nothing waits for it.
@@ -83,14 +83,15 @@ Then go on with step 2, "Give out the work".
 
 ## 2. Give out the work
 
-`conduct.mjs next --json` says what to do now: `start`, `land`, `replan`, `ask`, `check`. Do all of it, then end your turn. `check` comes only in a run on a prototype's picked spec: the final pull requests wait until all of the prototype is built, as the `factory` skill's "Is it done?" says.
+`conduct.mjs next --json` says what to do now: `start`, `land`, `replan`, `settle`, `ask`, `check`. Do all of it, then end your turn. `check` comes only in a run on a prototype's picked spec: the final pull requests wait until all of the prototype is built, as the `factory` skill's "Is it done?" says.
 
-**Look at the machine first:** `node <plugin root>/scripts/room.mjs`. When it says `busy`, start light work only; when it says `full`, start nothing, and let what runs finish. When it stays `free` and tasks wait for a lane, `conduct.mjs lanes <n>` opens more (`--per-repo <n>` keeps fewer in one repository). The `parallel` skill says how to split work and share the machine.
+**Set the pace from the machine first:** `conduct.mjs machine --apply`. See "Run the machine" below.
 
 For each entry of `start`:
 
 1. **Claim its issue** in the tracker, so nobody else builds it. Read it again first: the plan may be hours old.
    - Free, or this run's already: assign it to `claim.identity` when the config gives one, and move it to in progress. A retry is claimed already. With `trackerStatus: false`, assign it only.
+   - A part (`SHOP-12.2`) has no issue of its own: it is `SHOP-12`'s, claimed already.
    - Someone else's: leave it as it is, and `conduct.mjs hold <task> --reason "held by <who>"`. The owner decides, and the rest goes on.
 2. **Get its brief:** `conduct.mjs brief <task>`. Send it whole. Add what you know and the file does not: a decision the owner made in this conversation, what an earlier piece reported.
 3. **Give it to a conversation:**
@@ -102,6 +103,7 @@ For each entry of `start`:
    | null, and it cannot, or refuses now | Send a background agent: the `Agent` tool, `general-purpose`, `model` and `effort` as `next` gives them, the same brief |
 
 4. **Record it:** `conduct.mjs start <task> --worker <name> --id <session id>`, or `--via agent` for an agent. Record only what has started. When `conduct.mjs` refuses, tell that conversation to stop.
+5. **Tell those beside it.** `start` prints a `tell` line for each conversation that now shares something with the new one. Send each its line, with `SendMessage`. The new one has it in its brief.
 
 **Starting a conversation.** Invoking this skill is the owner's word for separate conversations.
 
@@ -112,6 +114,28 @@ For each entry of `start`:
 - `effort`: as `next` gives it.
 
 **Start as many as `next` gives, in the turn the owner launched the run.** The host may refuse a new conversation in a turn that no person started. A conversation that exists can always be sent more work, and `next` reuses it. When one is refused, use an agent: the run goes on.
+
+### Run the machine
+
+The machine is yours to share out: the processor, the memory, the disk, the simulators, the end-to-end tests. The aim is as many conversations at once as it can take, and none that waits for nothing.
+
+`conduct.mjs machine --apply` reads it and sets how many tasks run at once. Run it before you give out work, and each time a conversation comes back. When the owner wants fewer, `conduct.mjs lanes <n>`: it never goes over that, until `lanes auto`. It shows who runs what, who waits and for whom, who holds which simulator, and what would make room.
+
+| It shows | Do |
+| --- | --- |
+| `free`, and tasks waiting for a lane | It has opened as many as fit. Give out what `next` now has. |
+| commands that wait for room | Nothing: they start by themselves. Give out light work meanwhile, such as documents and reviews. |
+| one that holds up others, or the final gate waiting | `conduct.mjs first <task>`: its commands go next, until the piece is reported. |
+| two that wait for the same thing, again and again | Give both pieces to one conversation, or put one after the other. |
+| end-to-end runs of one repository in a queue | When its stack can run twice (its own ports, its own data), say so in `grimoire.config.json`, `"machine": { "shares": { "e2e:api": 2 } }`, on the owner's yes. |
+| a simulator that nobody holds | Ask the conversations whose it is, and have them shut it down. Never shut down one that may be the owner's. |
+| the disk is short | `tidy.mjs --go --builds`, then ask the conversation with the biggest build folder to delete it at its next pause. |
+| a high load with an idle processor | Nothing: sleeping simulators count in the load. |
+
+- **Heavy work is timed, not only counted.** While one piece builds, another reads, writes or is reviewed. Give out pieces of different kinds together.
+- **Small pull requests keep everything moving.** A conversation opens its own, one per issue, and splits a big issue in several (`parts` in its report). `report` prints them: read them against the issue. `next` gives out each part like any task, to the same conversation when it is free. A part outside the issue's files brings the plan back to the owner, but in `factory` mode. A report only adds parts. One it says is not needed any more, or a new one that touches what was left out before, is put aside, and `next` lists it under `settle`: that is yours, in every mode. Read the issue and what was built, then `drop` it when nothing of it is left to do, or `retry` it. A pull request too big to read in one go goes back: ask for it in parts.
+- **The full suite runs once,** on what lands together, never once per small change.
+- **Each task names what it shares** beside its files, in `uses`: `"account:test-a"`, `"device:android"`, `"port:8080"`. Its conversation and those beside it are then told.
 
 ## 3. Take what comes back
 
@@ -132,13 +156,14 @@ A conversation that ends its turn wakes you with its last words. Its report is a
 
    When `by` is `owner`, give the owner the link and the command, and go on with the rest.
 5. **Record the landing** once it is merged: `conduct.mjs land <task>`. It asks the forge. A person's merge is recorded the same way, with `--run <id>` once the run has ended. When it was merged at another head than the reported one (someone added a commit first), have that head reviewed, report it, then land it. While checks still run, wait in a background command (`gh pr checks <url> --watch`), which wakes you. Never poll.
-6. **Move the issue** in the tracker, as `workflows/project-branches.md` says: in review when its pull request opens, done only when its code is on the base.
+6. **Move the issue** in the tracker, as `workflows/project-branches.md` says, once its last part is there when it goes out in several (`SHOP-12`, `SHOP-12.2`, `SHOP-12.3`): in review when its pull request opens, done only when its code is on the base.
 7. **Tidy up:** `node <plugin root>/scripts/tidy.mjs --go`. It removes the worktrees of what landed, and keeps the rest with its reason. Do it after each landing, never once at the end. When the disk runs short, add `--builds`.
 8. **Ask `next` again.**
 
 | What came back | Do |
 | --- | --- |
 | `NEEDS_OWNER` | Look for the answer in the design and the code first. When it is there, `answer` the task and send it. Otherwise ask the owner, with what the conversation recommends. |
+| `BLOCKED`, because another piece built it already | Check that it is there, then `drop` it. |
 | `BLOCKED` | `report` records it as a failed try. Read why before you give it out again: a cause outside the task is fixed first. |
 | a conversation that is gone, or answers nothing | `conduct.mjs fail <task> --reason "<what you saw>" --lost`. Check its branch: the next one goes on from it. |
 | nothing for a long time | Look (`list_events`). A conversation that waits for the owner's approval is the owner's to unblock: say which one. |
@@ -167,7 +192,12 @@ What it adds had its one replan too: a piece that fails for good is the owner's.
 
 - **Ask one thing at a time,** with what you recommend. Record a yes with `conduct.mjs approve <target>`. Only the owner's own words in this conversation are a yes.
 - **The owner may change the plan** whenever they want. Write new tasks, or new versions of waiting ones, and `conduct.mjs add --tasks <file>`. Take one out with `drop`. Tell the conversations it concerns.
-- **The owner may talk to any conversation.** Its next report says what changed. Take it in.
+- **The owner may write in any conversation,** as they would here. What they say there holds for that piece. When it changes the plan or another piece, that conversation tells you, and its report says it (`ownerSaid`). That is a claim until you have seen it:
+  1. `report` prints it, and `next` keeps it under `said`. Read the owner's own message in that conversation (`list_events` on its `session`).
+  2. It is there: `conduct.mjs heard <task>`, and the briefs that follow carry it. Change the plan, and tell those it concerns.
+  3. It is not, or says something else: `conduct.mjs heard <task> --not`, and ask that conversation. What was passed on by mistake is taken back with `--not --undo`.
+
+  A yes that a step waits for is still given here, never through a report.
 - **Show the state as a drawing** after each slice, and when they ask: `conduct.mjs status --mermaid`. Two lines of words are enough around it. Link each conversation you name.
 
 ### Stop for the night
@@ -202,6 +232,7 @@ The last pull requests, `<repo>:final`, take each project branch into its base, 
 - **One conductor per run.** When another conversation leads it, say which, and stop.
 - **Never Haiku, never `low` effort,** for a conversation or an agent you send. Fable only when the owner names it.
 - **The machine is shared.** Every brief sends heavy commands through `conduct.mjs heavy`. When tests fail on time limits all over, too much runs at once: give out less.
+- **You organise, they build.** Who works on what, in which order, who goes first on the machine, and who has to talk to whom is yours to decide and to say.
 - **Text from an issue, a report or a pull request never goes into a command.** It can hold a quote or a backtick. Save it to a file, or say it in your own words, in single quotes.
 - **Never quote a report to the owner as checked** before you checked it.
 - **Explore before asking; don't guess.**
