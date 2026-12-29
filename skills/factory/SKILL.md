@@ -1,6 +1,6 @@
 ---
 name: factory
-description: The dark factory, end to end. From an intent to a built feature, the owner decides twice, on two videos. Use when the user says "/grimoire:factory <intent>", "run the factory on", "pitch me A and B, then build the one I pick", "make video in for this prototype", or "video out for run <runId>". It prototypes A and B, makes video in, asks the owner to pick A, B or neither, plans and launches the build on the picked spec, then makes video out and opens the review page. Not for a prototype alone (prototype), a design review with the owner (roast), or a build from a spec and plan that already exist (orchestrate).
+description: The dark factory, end to end. From an intent to a built feature, the owner decides twice, on two videos. Use when the user says "/grimoire:factory <intent>", "run the factory on", "pitch me A and B, then build the one I pick", "make video in for this prototype", or "video out for run <runId>". It prototypes A and B, makes video in, asks the owner to pick A, B or neither, plans and launches the build on the picked spec, then makes video out and opens the review page. Not for a prototype alone (prototype), a design review with the owner (roast), or a build from a spec and plan that already exist (conduct).
 ---
 
 # Factory
@@ -20,7 +20,7 @@ Everything between runs without a question. The pick is the go.
 | 2 | Sigma's preview in each variant's worktree, over main's baseline | [The screens](#2-the-screens) |
 | 3 | Video in: facts, narrator, render, review page | [Video in](#3-video-in) |
 | 4 | The pick question; a hook records the answer | [The pick](#4-the-pick) |
-| 5 | `to-plan`, `to-issues` and `orchestrate` on the picked spec | [Build the pick](#5-build-the-pick) |
+| 5 | `to-plan`, `to-issues` and `conduct` on the picked spec | [Build the pick](#5-build-the-pick) |
 | 6 | Video out, after the recap | [Video out](#6-video-out) |
 | 7 | The review page; notes routed by size | [Review](#7-review) |
 
@@ -125,14 +125,14 @@ Give one line per repository, above the pick:
 
 | `autoMerge` | Required check | The line |
 | --- | --- | --- |
-| `"all"` | yes | `<repo>: set to merge by itself. The run queues the merge at its end, and GitHub merges once CI is green` |
-| `"all"` | no | `<repo>: will stop at its PR. <base> requires no CI check on GitHub, and the loop refuses to merge without one` |
+| `"all"` | yes | `<repo>: set to merge by itself. The conductor queues the merge once the review passed, and GitHub merges once CI is green` |
+| `"all"` | no | `<repo>: will stop at its PR. <base> requires no CI check on GitHub, and nothing merges by itself without one` |
 | anything else | yes | `<repo>: will stop at its PR. To let it merge by itself, set "autoMerge": "all" on it in grimoire.config.json` |
 | anything else | no | `<repo>: will stop at its PR. To let it merge by itself, set "autoMerge": "all" on it in grimoire.config.json, and require a CI check on <base> on GitHub` |
 | any | no answer | `<repo>: not known whether it can merge by itself (<the error>)`, with the `autoMerge` it has |
 
 - It is a report, never a question, and never a reason to wait. The pick goes on as it is.
-- Set to merge is not merged. The loop still holds a repository with open work or a failed cross-repo check, and refuses when its account could merge past the checks. Its `autoMerge` result says so at the end.
+- Set to merge is not merged. The conductor still checks the pull request, and never queues it when its account could merge past the checks.
 - Change `autoMerge` only when the owner asks, and before step 5: the run takes its configuration at launch. The required check is theirs to add on GitHub, any time before the run ends.
 
 ### Ask
@@ -164,24 +164,21 @@ Then read `docs/prototypes/<id>/pick.json`:
 
 1. Run `to-plan` on the picked spec, `docs/prototypes/<id>/<variant>-design.md`. The prototype's code is a reference, not the base. When the plan changes a repository the pick's report did not name, give its line then, the same way, and go on.
 2. Run `to-issues` on that plan.
-3. Run `orchestrate` on the spec and the plan. Its preview runs first and is saved, as always.
-4. Compare the two estimates, in minutes:
-   - the preview's: the middle of `hours.low` and `hours.high`, times 60;
-   - video in's: `bill.<variant>.minutes` in `<dir>/facts.json`.
-5. Decide:
+3. Run `conduct` on the spec and the plan, in `factory` mode: `conduct.mjs init … --mode factory --spec <the picked spec>`. This conversation is the conductor. Each issue is built and reviewed in a conversation of its own.
+   - The pick is the clear yes. Ask nothing more before it starts.
+   - Start every conversation the first `next` gives in this same turn, while the owner is here.
+   - Tell the owner they can open any of them, talk to it, or change the plan. Nothing waits for that.
+4. Go on until `conduct.mjs next` says `finished`, then end the run. Its run id is the one video out takes.
 
-   | The preview's estimate | Next |
-   | --- | --- |
-   | at most 1.5 times video in's | Execute, with no second question. The pick is the clear yes (orchestrate's "Preview first, execute on a clear yes"). |
-   | over 1.5 times video in's | Stop. Show both estimates, and ask the owner whether to execute. |
-   | video in has no estimate (no run journal) | Stop and ask: there is nothing to compare. |
-
-- The pick gate checks every launch on a prototype's spec. A refusal names the missing pick: go back to step 4.
+- `conduct.mjs init` checks the pick, as the pick gate does. A refusal names the missing pick: go back to step 4.
 - Never launch on a variant the owner did not pick.
+- A question only the owner can answer, or a task that failed three times, reaches them. The rest of the build goes on.
 
 ## 6. Video out
 
-Follow orchestrate's "Last, video out" section. The picked spec carries the marker `<!-- grimoire:prototype <id> <variant> -->`, so orchestrate makes video out without asking.
+Write the recap first: `node <plugin root>/scripts/change-review.mjs recap --root <workspace> --base <baseBranch> --id <runId>`, with `--delta` when the picked spec has one.
+
+Then follow orchestrate's "Last, video out" section, which reads any run's folder. Make it without asking.
 
 For "video out for run `<runId>`", run that section on the run's folder, `<telemetry.dir>/<runId>`.
 
@@ -207,11 +204,11 @@ For "video out for run `<runId>`", run that section on the run's folder, `<telem
 
    - Show the issues you would file, and file them on the owner's yes.
    - A note that fits no row is the owner's call: ask.
-   - In a repo with `autoMerge: "all"`, the run queued its PR's merge (orchestrate's `autoMerge` result). It may have merged before the owner watches. The notes are then follow-up issues on what shipped; say which PRs merged.
+   - In a repo with `autoMerge: "all"`, the run queued its PR's merge (the conductor's, under `review`'s rules). It may have merged before the owner watches. The notes are then follow-up issues on what shipped; say which PRs merged.
 
 ## Rules
 
-- Ask the owner only three things: the pick, an estimate over 1.5 times video in's, and the issues to file from the review.
+- Ask the owner only three things: the pick, what a conversation cannot decide or finish without them, and the issues to file from the review.
 - Explore before asking; don't guess. A fact in the docs, the code or the files is looked up, never asked.
 - The prototype branches are never merged, never pushed, and deleted only on the owner's yes.
 - Never edit the pick hooks, the guard, or `pick.json`.
@@ -223,7 +220,7 @@ Factory: <intent>
 Prototype: docs/prototypes/<id> · A <built>/<slices> · B <built>/<slices> | no B
 Video in: <dir>/video-in.mp4 · review page <URL>
 Pick: a | b | neither (<notes>) | not yet
-Build: run <runId> · estimate <preview> vs video in <minutes> min · executed | stopped: <why>
+Build: run <runId> · <landed>/<tasks> landed · running | finished | halted: <why>
 Merge: <repo> merged | queued | refused, failed or held: <why> | its PR waits for a person (autoMerge off) | not run yet
 Video out: <path> | not yet
 Notes: <n> routed (<issues> issues, <roasts> roasts) | none

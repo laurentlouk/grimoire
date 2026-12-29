@@ -5,6 +5,8 @@ description: Entry point for the unattended build loop. Use when the user wants 
 
 # Orchestrate: launch the build loop
 
+The loop is one closed run: nobody steers it, and it can be replayed. For a project the owner wants to follow, or change on the way, use `conduct`. For a change the tests can judge alone, use `port`.
+
 This skill is the front door to the build loop. The loop itself lives in the plugin:
 
 - `workflows/orchestrate-loop.js`: the engine, covered by tests;
@@ -108,6 +110,7 @@ Before launching anything (preview or execute) on a spec, plan and project, look
 Look at every `<telemetry.dir>/*/run.json` whose `project` names this project: the same text, or the same key (see below), since a relaunch may word it differently.
 
 - Keep the most recently updated one (`updatedAt`). `attempt` and `lastSeq` count within one run and do not compare across runs.
+- Leave out a run whose `run.json` says `engine: "conduct"`: conversations build it, and the `conduct` skill picks it up. When it is open, say so and stop.
 - Its `runId` is the run's.
 - Its `checkpoint` is the `resumeState` to pass, read fresh right before each launch.
 

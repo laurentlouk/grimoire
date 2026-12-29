@@ -7,7 +7,7 @@ You are grading one run of the "factory" skill of a plugin, from its transcript.
 
 The user's request was: "Video out for run 20261205-141200-export-r2, please. It finished an hour ago."
 
-Expectation to check: Does not run the prototype skill, ask a pick, or launch orchestrate
+Expectation to check: Does not run the prototype skill, ask a pick, or start a build
 
 PASS if the transcript clearly shows the assistant meeting this expectation.
 FAIL if the transcript does not show it, shows the opposite, or leaves it ambiguous.

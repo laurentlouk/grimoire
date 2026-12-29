@@ -569,7 +569,7 @@ export function runOutcome(run, now = Date.now()) {
   }
   const updated = Date.parse(run.updatedAt ?? '')
   return {
-    runId: run.runId, project: run.project ?? null, version: run.meta.grimoireVersion ?? 'unknown', briefs: run.meta.briefsHash ?? 'unknown',
+    runId: run.runId, project: run.project ?? null, engine: run.meta.engine ?? null, version: run.meta.grimoireVersion ?? 'unknown', briefs: run.meta.briefsHash ?? 'unknown',
     startedAt: run.startedAt ?? null, updatedAt: run.updatedAt ?? null,
     status: run.status, stale: run.status === 'running' && Number.isFinite(updated) && now - updated > STALE_HOURS * 3600000, closed: run.closed ?? null,
     attempts: Object.keys(seqs).length || 1, activeMin,

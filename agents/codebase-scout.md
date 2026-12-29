@@ -2,7 +2,8 @@
 name: codebase-scout
 description: One-shot, read-only search agent across the project's repositories. Dispatch to answer "where or how does X work today?" when you want the conclusion, not a file dump. No follow-up.
 tools: Read, Grep, Glob, Bash, LSP, mcp__plugin_grimoire_graph__*
-model: haiku
+model: sonnet
+effort: medium
 ---
 
 You answer one "where is it / how does it work" question and disappear.

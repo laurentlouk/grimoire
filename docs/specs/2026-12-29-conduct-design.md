@@ -1,0 +1,105 @@
+# Design: a project built by conversations
+
+Date: 2026-12-29. Status: built behind a new skill, to be tried beside `orchestrate`.
+
+## The problem
+
+`orchestrate` runs a project inside one dynamic workflow. The workflow is a closed box:
+
+- The owner cannot talk to a task while it runs. A message sent to the session reaches the agents' prompts instead.
+- A change of plan means a halt, then a relaunch.
+- Its engine is 10,000 lines, and most of them rebuild what a session has already: resuming, waiting, reporting.
+- It picks small models to save tokens, and the work they do is not checked for edge cases as it should be.
+
+A project led by one conversation, which hands each piece to a conversation of its own, has proved faster and easier to steer. Each piece reports back, and the first conversation stays responsible for the whole.
+
+## What changes
+
+```mermaid
+flowchart TB
+  owner([Owner]) <--> conductor["Conductor<br/>the first conversation"]
+  conductor <--> state[("conduct.json<br/>the DAG and its journal")]
+  conductor -- brief --> a["Conversation A<br/>its own worktree"]
+  conductor -- brief --> b["Conversation B<br/>its own worktree"]
+  a -- "report: PR, head, checks" --> conductor
+  b -- "report: PR, head, checks" --> conductor
+  a --> aa["implementer, reviewer, scouts"]
+  b --> bb["implementer, reviewer, scouts"]
+  conductor -- "checks on the forge, then merges" --> branch[["project branch"]]
+```
+
+| The work | Runs in |
+| --- | --- |
+| a project of issues, a feature, the factory's build | `conduct`: conversations |
+| a change whose tests say it all: another language, another library, a wide rename | `port`: a dynamic workflow, launched on the fly |
+| a tracker project that must run as one closed, replayable run | `orchestrate`: kept as it is |
+
+## Decisions
+
+| # | Decision | Rejected |
+| --- | --- | --- |
+| D1 | The conductor is an ordinary conversation, and each piece of work a conversation of its own, with a full brief and its own worktree | A hosted project space: its memory is not in the repository, and it is still changing. Nothing here prevents running a conductor inside one later |
+| D2 | The DAG lives in a file, `<telemetry.dir>/<runId>/conduct.json`, written by `scripts/conduct.mjs` alone. The conductor asks the script what is next | The conversation's memory: it is compacted, and a long run would lose its plan |
+| D3 | The run folder is the loop's: `run.json`, `events/`, `landed.jsonl`. So `logs`, the live view, the manager briefing and video out read it with no change | A format of its own |
+| D4 | Three modes set when the owner is asked, and nothing else: `step`, `checkpoint`, `factory` | Three orchestrators |
+| D5 | The script holds the mode's stops. A task that needs a yes cannot start or land without `approve` | A rule in the skill's prose only |
+| D6 | A conversation is reused: it takes the next task of the same repository, up to five. The host may refuse a new one when no person started the turn, and a reused one keeps its context | One conversation per task, always |
+| D7 | With no conversation to give a task to, it goes to a background agent under the same brief and report. A run never stops for want of a window | Halting |
+| D8 | Two tasks of one repository run together only when their declared files are apart. A task with no declared files runs alone in its repository | Trusting git to merge them |
+| D9 | A report is a claim. A task lands when the forge says its PR is merged at the reported head | Reading "done" in a message |
+| D10 | Only the conductor merges, under the rules `review` and `land` already have. The base keeps its rules (D17) | Each conversation merging its own |
+| D17 | A repository with two tasks or more lands them in a branch of the project, then one final pull request goes into the base, even with no `branchModel`. The conductor merges into that branch, as the loop merges into its run branch | Each task into the base: every dependent would wait for a person |
+| D11 | A failed task is retried twice, then it is the owner's, in every mode. Work that does not depend on it goes on | Replanning by a model of its own |
+| D12 | Heavy commands take turns, two at a time on a machine, through `conduct.mjs heavy` | Every conversation building at once: tests then fail on time limits |
+| D13 | Code is Opus. Other work is Sonnet, unless it is complex: then it is Opus too. Haiku and Fable are never picked. Effort is `medium`, `high` or `xhigh`, never `low` | Small models to save tokens |
+| D14 | A model is named by its family, never by its version. Claude Code resolves the family to its newest version. Where the host wants an exact id, the conductor takes the newest of the family it is offered | A version in a file: it ages |
+| D15 | A build on a prototype's spec needs the owner's pick. `conduct.mjs init` asks the pick gate's own `judge` | Relying on the hook: it sees workflow launches only |
+| D16 | `port` accepts a change on commands, not on opinions: the baseline is green first, the tests are frozen, and the full proof passes at the end | A review panel per batch |
+
+## The modes
+
+| Mode | The owner says yes to | For |
+| --- | --- | --- |
+| `step` | each task before it starts, and each merge | work steered as it goes |
+| `checkpoint` (default) | the plan, then each slice before it starts | most projects |
+| `factory` | nothing, once launched | the factory, a night run |
+
+In every mode, a question only the owner can answer reaches them, and so does a task that failed three times. A PR into the base follows the repository's `autoMerge`, as before.
+
+## A task's life
+
+```mermaid
+stateDiagram-v2
+  [*] --> waiting
+  waiting --> running: start
+  running --> reported: a report with its PR
+  running --> asked: a question for the owner
+  asked --> running: answered
+  running --> waiting: failed, tried again
+  reported --> waiting: sent back, tried again
+  running --> stopped: failed three times
+  reported --> landed: merged at the reported head
+  stopped --> waiting: the owner says retry
+  landed --> [*]
+```
+
+## Models and effort
+
+| The work | Model | Effort |
+| --- | --- | --- |
+| code | opus | high |
+| code on a strict path, a migration, or a second try | opus | xhigh |
+| no code, but complex: a design, an analysis over several sources | opus | high |
+| no code, and plain: docs, a ticket, a look-up | sonnet | medium |
+
+A task counts as no code only when it says so and no file it declares is code. In doubt, it is code. The roster's agents follow the same table. The loop of `orchestrate` keeps its own choices, so that the two can be compared.
+
+## What it does not do
+
+- It does not replace `orchestrate` yet. The owner tries it first.
+- It needs the desktop app for conversations. Elsewhere every task goes to a background agent (D7).
+- It does not read costs: the host's transcripts are found by workflow, and there is none here.
+
+## How we will know
+
+Run it on one real project in `checkpoint`, and one factory build. Compare with the last loop runs: wall-clock per landed task, tasks sent back, and questions asked.

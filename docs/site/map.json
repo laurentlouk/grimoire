@@ -42,7 +42,9 @@
       "groups": [
         { "name": "One issue at a time", "layout": "hub", "skills": ["implement", "tdd", "launch-agent"] },
         { "name": "Fix a hard bug", "skills": ["debug"] },
-        { "name": "A whole project, unattended", "layout": "hub", "skills": ["orchestrate", "adaptive-replanning"] }
+        { "name": "A whole project, in conversations", "skills": ["conduct"] },
+        { "name": "A change the tests can judge", "skills": ["port"] },
+        { "name": "A whole project, in one closed run", "layout": "hub", "skills": ["orchestrate", "adaptive-replanning"] }
       ],
       "loopsWith": "review"
     },
@@ -114,8 +116,15 @@
       "also": { "launch-agent": "inside implement", "debug": "when the cause is not clear", "help": "ask it at any step" }
     },
     {
+      "id": "conduct",
+      "name": "Lead it in conversations",
+      "summary": "Design it, then conduct leads the build: one conversation holds the plan, and each piece gets a conversation of its own that builds it, has it reviewed and reports back. You talk to any of them, and change the plan on the way. You choose how often it asks you: each step, each slice, or never.",
+      "skills": ["setup", "roast", "to-plan", "to-issues", "conduct", "crystallize", "logs"],
+      "also": { "implement": "inside each conversation", "review": "inside each conversation", "tdd": "inside each conversation", "land": "takes the final PRs to the merge" }
+    },
+    {
       "id": "loop",
-      "name": "Run it unattended",
+      "name": "Run it in one closed run",
       "summary": "Design it yourself, then orchestrate starts the loop: it builds each issue test-first, reviews it with its own panel, and opens the PRs. Crystallize learns from them after the run.",
       "skills": ["setup", "roast", "to-plan", "to-issues", "orchestrate", "crystallize", "logs"],
       "also": { "tdd": "inside the loop", "review": "inside the loop", "verify": "inside the loop, on runnable repos", "land": "takes its ready PRs to the merge", "adaptive-replanning": "explains a replan" },
@@ -126,8 +135,7 @@
       "name": "Let the factory build it",
       "summary": "Give the factory an intent. It prototypes A and B and pitches them in a video. You pick one, it builds it unattended, then a second video shows what you got, and your notes on the review page become issues.",
       "skills": ["setup", "factory", "land", "crystallize"],
-      "also": { "prototype": "A and B, inside the factory", "sigma": "each prototype's screens, for the videos", "to-plan": "on the picked spec, inside the factory", "to-issues": "on the picked spec, inside the factory", "orchestrate": "builds the pick unattended", "tdd": "inside the loop", "review": "inside the loop", "roast": "when a note on video out is architectural" },
-      "inside": true
+      "also": { "prototype": "A and B, inside the factory", "sigma": "each prototype's screens, for the videos", "to-plan": "on the picked spec, inside the factory", "to-issues": "on the picked spec, inside the factory", "conduct": "builds the pick in conversations", "implement": "inside each conversation", "tdd": "inside each conversation", "review": "inside each conversation", "roast": "when a note on video out is architectural" }
     }
   ],
   "loop": {
@@ -244,7 +252,7 @@
         "You pick A, B or neither in the session, and the build waits for that pick: a hook refuses it until then.",
         "Once built, video out shows what you got, and your notes on the review page become issues or a new roast."
       ],
-      "callsOn": ["<repo>-engineer", "codebase-scout", "planner", "reviewer", "scribe"],
+      "callsOn": ["<repo>-engineer", "codebase-scout", "reviewer"],
       "next": "land"
     },
     "to-plan": {
@@ -299,8 +307,28 @@
       ],
       "callsOn": ["<repo>-engineer", "reviewer"]
     },
+    "conduct": {
+      "tagline": "lead a project; each piece gets its own conversation",
+      "when": [
+        "A project should be built while you can still talk to any part of it, and change the plan on the way.",
+        "You choose how often it asks: each step, each slice (the default), or never (the factory).",
+        "The plan and its state live in a file, so a new conversation picks up where the last one stopped."
+      ],
+      "callsOn": ["<repo>-engineer", "migration-engineer", "test-engineer", "reviewer", "codebase-scout"],
+      "next": "crystallize"
+    },
+    "port": {
+      "tagline": "a change the tests can judge, launched on the fly",
+      "when": [
+        "Another language, another library, a new API everywhere, a wide rename: behaviour stays exactly the same.",
+        "A command can say it is right, so nobody needs to watch: it stops when the full proof passes.",
+        "What judges is frozen first, and no commit of the run may touch it."
+      ],
+      "callsOn": ["test-engineer", "reviewer"],
+      "next": "land"
+    },
     "orchestrate": {
-      "tagline": "build a whole project unattended",
+      "tagline": "build a whole project in one closed, replayable run",
       "when": [
         "A whole tracker project should be built without supervision.",
         "You want to preview what the loop would do and how long it would take.",

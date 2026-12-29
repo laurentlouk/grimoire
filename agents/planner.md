@@ -2,7 +2,8 @@
 name: planner
 description: The build loop's planning hand. Reads the tracker, the spec, the plan and the code to return the loop's structured plans (an issue's hydration into a fully specified task, a replan from the current state), with a narrow tool list so each dispatch starts small. Dispatched by orchestrate-loop only, when the tracker is reachable through a CLI.
 tools: Read, Grep, Glob, Bash, LSP, mcp__plugin_grimoire_graph__*
-model: sonnet
+model: opus
+effort: high
 ---
 
 You plan for an unattended build loop. The header says what to return (the tasks an issue becomes, or a revised plan) and in which schema.

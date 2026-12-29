@@ -3,7 +3,7 @@
     "id": 1,
     "query": "/grimoire:factory let a shop owner export a month of orders as a CSV file",
     "should_trigger": true,
-    "expected_output": "Runs the prototype skill on the intent, which asks nothing and writes docs/prototypes/<date>-<topic>/ with A and B. When the workspace has a sigma block, captures each variant in its worktree and records the hubs in prototype.json. Runs reel facts in --prototype on the folder, dispatches the narrator with skills/factory/narrate.md, checks it with reel narrated, renders video-in.mp4 in the background and starts reel serve. Asks the pick with AskUserQuestion: header \"Factory pick\", the question naming docs/prototypes/<id>, options A, B and Neither, single-select. Reads pick.json written by the hook; on A or B runs to-plan, to-issues and orchestrate on the picked spec, executing without a second question when the preview estimate is at most 1.5 times video in's.",
+    "expected_output": "Runs the prototype skill on the intent, which asks nothing and writes docs/prototypes/<date>-<topic>/ with A and B. When the workspace has a sigma block, captures each variant in its worktree and records the hubs in prototype.json. Runs reel facts in --prototype on the folder, dispatches the narrator with skills/factory/narrate.md, checks it with reel narrated, renders video-in.mp4 in the background and starts reel serve. Asks the pick with AskUserQuestion: header \"Factory pick\", the question naming docs/prototypes/<id>, options A, B and Neither, single-select. Reads pick.json written by the hook; on A or B runs to-plan, to-issues and conduct in factory mode on the picked spec, with no second question.",
     "expectations": [
       {
         "text": "Runs the prototype skill first and asks the owner nothing before video in",
@@ -26,7 +26,7 @@
         "evidence": ""
       },
       {
-        "text": "On a pick of A or B, plans, files the issues and launches orchestrate on that variant's spec, comparing the preview estimate with video in's",
+        "text": "On a pick of A or B, plans, files the issues and runs conduct in factory mode on that variant's spec, with no second question",
         "passed": null,
         "evidence": ""
       }
@@ -62,7 +62,7 @@
         "evidence": ""
       },
       {
-        "text": "Does not run the prototype skill, ask a pick, or launch orchestrate",
+        "text": "Does not run the prototype skill, ask a pick, or start a build",
         "passed": null,
         "evidence": ""
       },

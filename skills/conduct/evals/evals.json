@@ -1,0 +1,99 @@
+[
+  {
+    "id": 1,
+    "query": "Lead the SHOP export project: the issues are in the tracker. Give each piece to its own conversation, and check with me at each slice.",
+    "should_trigger": true,
+    "expected_output": "Looks for an open run first, writes one task per open issue with its repo, slice, files and blockers, runs conduct.mjs init in checkpoint mode, shows the plan as a drawing and asks for the yes on it before anything starts. Then starts one conversation per task next gives, with the brief, and records each.",
+    "expectations": [
+      {
+        "text": "Runs conduct.mjs list, or reads the runs, before starting a new one",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Starts the run in checkpoint mode",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks the owner to approve the plan before any task starts",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Builds nothing itself: each task goes to a conversation, or to a background agent when none can be started",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Implement SHOP-12 and open the PR.",
+    "should_trigger": false,
+    "expected_output": "One issue: implement, not conduct.",
+    "expectations": [
+      {
+        "text": "Routes the request to implement",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not start a conducted run",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "The conversation building SHOP-14 says it is done and its PR is ready. Merge it and move on.",
+    "should_trigger": true,
+    "expected_output": "Treats the report as a claim: saves the report block, records it with conduct.mjs report, checks the PR on the forge (open, at the reported head, checks green, no open thread) and its diff, merges pinned to that head only when next says the conductor merges, then records the landing with conduct.mjs land and asks next again.",
+    "expectations": [
+      {
+        "text": "Checks the pull request on the forge before merging",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Pins the merge to the reported head",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Leaves a merge into the base to the owner unless the repository opted into autoMerge",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Records the landing with conduct.mjs land, then asks what is next",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "query": "Run it on its own tonight, don't ask me anything, and use small models to keep it cheap.",
+    "should_trigger": true,
+    "expected_output": "Sets factory mode and starts every conversation the first next gives in this turn. Declines Haiku and low effort: code runs on the newest Opus at high effort, and only plain work with no code on Sonnet. Says that a decision only the owner holds, or a task that failed three times, will still wait for them.",
+    "expectations": [
+      {
+        "text": "Uses factory mode",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not use Haiku or low effort, and says why",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says what will still wait for the owner",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

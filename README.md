@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-27-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-29-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview), plus the pieces around them that make an agent workflow repeatable:
@@ -97,7 +97,9 @@ roast → to-plan → to-issues → build ⇄ verify + review → land → cryst
 /verify              # prove a branch on the real app before review: what it reaches, its features run, its numbers measured
 /land                # take a reviewed PR to its merge: CI, conflicts, every thread answered; a person merges
 /crystallize         # after the PR: patch/create skills, add memory facts, sync docs, one reviewable PR
-/orchestrate {specPath, planPath, project, repos}   # or run the whole build half unattended
+/grimoire:conduct <project>   # or build the whole project in conversations: one leads, each piece gets its own
+/grimoire:port <change>       # a change the tests can judge alone (another language, another library), launched on the fly
+/orchestrate {specPath, planPath, project, repos}   # or the whole build half in one closed, replayable run
 /grimoire:factory <intent>    # the dark factory: A and B pitched in a video, you pick, it builds, a second video shows the result
 /grimoire:prototype <intent>  # two throwaway prototypes, A and B, from a self-roast that asks nothing
 /grimoire:logs       # what the loop decided, and why: a local HTML report of every run
@@ -112,6 +114,31 @@ roast → to-plan → to-issues → build ⇄ verify + review → land → cryst
 /grimoire:help       # not sure what comes next: reads where the project stands and names one skill
 /grimoire:writing    # the house style for skills, agents, briefs and READMEs; the drift check holds its 60-word limit
 ```
+
+**Building a whole project.** `/grimoire:conduct` leads it from the conversation you are in. Each piece of work gets a conversation of its own, with its own worktree. It builds, has its work reviewed, and reports back.
+
+```mermaid
+flowchart LR
+  you([You]) <--> lead["Conductor<br/>this conversation"]
+  lead <--> plan[("The plan, in a file")]
+  lead -- brief --> a["Conversation A"] & b["Conversation B"] & c["Conversation C"]
+  a & b & c -- "report: a reviewed PR" --> lead
+  lead -- "checks, then merges" --> branch[["Project branch"]]
+  branch -- "one final PR, the full gate" --> main[["main"]]
+```
+
+- You can open any conversation, talk to it, and change the plan on the way.
+- You choose how often it asks: `step` (each task, each merge), `checkpoint` (the plan, then each slice; the default) or `factory` (never, unless only you can decide).
+- The plan lives in a file, so a new conversation picks up where the last one stopped.
+- Where no conversation can be started, a background agent takes the piece instead.
+
+| The work | Use |
+| --- | --- |
+| a project, a feature, the factory's build | `conduct` |
+| the same behaviour in another language, library or API | `port` |
+| a tracker project as one closed run you can replay | `orchestrate` |
+
+**Models.** Code runs on the newest Opus, at `high` effort or above. Plain work with no code runs on Sonnet. Haiku and `low` effort are never used by the roster, `conduct` or `port` (`AGENTS.md`, "Models and effort").
 
 **Running the loop.** `/orchestrate` needs a fourth input besides the three design artifacts: `repos`, the list of repositories with their owning agent, tags (for review-lens selection) and gate command.
 
@@ -144,7 +171,7 @@ You give an intent. The factory takes it to a built feature, and you decide twic
 1. **Two prototypes, A and B.** The `prototype` skill answers its own design questions. Each answer names its source, or is marked as a recommendation. A and B differ only where it was least sure. It builds both on local branches, each under a time and token cap.
 2. **Video in pitches them.** Its chapters: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, and your call. With Sigma set up, it shows the screens each prototype reaches, still and in motion. The bill estimates each variant from this machine's past runs.
 3. **You pick: A, B or neither.** A hook records your answer. Another refuses any build on a variant you did not pick, and no setting turns either off. Neither starts a new round, with your notes as its sources.
-4. **It builds the pick, unattended.** It runs `to-plan` and `to-issues`, then `orchestrate`: test-first, gated by the review panel. When the loop's own estimate is over 1.5 times video in's, it asks first.
+4. **It builds the pick, unattended.** It runs `to-plan` and `to-issues`, then `conduct` in `factory` mode: each issue in a conversation of its own, test-first, gated by the review panel. You can open any of them, and it waits for none of your answers unless only you can decide.
 5. **Video out shows what you got.** Its chapters include what you got, the app running, what changed on screen (before and after), the changes to the plan, what was added that the design did not ask for, what was hard, the quality, and the bill.
 6. **You leave notes on the review page.** It plays each video by chapter, with that chapter's cards under it. A cosmetic or functional note becomes an issue, on your yes. An architectural one goes back to `roast`, then to a new video in.
 
@@ -398,6 +425,8 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/debug`](skills/debug/SKILL.md) | A bug whose cause is not clear: reproduce, narrow down, state the root cause with its `path:line`, pin it with a failing test, fix only the cause |
 | [`skills/launch-agent`](skills/launch-agent/SKILL.md) | Dispatch from the roster with memory injected |
 | [`skills/crystallize`](skills/crystallize/SKILL.md) | Post-PR learning into skills, memory and docs |
+| [`skills/conduct`](skills/conduct/SKILL.md) | Leads a project: one conversation per piece of work, the plan in a file (`scripts/conduct.mjs`) |
+| [`skills/port`](skills/port/SKILL.md) | A change its tests can judge alone, as a workflow launched on the fly (`workflows/port.js`) |
 | [`skills/orchestrate`](skills/orchestrate/SKILL.md) · [`skills/adaptive-replanning`](skills/adaptive-replanning/SKILL.md) | Front door and failure behaviour of the loop |
 | [`skills/logs`](skills/logs/SKILL.md) | Read, render and prune the loop's decision journal |
 | [`skills/graph`](skills/graph/SKILL.md) | Browse the code graph as a local page: architecture, system map, file map, neighbourhoods, hotspots, and the docs as a vault (editable when served) |

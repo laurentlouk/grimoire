@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.136.0 — A project built by conversations, a workflow for what the tests can judge, and Opus for code
+
+The build loop is one closed run. Nobody can talk to a task while it goes, a change of plan means a halt, and it picks small models. A project led by one conversation, with one conversation per piece of work, is faster and can be steered. `orchestrate` is unchanged, so the two can be compared.
+
+- **`/grimoire:conduct`, new.** This conversation leads. Each issue goes to a conversation of its own, with a full brief and its own worktree, and comes back as a reviewed pull request. The owner can open any of them, talk to it, and change the plan on the way.
+  - **Three modes:** `step` (a yes for each start and each merge), `checkpoint` (the plan, then each slice; the default) and `factory` (nothing, unless only the owner can decide, or a task failed three times).
+  - **The plan is a file,** `conduct.json` in the run's folder, written by `scripts/conduct.mjs` alone. It gives out a task only once its blockers landed and no other task holds its files, and a new conversation goes on from it.
+  - **A report is a claim.** A task lands when the forge says its pull request is merged, at the head that was reviewed, into the right branch.
+  - **A repository with two tasks or more** lands them in a branch of the project, then opens one final pull request into the base. The base keeps its rules.
+  - **A conversation is used again,** up to five tasks. Where none can be started, a background agent takes the task under the same brief.
+  - **Heavy commands take turns** on the machine: `conduct.mjs heavy -- <command>`, two at a time.
+  - The run folder is the loop's, so `logs`, the live view, the manager briefing and video out read it.
+- **The factory builds the pick with `conduct`,** in `factory` mode. Its second question, on the preview's estimate, is gone with the preview.
+- **`/grimoire:port`, new:** a dynamic workflow launched on the fly, with no spec, plan or tracker, for a change its tests can judge alone. Another language, another library, a new API everywhere. The baseline must be green, what judges is frozen, batches run in parallel in worktrees of their own, and each one is merged, checked and repaired, or taken out. It ends on the full proof.
+- **Opus for code, never low effort.** The roster's agents that write, review or judge code run on Opus at `high` or `xhigh`. The others run on Sonnet at `medium`. No definition names Haiku, and none names a version, so a new one is used the day it is out. The drift check holds it. `models` in `grimoire.config.json` changes `conduct`'s table. The loop still picks its own tiers per dispatch.
+- **A project already set up** keeps its own team agents: re-run `/grimoire:setup` to take the template's model and effort.
+- **The public map** shows the two new skills, a path of its own for `conduct`, and how it works in two drawings.
+
+Tests: `scripts/conduct.test.mjs`, 144 checks, and `workflows/tests/port.test.mjs`, 35 checks, the last ones on a real repository.
+
 ## 0.135.2 — The loop's timing tests, fixed at the cause: a fake clock and injected limits, no wall-clock race
 
 Three tests of the loop's scripts failed when the machine ran many test files at once, and passed alone. Each raced the wall clock against a budget the setup could spend. Each is fixed at its cause; no bound was raised.

@@ -91,6 +91,22 @@ The drift check fails when an agent holds the graph without `LSP`, or the `revie
 | Trivial and cross-cutting | do it inline |
 | Reviewing a diff | the `reviewer` scout. You own the gate: never review inline, never let the implementer review its own work. |
 
+### Models and effort
+
+What is built here has to be checked, edge cases included. So the choice goes by the work, never by the price:
+
+| The work | Model | Effort |
+| --- | --- | --- |
+| code: writing it, reviewing it, judging it | opus | `high`; `xhigh` on a strict path, a migration or a second try |
+| no code, but complex: a design, an analysis over several sources | opus | `high` |
+| no code, and plain: a look-up, a ticket, a document, a fixed script | sonnet | `medium` |
+
+- **Never Haiku, never `low` effort.** The drift check fails on an agent definition that names either.
+- **Fable only when the owner names it.**
+- **A model is named by its family, never by its version.** Claude Code resolves `opus` to the newest Opus, so a new version is used the day it is out. Where a tool wants an exact id, take the newest of the family the session offers.
+- `conduct` reads the same table from `conduct.mjs`, and a project changes it with `models` in `grimoire.config.json`.
+- `orchestrate`'s loop still picks its own tiers per dispatch, until the owner has compared the two.
+
 ### The selector
 
 - In the loop, the hydrate step picks an implementer and a model tier per task, from the task's tags, declared files, slice and risk. The candidates are the repo's owning team agent plus the specialists enabled for that repo. It logs why.
@@ -107,22 +123,22 @@ Create one from `templates/team-agent.md` per repository.
 
 | Agent | Repo | Default model | Owns |
 | --- | --- | --- | --- |
-| `<repo>-engineer` | `<repo>` | sonnet (opus in unattended runs) | the skills for that stack |
+| `<repo>-engineer` | `<repo>` | opus, high | the skills for that stack |
 
 ## Scouts
 
 | Scout | Purpose | Model |
 | --- | --- | --- |
-| `codebase-scout` | where / how does X work today | haiku |
-| `reference-scout` | how do credible open-source projects using our stack do this; never a stack change | sonnet |
-| `reviewer` | spec or quality verdict on a diff | sonnet |
-| `tracker-scout` | what a ticket actually requires: criteria, status, links, scope-changing comments; for the manager briefing, a source's open issues as WorkItems. Inherits the session's tools to reach tracker connectors, minus Write and Edit; the guard refuses its MCP writes | haiku |
-| `design-scout` | components, tokens, measurements, assets, states from the design source | haiku |
-| `contract-checker` | do both sides of a cross-repo contract agree; release ordering | sonnet |
-| `security-scout` | one security question: authn/authz path, secret handling, input validation, dependency advisories | sonnet |
-| `perf-scout` | where time or memory goes on a path; measured apart from inferred | sonnet |
-| `scribe` | the loop's mechanical hand: runs the one verbatim script a journal flush, ship, seal, SYNC, environment check or ledger dispatch carries, and returns what it printed. `tools: Read, Bash`, so each of those dispatches costs a fraction of a general agent's | haiku |
-| `planner` | the loop's planning hand: hydrates an issue into a fully specified task and replans from the current state, reading the tracker through its CLI, the spec, the plan and the code. `tools: Read, Grep, Glob, Bash` and the code graph: used for those dispatches only when the tracker hint names a CLI (`gh`), since an MCP tracker needs the session's tools | sonnet |
+| `codebase-scout` | where / how does X work today | sonnet, medium |
+| `reference-scout` | how do credible open-source projects using our stack do this; never a stack change | sonnet, medium |
+| `reviewer` | spec or quality verdict on a diff | opus, high |
+| `tracker-scout` | what a ticket actually requires: criteria, status, links, scope-changing comments; for the manager briefing, a source's open issues as WorkItems. Inherits the session's tools to reach tracker connectors, minus Write and Edit; the guard refuses its MCP writes | sonnet, medium |
+| `design-scout` | components, tokens, measurements, assets, states from the design source | sonnet, medium |
+| `contract-checker` | do both sides of a cross-repo contract agree; release ordering | opus, high |
+| `security-scout` | one security question: authn/authz path, secret handling, input validation, dependency advisories | opus, high |
+| `perf-scout` | where time or memory goes on a path; measured apart from inferred | opus, high |
+| `scribe` | the loop's mechanical hand: runs the one verbatim script a journal flush, ship, seal, SYNC, environment check or ledger dispatch carries, and returns what it printed. `tools: Read, Bash`, so each of those dispatches costs a fraction of a general agent's | sonnet, medium |
+| `planner` | the loop's planning hand: hydrates an issue into a fully specified task and replans from the current state, reading the tracker through its CLI, the spec, the plan and the code. `tools: Read, Grep, Glob, Bash` and the code graph: used for those dispatches only when the tracker hint names a CLI (`gh`), since an MCP tracker needs the session's tools | opus, high |
 
 ## Specialists
 
@@ -136,8 +152,8 @@ They follow the repo's own conventions. They are off by default: enable one per 
 
 | Agent | Default model | Owns |
 | --- | --- | --- |
-| `migration-engineer` | sonnet (loop overrides per task) | schema and data migrations, wide changes: expand/contract, reversible steps, idempotent backfills, lock safety, deploy ordering |
-| `test-engineer` | sonnet (loop overrides per task) | getting untested code under test: highest seam, characterization tests, the red step |
+| `migration-engineer` | opus, xhigh (loop overrides per task) | schema and data migrations, wide changes: expand/contract, reversible steps, idempotent backfills, lock safety, deploy ordering |
+| `test-engineer` | opus, high (loop overrides per task) | getting untested code under test: highest seam, characterization tests, the red step |
 
 ## Adding an agent
 1. Write `agents/<name>.md` (frontmatter `name`, `description`, optional `tools`, `model`; body is the system prompt), in the house style of the `writing` skill.

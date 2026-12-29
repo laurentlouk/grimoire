@@ -97,7 +97,7 @@
   document.getElementById('topbar').append(
     h('a', { class: 'brand', href: '#intro' }, h('span', { class: 'star', 'aria-hidden': 'true' }, '✦'), 'grimoire'),
     h('nav', { class: 'tb-nav', 'aria-label': 'Sections' },
-      h('a', { href: '#board-wrap' }, 'Map'), h('a', { href: '#order' }, 'In order'), h('a', { href: '#learns' }, 'How it learns'), h('a', { href: '#seatbelts' }, 'Seatbelts'),
+      h('a', { href: '#board-wrap' }, 'Map'), h('a', { href: '#conduct' }, 'In conversations'), h('a', { href: '#order' }, 'In order'), h('a', { href: '#learns' }, 'How it learns'), h('a', { href: '#seatbelts' }, 'Seatbelts'),
     ),
     h('div', { class: 'tb-right' }, h('a', { class: 'tb-btn', href: REPO }, 'GitHub'), themeBtn),
   )

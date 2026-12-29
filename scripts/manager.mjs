@@ -1043,7 +1043,7 @@ export function runItems(rows, sourceId = 'runs') {
     const said = halt ? String(halt.reason ?? '').split('\n')[0].trim() : ''
     const haltReason = said ? (Array.from(said).length > MAX_HALT ? `${Array.from(said).slice(0, MAX_HALT - 1).join('')}…` : said) : halt?.kind || null
     const title = project ?? o.runId
-    const resume = `/grimoire:orchestrate on ${title}`
+    const resume = `/grimoire:${o.engine === 'conduct' ? 'conduct' : 'orchestrate'} on ${title}` // a run goes on where it was built
     const nextStep = o.status === 'halted' ? `Read why it halted, then resume it: ${resume}`
       : o.status === 'running' ? `Check whether its session is still alive; if not, resume it: ${resume}`
         : needsAttention > 0 ? `Fix what needs attention, then resume it: ${resume}`

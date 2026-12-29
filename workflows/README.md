@@ -353,6 +353,7 @@ out is hydrated by the cycle. Not with claims or a `resumeState`.
 | `policy` | balanced | `auto \| fast \| balanced \| strict`: the execution policy of every task, unless its repo's `policy` or its tracker label says otherwise. Absent, every task runs balanced (the lifecycle of 0.15.1) and the router's `auto` pick is journaled only. See "Execution policies" |
 | `policies` | see "Execution policies" | the router's rules: `{strictPaths, strictTags, docsPaths, fastMaxFiles, fanOut, historyMaxEscalation, allowBelowFloor, promote, fast: {onFail}}`, each key over its default (`workflows/policies.md` lists them); a malformed key keeps its default, with a warning |
 | `escalateAtFixRound` | `2` | from this fix round on, the implementer runs on opus whatever tier was chosen (`0` disables) |
+| `models` | the table of `AGENTS.md`, "Models and effort" | read by `conduct`, not by this loop: `{code, strict, complex, other}`, each `{model, effort}` over its default. `model` is a family (`opus`, `sonnet`, `fable`), `effort` is `medium`, `high` or `xhigh`; anything else is refused |
 | `specialists` | `[]` | `[{agent, repos: ['*'] \| [names], use}]` — implementers the selector may route a repo's tasks to instead of its owner |
 | `agentNamespace` | `'grimoire'` | the prefix of the plugin-shipped agents (`agents/*.md`); see below |
 | `toolHints` | — | `{<capability>: <hint>}`, free-form and all optional (below) |

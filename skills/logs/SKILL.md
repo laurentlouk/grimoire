@@ -189,7 +189,7 @@ The page opens on it, and `summary` prints it first (`scorecard`, and one `outco
 
 What it counts:
 
-- **runs** by outcome: drained, halted, running, and **stale**. A stale run is still `running` with no journal write for 12 h: its session most likely died, and `/orchestrate` resumes it.
+- **runs** by outcome: drained, halted, running, and **stale**. A stale run is still `running` with no journal write for 12 h: its session most likely died, and `/orchestrate` resumes it (`/grimoire:conduct`, for a run its `run.json` marks `engine: "conduct"`).
 - **run success**: drained runs over finished ones (drained + halted). **Clean drains** left nothing failed or blocked.
 - **task landing**: landed tasks over settled ones (landed + failed + blocked). It comes from each run's final `run.end`, else run.json's summary, else each task's last `settle`.
 - **1st-round review pass**, **PRs opened**, fix rounds, escalations, replans.
