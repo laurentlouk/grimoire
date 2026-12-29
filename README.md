@@ -484,7 +484,7 @@ npm run hooks          # once per clone: the pre-push check below
 
 **The public map** ([laurentlouk.github.io/grimoire](https://laurentlouk.github.io/grimoire/)) is rebuilt from the repository on every push to main. So names, descriptions, models, the version, the graph tools and the releases follow the code by themselves.
 
-What is curated is the layout in [`docs/site/map.json`](docs/site/map.json): the stage a skill sits in and its color, the arrows between skills, its one-line tagline, when to use it, the agents it calls on, what comes next, the two paths through the pipeline, and what `orchestrate` runs inside (one step per loop brief, with the agent that runs it). Adding a skill, an agent or a loop brief means adding it there too. The drift check fails until it is placed, and says where. Edits under `docs/` need no version bump.
+What is curated is the layout in [`docs/site/map.json`](docs/site/map.json): the stage a skill sits in and its color, the arrows between skills, its one-line tagline, when to use it, the agents it calls on, what comes next, the paths through the pipeline, and what happens inside a build, in conversations or in one closed run (one step per loop brief, with the agent that runs it). Adding a skill, an agent or a loop brief means adding it there too. The drift check fails until it is placed, and says where. Edits under `docs/` need no version bump.
 
 What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 

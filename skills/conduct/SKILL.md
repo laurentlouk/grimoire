@@ -1,11 +1,11 @@
 ---
 name: conduct
-description: The default way to build tracked work, sized to what there is, up to a whole project. This conversation leads, and hands each piece of work to a conversation of its own, which reports back with a reviewed pull request; the owner can talk to any of them and change the plan on the way. Use when the user says "/grimoire:conduct", "build this project", "build all of it", "build it unattended", "lead this project", "use sub-conversations", "let it run on its own overnight", "where is the project", or wants a conducted run picked up or paused for the night; the factory builds the owner's pick with it. Works from the tracker issues to-issues made, in three modes - step, checkpoint, factory. Not when the user asks to implement one issue (implement), not for a rename or a move to another language that the tests can judge alone (port), not when the user names the loop or orchestrate (orchestrate).
+description: The default way to build tracked work, sized to what there is, up to a whole project. One issue is built right here. Past that, this conversation leads, and hands each piece to a conversation of its own, which reports back with a reviewed pull request; the owner can talk to any of them and change the plan on the way. Use when the user says "/grimoire:conduct", "build this project", "build all of it", "build it unattended", "lead this project", "use sub-conversations", "let it run on its own overnight", "where is the project", or wants a conducted run picked up or paused for the night; the factory builds the owner's pick with it. Works from the tracker issues to-issues made, in three modes - step, checkpoint, factory. Not when the user asks to implement one issue (implement), not for a rename or a move to another language that the tests can judge alone (port), not when the user names the loop or orchestrate (orchestrate).
 ---
 
 # Conduct
 
-This conversation is the conductor. It leads the work and, in a run, builds none of it. Each piece of work goes to a conversation of its own, with a full brief and its own worktree. The conductor gives out the work, checks what comes back, merges, and keeps the owner informed.
+This conversation is the conductor. It leads the work. One issue is built here. Past that it starts a run, and builds none of it: each piece goes to a conversation of its own, with a full brief and its own worktree. The conductor gives out the work, checks what comes back, merges, and keeps the owner informed.
 
 The plan lives in a file, not in this conversation. `scripts/conduct.mjs` writes it, and says what is next. The plugin root is the directory two levels above this `SKILL.md`; `conduct.mjs` below stands for `node <plugin root>/scripts/conduct.mjs`, run from the project root.
 
@@ -36,7 +36,7 @@ Work that grows changes size: when one issue turns out to be several, slice it w
 ## 1. Find the run, or prepare one
 
 1. **Look for a run.** `conduct.mjs list` prints the runs. An open one on this project is picked up: go to "Pick up a run" below. The file holds everything, so a new conversation can lead a run another one started.
-2. **Check the inputs.** You need the tracker project that `to-issues` filled, its spec and its plan. Say what is missing and which skill makes it (`roast`, `to-plan`, `to-issues`).
+2. **Check the inputs.** You need the tracker project that `to-issues` filled, its spec and its plan. Say what is missing and which skill makes it (`roast`, `to-plan`, `to-issues`). For a few issues, the issues alone are enough.
 3. **Check this conversation's model.** A conversation it starts runs at most on its own model and effort. Read them (`get_session` with `self`, in the desktop app). Code needs the newest Opus, at `high` effort or above. When this one is under that, ask the owner to change it before you launch.
 4. **Check who may write to the tracker.** The conductor claims, moves and comments on issues. When the project's permission rules ask before each of those (`permissions.ask`, or a tracker tool set to ask), a run with nobody there stops at the first one. Say so before a `factory` run, while the owner can change it.
 5. **Write the tasks** to `.grimoire/conduct/<key>.json`, one per open issue, read from the tracker:

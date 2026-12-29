@@ -139,7 +139,7 @@
     "skill": "orchestrate",
     "led": "conduct",
     "title": "Inside a build",
-    "sub": "what happens to the work once you hand it over: conduct does it in conversations, orchestrate in one closed run",
+    "sub": "what happens to the work once you hand it over: conduct does it in conversations, orchestrate in one closed run. One issue alone needs only its build and its review",
     "phases": [
       {
         "name": "1 · Start",
@@ -165,7 +165,7 @@
         "steps": [
           { "id": "implement", "tagline": "build the task test-first, commit by commit", "brief": "implement", "agents": ["<repo>-engineer", "migration-engineer", "test-engineer"], "skill": "tdd", "led": {"by": "its conversation", "how": "The team agent builds it test-first, in that conversation’s own worktree."} },
           { "id": "resolve", "tagline": "a scout answers the implementer's one question", "brief": "resolve", "agents": ["codebase-scout", "contract-checker", "security-scout", "perf-scout"], "led": {"by": "its conversation", "how": "Looks in the docs and the code first. The conductor answers from the design, and only what is yours to decide reaches you."} },
-          { "id": "precheck", "tagline": "a real diff, no stubs, the declared files", "brief": "precheck", "agents": ["reviewer"], "led": {"by": "conduct.mjs", "how": "Checks the report against the pull request on GitHub: its repository, its branch, its head, the files it changes."} }
+          { "id": "precheck", "tagline": "a real diff, no stubs, the declared files", "brief": "precheck", "agents": ["reviewer"], "led": {"by": "its conversation", "how": "Before the review: a real diff, no stubs or conflict markers, tests moved with the behaviour. When the piece is reported, `conduct.mjs` checks the pull request on GitHub: its repository, its branch, its head, the files it changes."} }
         ]
       },
       {
@@ -173,7 +173,7 @@
         "summary": "Spec and quality lenses on the same head; fixes go back to the implementer.",
         "steps": [
           { "id": "review", "tagline": "the panel: spec fidelity, then quality lenses", "brief": "review", "agents": ["reviewer"], "skill": "review", "led": {"by": "its conversation", "how": "An agent that did not write the code reviews it, and every finding is fixed."} },
-          { "id": "confirm", "tagline": "confirm each blocking finding before a fix is paid", "brief": "verify", "agents": ["reviewer"] },
+          { "id": "confirm", "tagline": "confirm each blocking finding before a fix is paid", "brief": "verify", "agents": ["reviewer"], "led": {"by": "its conversation", "how": "Checks each finding against the code before it is fixed, and drops one only with a fact that contradicts it."} },
           { "id": "guard", "tagline": "the fix fixed it, and nothing else moved", "brief": "guard", "agents": ["reviewer"], "led": {"by": "its conversation", "how": "The fix’s own diff is read again, and no test may prove less than before."} },
           { "id": "stuck-judge", "tagline": "rule on an agent that may be looping", "brief": "stuck-judge", "led": {"by": "conductor", "how": "Looks at a conversation that has been silent for long. When several stall, it checks the machine first."} }
         ]
@@ -201,7 +201,7 @@
         "steps": [
           { "id": "base-merge", "tagline": "project branches: the base merged in before the final review", "brief": "base-merge", "agents": ["<repo>-engineer"], "led": {"by": "last conversation", "how": "Merges the base into the project’s branch before the final review."} },
           { "id": "sweep", "tagline": "release lenses over the whole run branch", "brief": "review", "agents": ["reviewer"], "led": {"by": "last conversation", "how": "Reviews the whole project branch through the release lenses."} },
-          { "id": "sync", "tagline": "bring the design's delta into the run branch", "brief": "ship", "agents": ["scribe"], "led": {"by": "its conversation", "how": "Writes what it changed in stored data into the design’s delta, on its own branch."} },
+          { "id": "sync", "tagline": "bring the design's delta into the run branch", "brief": "ship", "agents": ["scribe"], "led": {"by": "its conversation", "how": "When the design has a delta, adds what it had to change in stored data to it."} },
           { "id": "gate", "tagline": "run the gate once, mark the PR ready", "brief": "gate", "agents": ["<repo>-engineer"], "led": {"by": "last conversation", "how": "Runs the full gate on the merged tree, then opens the final pull request."} },
           { "id": "seal", "tagline": "put the PR's state marker back, nothing else", "brief": "ship", "agents": ["scribe"] },
           { "id": "automerge", "tagline": "opt-in: queue the PR's merge, GitHub merges once CI passes", "brief": "automerge", "agents": ["scribe"], "led": {"by": "conductor", "how": "Only in a repository that opted in. Otherwise a person merges into the base."} },
@@ -306,7 +306,7 @@
       "callsOn": ["<repo>-engineer", "reviewer"]
     },
     "conduct": {
-      "tagline": "lead the work, whatever its size; each piece gets its own conversation",
+      "tagline": "build one issue here, or lead a project whose pieces each get a conversation",
       "when": [
         "A project should be built while you can still talk to any part of it, and change the plan on the way.",
         "Any size: one issue is built in this conversation, a few get one each, a project gets its own branch.",
