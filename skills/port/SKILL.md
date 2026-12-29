@@ -24,10 +24,13 @@ When one does not hold, say which, and use `conduct`, or `roast` when the design
    - Tests written in the language that goes away cannot judge the new one. Record what the old code does first: its outputs on real inputs, edge cases and errors included.
    - Where behaviour is not covered, write characterization tests first (`test-engineer`), and commit them. They are part of the base.
    - For a protocol or a stream, record the exact exchange: order, framing, timing limits, a cut connection, a reconnection.
-3. **Name what is frozen:** those tests and recordings, as paths. No commit of the run may touch them.
+3. **Name what is frozen:** those tests and recordings, as paths or globs, one per entry. The run may not touch them.
+   - Freeze what the proof starts from as well: its script, or the file that defines the command (`package.json`, `Makefile`). When the change must edit that file, call the test runner directly instead.
+   - Each entry must match a file git tracks. Commit the recordings first.
 4. **Name the check** after each batch: a faster part of the proof, when there is one.
-5. **Name what must be gone,** when the old technology leaves: a command that exits 0 once nothing uses it, such as `! grep -rn "from 'old-lib'" src`.
-6. **Run the proof** on the base. It must be green, and fast enough to run after each batch. The workflow runs it again, and refuses to start when it is red.
+5. **Name what must be gone,** when the old technology leaves: a command that exits 0 once nothing uses it, such as `! grep -rn "from 'old-lib'" src`. It must fail today.
+6. **Name the setup,** when a fresh checkout needs one before the proof can run: dependencies, an ignored `.env`, a build. Worktrees hold only what git tracks.
+7. **Run the setup and the proof in a fresh worktree** of the base, never in the checkout, which holds files git does not track. It must be green, and fast enough to run after each batch. The workflow runs it again, and refuses to start when it is red.
 
 `.grimoire/` must be ignored by git in that repository, since the worktrees live there.
 
@@ -50,28 +53,29 @@ When one does not hold, say which, and use `conduct`, or `roast` when the design
    | `base` | the commit it starts from, 40 characters |
    | `slug` | names the branch, `port/<slug>`: lower-case letters, digits, dashes |
    | `proof` | the full proof, run from the worktree's root |
-   | `frozen` | the paths that judge |
+   | `frozen` | the paths or globs that judge, a list, with no braces |
    | `check` | the faster check after each batch; the proof when left out |
-   | `gone` | the command that says the old technology is out |
+   | `gone` | the command that says the old technology is out. It must fail before the change |
+   | `setup` | what a fresh worktree needs first, run from its root |
    | `rules` | how to convert, when the project has a way |
    | `batches` | `[{ id, title, files, needs }]`, when you already know them; otherwise an agent plans them |
    | `lanes`, `maxRepairs` | 4 and 3 when left out |
    | `turn` | `node <plugin root>/scripts/conduct.mjs heavy --`, so its commands take turns on the machine |
 
-4. **Leave it alone.** It wakes you when it ends. Never poll. To change something, stop it, then launch again.
+4. **Leave it alone.** It wakes you when it ends. Never poll. To change something, stop it, then launch with a new `slug`: the first run's branch and worktrees are still there. Remove them once nothing in them is needed.
 
 ## 3. Read it back
 
 | `status` | Do |
 | --- | --- |
 | `proved` | Go on below. |
-| `partial` | Some batches are in, at a green head. Read why the others are not. Settle the cause, then launch the rest from that head, with a new `slug`. |
-| `red` | The full proof fails after its repairs. Read `reason`, and find the cause with `debug`. |
-| `refused` | Nothing was changed. `reason` says what is missing. |
+| `partial` | Some batches are in, at a head where the check passed. The full proof has not run. Read why the others are not. Settle the cause, then launch the rest from that head, with a new `slug`. |
+| `red` | The full proof fails after its repairs, or a failed batch could not be taken back out. Read `reason`, and find the cause with `debug`. |
+| `refused` | Nothing was changed, and nothing is left behind. `reason` says what is missing. |
 
 On `proved`:
 
-1. **Run the proof once yourself,** on `head`, in `worktree`.
+1. **Look at the proof** in the run's result: `proof` and `gone` at 0, run in a fresh worktree of `head`. Run it once yourself when it is quick.
 2. **Read the diff** for what a command cannot see: a disabled check, a swallowed error, a leftover of the old code. One `reviewer` agent does it on a large diff.
 3. **Open the pull request** from `branch`, with the goal, the proof and its result, and what is frozen. It merges as any other does.
 4. **Remove the worktrees** under `.grimoire/port/<slug>/` once it is open, and the lanes' branches, `port/<slug>-<batch>`. They are this run's own.

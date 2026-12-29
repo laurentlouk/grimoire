@@ -176,9 +176,9 @@ Then read `docs/prototypes/<id>/pick.json`:
 
 ## 6. Video out
 
-Write the recap first: `node <plugin root>/scripts/change-review.mjs recap --root <workspace> --base <baseBranch> --id <runId>`, with `--delta` when the picked spec has one.
+Write the recap first, as `conduct`'s "End" says: over a worktree of each branch that was built, given with `--checkout`, and with `--delta` when the picked spec has one.
 
-Then follow orchestrate's "Last, video out" section, which reads any run's folder. Make it without asking.
+Then follow orchestrate's "Last, video out" section, which reads any run's folder. Make it without asking. For its Sigma step, put each app's repository on the branch the run built (`runBranch` in `landed.jsonl`), when its checkout is clean and nothing else uses it. Otherwise leave `--sigma` out, and say so.
 
 For "video out for run `<runId>`", run that section on the run's folder, `<telemetry.dir>/<runId>`.
 

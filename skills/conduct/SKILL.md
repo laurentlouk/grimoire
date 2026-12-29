@@ -1,6 +1,6 @@
 ---
 name: conduct
-description: Build a project through conversations. This conversation leads, and hands each piece of work to a conversation of its own, which reports back with a reviewed pull request; the owner can talk to any of them and change the plan on the way. Use when the user says "/grimoire:conduct", "lead this project", "build this project with sub-conversations", "conduct it step by step", "run it in checkpoint mode", "let it run on its own overnight", "where is the project", or wants a conducted run picked up again; the factory builds the owner's pick with it. Works from the tracker issues to-issues made, in three modes - step, checkpoint, factory. Not for one issue (implement), not for a rename or a move to another language that the tests can judge alone (port), not for a run that must stay closed and replayable (orchestrate).
+description: Build a project through conversations. This conversation leads, and hands each piece of work to a conversation of its own, which reports back with a reviewed pull request; the owner can talk to any of them and change the plan on the way. Use when the user says "/grimoire:conduct", "lead this project", "build this project with sub-conversations", "conduct it step by step", "run it in checkpoint mode", "let it run on its own overnight", "where is the project", or wants a conducted run picked up again; the factory builds the owner's pick with it. Works from the tracker issues to-issues made, in three modes - step, checkpoint, factory. Not for one issue (implement), not for a rename or a move to another language that the tests can judge alone (port), not for a closed run that nobody steers (orchestrate).
 ---
 
 # Conduct
@@ -23,7 +23,7 @@ The plan lives in a file, not in this conversation. `scripts/conduct.mjs` writes
 
 ## 1. Find the run, or prepare one
 
-1. **Look for a run.** `conduct.mjs list` prints the runs. An open one on this project is picked up: go to step 3. The file holds everything, so a new conversation can lead a run another one started.
+1. **Look for a run.** `conduct.mjs list` prints the runs. An open one on this project is picked up: go to "Pick up a run" below. The file holds everything, so a new conversation can lead a run another one started.
 2. **Check the inputs.** You need the tracker project that `to-issues` filled, its spec and its plan. Say what is missing and which skill makes it (`roast`, `to-plan`, `to-issues`). For a few loose issues, the issues alone are enough.
 3. **Check this conversation's model.** A conversation it starts runs at most on its own model and effort. Read them (`get_session` with `self`, in the desktop app). Code needs the newest Opus, at `high` effort or above. When this one is under that, ask the owner to change it before you launch.
 4. **Write the tasks** to `.grimoire/conduct/<key>.json`, one per open issue, read from the tracker:
@@ -34,15 +34,28 @@ The plan lives in a file, not in this conversation. `scripts/conduct.mjs` writes
 
    - `blockedBy` is the tracker's blocked-by, for issues still open. An issue already done is left out, and so is any mention of it.
    - `files` are the issue's declared files. A task with none runs alone in its repository, so find them in the code first.
-   - `kind: "other"` is for work that touches no code: a document, a ticket, a look-up. Add `complex: true` when it takes real thinking. Leave both out for code.
-5. **Start the run:**
+   - `kind: "other"` is for work that touches no code. With `files`, it changes documents and ends in a pull request. With none, it is a ticket or a look-up, and ends in a result. Add `complex: true` when it takes real thinking. Leave both out for code.
+5. **Settle Sigma once,** when the project has a `sigma` block and its work changes an app's UI. In `step` and `checkpoint`, ask the owner whether to run its gate, and add `--sigma` on a yes. In `factory`, add it only when they already said so. No conversation asks again.
+6. **Start the run:**
 
    ```
    conduct.mjs init --project "<the tracker project>" --key <its key> --tasks <file> --mode <mode> --spec <path> --plan <path>
    ```
 
    It refuses a plan with a cycle, a repository the config lacks, and a prototype's spec the owner did not pick. It prints the waves, and where each repository lands.
-6. **Show the owner the plan** as a drawing: `conduct.mjs status --mermaid`. Say in one line per repository who merges into its base. In `factory` mode, say it and go on.
+7. **Show the owner the plan** as a drawing: `conduct.mjs status --mermaid`. Say in one line per repository who merges into its base. In `factory` mode, say it and go on.
+
+A repository's work lands in a branch of the project, `project/<key>` or `conduct/<key>-<repo>`, then goes into its base as one last pull request, the task `<repo>:final`. Only a repository with a single task, tied to no other repository, goes straight to its base.
+
+### Pick up a run
+
+The conversations of the run wake the one that started them, and that one may be gone. For each task `next` lists as running:
+
+1. **Read its conversation** (`list_events` on its `session`). A report already there is taken in, as in step 3.
+2. **Still at work:** tell it with `SendMessage` that you lead the run now, with `notify_when_idle: true`, so its end wakes you.
+3. **Gone, or an agent of a conversation that ended:** `conduct.mjs fail <task> --reason "<what you saw>" --lost`.
+
+Then go on with step 2, "Give out the work".
 
 ## 2. Give out the work
 
@@ -82,13 +95,14 @@ A conversation that ends its turn wakes you with its last words. Its report is a
    - its diff, read against the issue. In doubt, send the `reviewer` agent on it;
    - what it changes for the pieces still to come. Tell those conversations.
 
-   What you find goes back: `conduct.mjs fail <task> --reason "<what>"`, and `next` gives it out again.
-4. **Merge it** when `by` is `conductor`, pinned to the reported head: `gh pr merge <url> --auto --merge --match-head-commit <head>`.
+   What you find goes back: `conduct.mjs fail <task> --reason "<what>"`, and `next` gives it out again, with its branch and its pull request. When its merge is queued, cancel that first: `gh pr merge <url> --disable-auto`. Otherwise GitHub would merge the fix before anyone has checked it. The same goes before a `drop`, and before `end --halted`.
+4. **Merge it** when `by` is `conductor` and `after` is empty, pinned to the reported head: `gh pr merge <url> --auto --merge --match-head-commit <head>`.
    - Into a branch of the project (`project/…`, `conduct/…`): always `--merge`. When GitHub requires no check on that branch, it refuses `--auto`: merge without it, once you have seen the checks the report names, and any check of the pull request, green.
-   - Into the base: only what `next` gives you, under every rule of `review`'s "Auto-merge, opt-in per repository", with the repository's `mergeMethod`. A branch of the project always goes in with `--merge`.
+   - Into the base: only what `next` gives you, under every rule of `review`'s "Auto-merge, opt-in per repository", with the repository's `mergeMethod`. A branch of the project always goes in with `--merge`, once no pull request into it is open. When a rule forbids it (GitHub requires no check there, or your account could go past one), never merge: `conduct.mjs leave <task> --reason "<the rule>"` makes it the owner's.
+   - `after` names the final pull requests that go in first: this one was built on them.
 
    When `by` is `owner`, give the owner the link and the command, and go on with the rest.
-5. **Record the landing** once it is merged: `conduct.mjs land <task>`. It asks the forge. A person's merge is recorded the same way. While checks still run, wait in a background command (`gh pr checks <url> --watch`), which wakes you. Never poll.
+5. **Record the landing** once it is merged: `conduct.mjs land <task>`. It asks the forge. A person's merge is recorded the same way, with `--run <id>` once the run has ended. While checks still run, wait in a background command (`gh pr checks <url> --watch`), which wakes you. Never poll.
 6. **Move the issue** in the tracker, as `workflows/project-branches.md` says: in review when its pull request opens, done only when its code is on the base.
 7. **Ask `next` again.**
 
@@ -108,10 +122,10 @@ A conversation that ends its turn wakes you with its last words. Its report is a
 
 ## 5. End
 
-The last pull requests, `final:<repo>`, take each project branch into its base, with the full gate. `next` gives them out when all the rest has landed.
+The last pull requests, `<repo>:final`, take each project branch into its base, with the full gate. `next` gives them out when all the rest has landed.
 
 1. When `next` says `finished`, run `conduct.mjs end`. To stop earlier, on the owner's word: `end --halted --reason "<why>"`, and tell the conversations to stop. `reopen --run <id>` goes on with it later.
-2. **What drifted.** Run `change-review.mjs recap` as `implement` does, on each repository, with `--id <runId>`.
+2. **What drifted.** The work is on the forge, not in the configured checkouts. For each repository, make a worktree of what was built, `git -C <checkout> worktree add --detach <project>/.grimoire/conduct/<runId>/<repo> origin/<its branch>` after a fetch. Then run one recap over them all, as `implement` does: `change-review.mjs recap --root <project> --base <base> --id <runId> --checkout <repo>=<that worktree> …`. Remove the worktrees once the videos, if any, are made.
 3. **Report** what the owner has now, the pull requests that wait for them, the `followUps` and `concerns` of the reports, and what each stopped task needs.
 4. **Offer to archive** the conversations. Archive only on their yes.
 5. **Next:** `crystallize`, once the review threads are settled.

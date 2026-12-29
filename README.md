@@ -99,7 +99,7 @@ roast → to-plan → to-issues → build ⇄ verify + review → land → cryst
 /crystallize         # after the PR: patch/create skills, add memory facts, sync docs, one reviewable PR
 /grimoire:conduct <project>   # or build the whole project in conversations: one leads, each piece gets its own
 /grimoire:port <change>       # a change the tests can judge alone (another language, another library), launched on the fly
-/orchestrate {specPath, planPath, project, repos}   # or the whole build half in one closed, replayable run
+/orchestrate {specPath, planPath, project, repos}   # or the whole build half in one closed run nobody steers
 /grimoire:factory <intent>    # the dark factory: A and B pitched in a video, you pick, it builds, a second video shows the result
 /grimoire:prototype <intent>  # two throwaway prototypes, A and B, from a self-roast that asks nothing
 /grimoire:logs       # what the loop decided, and why: a local HTML report of every run
@@ -136,9 +136,9 @@ flowchart LR
 | --- | --- |
 | a project, a feature, the factory's build | `conduct` |
 | the same behaviour in another language, library or API | `port` |
-| a tracker project as one closed run you can replay | `orchestrate` |
+| a tracker project as one closed run nobody steers | `orchestrate` |
 
-**Models.** Code runs on the newest Opus, at `high` effort or above. Plain work with no code runs on Sonnet. Haiku and `low` effort are never used by the roster, `conduct` or `port` (`AGENTS.md`, "Models and effort").
+**Models.** Code runs on the newest Opus, at `high` effort or above. Plain work with no code runs on Sonnet. Haiku and `low` effort are never used by the roster, `conduct` or `port` (`AGENTS.md`, "Models and effort"). `orchestrate`'s loop still picks a tier per task, Haiku and Sonnet included.
 
 **Running the loop.** `/orchestrate` needs a fourth input besides the three design artifacts: `repos`, the list of repositories with their owning agent, tags (for review-lens selection) and gate command.
 
@@ -446,7 +446,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/land`](skills/land/SKILL.md) | Take a reviewed PR to its merge: easy to review, every thread given an action, CI fixed at its cause, conflicts resolved, watched until a person merges |
 | [`memory/`](memory/README.md) | Harness and per-agent stores: small, capped, declarative facts |
 | [`AGENTS.md`](AGENTS.md) | The roster and the three learning stores |
-| [`workflows/`](workflows/README.md) | `orchestrate-loop.js` (engine, tested), `briefs/` and `personas/` (everything a dispatched agent reads) |
+| [`workflows/`](workflows/README.md) | `orchestrate-loop.js` (engine, tested), `port.js` (the workflow `port` launches, tested), `briefs/` and `personas/` (everything a dispatched agent reads) |
 | [`workflows/project-branches.md`](workflows/project-branches.md) | Small PRs per issue into one branch per project, one final PR to the base with the full gate: when to use it, the forge and tracker settings it needs, revert and re-land, and the revert exemption (`scripts/revert-check.mjs`) |
 | [`hooks/`](hooks/README.md) | the session-start hint and briefing headline, the `PreToolUse` guard, the pick gate and pick record, and the graph refresh after each subagent |
 | [`tools/graph/`](tools/graph/README.md) | the code graph: indexer, MCP server (`.mcp.json`), CLI, the page and its local server, research-only; `lsp plugin` and `lsp check` for the language servers beside it |

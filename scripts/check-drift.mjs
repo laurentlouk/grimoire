@@ -121,6 +121,11 @@ group('agents · frontmatter and AGENTS.md roster', (bad) => {
     for (const m of first.matchAll(/`([^`]+)`/g)) tableNames.add(m[1])
   }
   for (const a of agents) if (!tableNames.has(a.name)) bad(`AGENTS.md: no table row for agent \`${a.name}\` (agents/${a.file})`)
+  // the roster's Model column says what the definition does: "| `reviewer` | … | opus, high |"
+  for (const a of agents) {
+    const row = agentsMd.split('\n').find((l) => l.startsWith(`| \`${a.name}\` |`))
+    if (row && a.fm && !row.includes(`| ${a.fm.model}, ${a.fm.effort}`)) bad(`AGENTS.md: the row of \`${a.name}\` must say "${a.fm.model}, ${a.fm.effort}", as agents/${a.file} does`)
+  }
   for (const n of tableNames) {
     if (/[<>]/.test(n)) continue // placeholder, e.g. <repo>-engineer
     if (!agents.some((a) => a.name === n)) bad(`AGENTS.md: table names \`${n}\` but agents/${n}.md does not exist`)

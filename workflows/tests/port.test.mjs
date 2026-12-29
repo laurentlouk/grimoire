@@ -1,147 +1,246 @@
-// grimoire · tests for workflows/port.js: what lets a change through, and what stops it. The agents
-// are stubs with a small branch of their own, so the script's decisions are what is tested.
+// grimoire · tests for workflows/port.js: what lets a change through, and what stops it. The commands
+// the script writes are run for real, in bash and zsh, on scratch repositories; the builders and the
+// repairers are stubs that write and commit files. A few cases are about order only, and run nothing.
 //   Run:  node workflows/tests/port.test.mjs
-import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 let PASS = 0, FAIL = 0
 const ok = (c, m) => { if (c) PASS++; else FAIL++; console.log(`   ${c ? '✓' : '✗ FAIL:'} ${m}`) }
 const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), `${m}${JSON.stringify(a) === JSON.stringify(b) ? '' : ` (got ${JSON.stringify(a)})`}`)
+const has = (s, part, m) => ok(String(s).includes(part), `${m}${String(s).includes(part) ? '' : ` (got ${JSON.stringify(s)})`}`)
 
 const src = readFileSync(new URL('../port.js', import.meta.url), 'utf8')
 const Fn = Object.getPrototypeOf(async () => {}).constructor
 const script = new Fn('agent', 'phase', 'log', 'args', src.replace(/^export const meta/, 'const meta'))
+const run = (agent, args) => script(agent, () => {}, () => {}, args)
 
-const ARGS = { goal: 'JavaScript to Go', repo: '/r', base: 'b0', slug: 'go', proof: 'make test', frozen: ['tests/golden/**'], batches: [
-  { id: 'core', title: 'Core', files: ['core.js'] },
-  { id: 'cli', title: 'CLI', files: ['cli.js'], needs: ['core'] },
-  { id: 'io', title: 'IO', files: ['io.js'] },
-] }
-/** Runs the script. `runs(label, n)` may override what the runner gives; `built(id)` what a builder gives. */
-async function port(args = {}, { runs = () => null, built = () => null, map = null } = {}) {
-  const calls = [], models = []
-  let commit = 0, now = 0, most = 0, merging = 0, overlap = false
-  const agent = async (prompt, o) => {
-    calls.push(o.label); models.push([o.label, o.model, o.effort])
-    const n = calls.filter((l) => l === o.label).length
-    const kind = o.label.split(':')[0]
-    if (kind === 'convert') { now++; most = Math.max(most, now); await new Promise((r) => setTimeout(r, 5)); now--; return built(o.label.slice(8)) ?? { done: true, summary: 'ok', learned: '' } }
-    if (kind === 'map') return map
-    if (kind === 'repair') return { done: true, summary: 'fixed' }
-    if (kind === 'merge') { if (merging++) overlap = true; await new Promise((r) => setTimeout(r, 5)); merging-- }
-    const steps = [...prompt.matchAll(/^\d+\. (\w+):$/gm)].map((m) => ({ name: m[1], exit: 0, tail: '' }))
-    const undo = /reset --hard (\S+)/.exec(prompt)
-    const base = { head: undo ? undo[1] : `c${++commit}`, steps, frozenChanged: [], filesChanged: 3 }
-    const over = runs(o.label, n)
-    return over === undefined ? null : { ...base, ...(over || {}) }
-  }
-  const result = await script(agent, () => {}, () => {}, { ...ARGS, ...args })
-  return { result, calls, models, most, overlap }
+const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-port-')))
+process.on('exit', () => rmSync(TMP, { recursive: true, force: true }))
+const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+const SHELLS = existsSync('/bin/zsh') ? ['/bin/bash', '/bin/zsh'] : ['/bin/bash']
+const sh = (cmd, shell = SHELLS[0]) => { const r = spawnSync(shell, ['-c', cmd], { encoding: 'utf8', env, cwd: '/' }); return { exit: r.status, out: (r.stdout + r.stderr).trim() } }
+/** The same, without holding up the other launches. */
+const shell_ = (cmd, shell) => new Promise((done) => {
+  const child = spawn(shell, ['-c', cmd], { env, cwd: '/' })
+  let out = ''
+  for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { out += d })
+  child.on('close', (exit) => done({ exit, out: out.trim() }))
+})
+const q = (v) => `'${v.replace(/'/g, "'\\''")}'`
+const put = (dir, files) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t) } }
+const commit = (dir, m = 'x') => sh(`git -C ${q(dir)} add -A && git -C ${q(dir)} commit -qm '${m}'`)
+
+let n = 0
+/** A repository of a, b, c and d, all "old". Its proof fails on a file that says "broken". */
+function repo({ files = {}, name = `r${n++}` } = {}) {
+  const dir = join(TMP, name)
+  put(dir, { 'a.txt': 'old\n', 'b.txt': 'old\n', 'c.txt': 'old\n', 'd.txt': 'old\n', 'tests/golden': 'x\n', 'top.snap': 'x\n', '.gitignore': '.grimoire/\n.venv\n', 'proof.sh': '! grep -q broken ?.txt\n', ...files })
+  sh(`git -C ${q(dir)} init -q -b main`); commit(dir, 'base')
+  return { dir, base: sh(`git -C ${q(dir)} rev-parse HEAD`).out }
 }
-const red = (name, tail = 'boom') => ({ steps: [{ name, exit: 1, tail }] })
-const status = (r) => Object.fromEntries(r.result.batches.map((b) => [b.id, b.status]))
+/**
+ * Launches a port on it. `build(id, dir)` writes a batch's files (then they are committed, unless it
+ * returns false), `repair(dir, prompt, label)` fixes the branch, `runs(label, result)` changes what a run returned.
+ */
+async function port(r, args = {}, { build = () => {}, repair = () => {}, runs = (_, x) => x, map = null } = {}) {
+  const calls = [], prompts = {}, models = []
+  let shell = 0
+  const agent = async (prompt, o) => {
+    calls.push(o.label); prompts[o.label] = prompt; models.push([o.label, o.model, o.effort])
+    const [kind, id] = o.label.split(':')
+    if (kind === 'map') return map
+    if (kind === 'convert') {
+      const made = sh(/`(git -C .+? worktree add .+?)`/.exec(prompt)[1])
+      if (made.exit) return { done: false, summary: made.out }
+      const dir = `${r.dir}/.grimoire/port/${args.slug ?? 't'}/lanes/${id}`
+      put(dir, { [`${id}.txt`]: 'new\n' })
+      const said = await build(id, dir)
+      if (said === null) return null
+      if (said !== false) commit(dir, id)
+      return { done: true, summary: id, learned: `about ${id}`, ...(said && typeof said === 'object' ? said : {}) }
+    }
+    if (kind === 'repair') { await repair(`${r.dir}/.grimoire/port/${args.slug ?? 't'}/main`, prompt, o.label); return { done: true, summary: '' } }
+    const steps = []
+    const at = SHELLS[shell++ % SHELLS.length]
+    for (const [, name, cmd] of prompt.matchAll(/^\d+\. (\w+):\n```sh\n([\s\S]*?)\n```$/gm)) { const x = await shell_(cmd, at); steps.push({ name, exit: x.exit, tail: x.exit ? x.out : '' }); if (x.exit) break }
+    return runs(o.label, { head: sh(/head command[^\n]*\n```sh\n(.*)\n```/.exec(prompt)[1], at).out, steps })
+  }
+  const ids = args.ids ?? ['a', 'b']
+  const result = await run(agent, { goal: 'new words', repo: r.dir, base: r.base, slug: 't', proof: 'sh proof.sh', frozen: ['tests/golden'], maxRepairs: 1, batches: ids.map((id) => ({ id, files: [`${id}.txt`] })), ...args })
+  const read = (f) => { try { return readFileSync(join(result.worktree, f), 'utf8').trim() } catch { return null } }
+  return { result, calls, prompts, models, read, tip: result.worktree && sh(`git -C ${q(result.worktree)} rev-parse HEAD`).out }
+}
+const states = (p) => (p.result.batches || []).map((b) => b.status)
 
 console.log('a change that goes through')
 {
-  const r = await port()
-  eq([r.result.status, status(r)], ['proved', { core: 'in', cli: 'in', io: 'in' }], 'every batch is in, and the proof passes')
-  ok(r.calls.indexOf('convert:cli') > r.calls.indexOf('merge:core'), 'a batch starts once the ones it needs are merged')
-  ok(r.calls.indexOf('convert:io') < r.calls.indexOf('merge:core'), 'and the others do not wait')
-  eq([r.calls[0], r.calls.at(-1)], ['baseline', 'prove'], 'the baseline comes first, the proof last')
-  ok(!r.overlap, 'two merges never overlap')
-  ok(r.models.every(([l, m, e]) => (/^(convert|repair|map)/.test(l) ? m === 'opus' : m === 'sonnet') && ['medium', 'high', 'xhigh'].includes(e)), 'code runs on opus, commands on sonnet, nothing at low effort')
-  eq((await port({ lanes: 1 })).most, 1, 'lanes are kept')
+  const r = repo({ name: "it's a repo" })
+  const p = await port(r, { ids: ['a', 'b', 'c'], gone: '! grep -q old a.txt', setup: 'touch .venv', turn: 'env TURN=1', check: 'test -n "$TURN" && test -f .venv && sh proof.sh' })
+  eq([p.result.status, states(p), p.result.proof], ['proved', ['in', 'in', 'in'], [{ name: 'proof', exit: 0 }, { name: 'gone', exit: 0 }]], `every batch is in and proved, in a path with a space and a quote (${p.result.reason ?? ''})`)
+  eq(['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(p.read), ['new', 'new', 'new', 'old'], 'the branch holds them all')
+  eq(p.tip, p.result.head, 'at the head it returns')
+  eq([sh(`git -C ${q(r.dir)} rev-parse main`).out, sh(`git -C ${q(r.dir)} status --porcelain`).out], [r.base, ''], 'the checkout it started from is untouched')
+  ok(p.models.every(([l, m, e]) => (/^(convert|map)/.test(l) ? m === 'opus' && e === 'high' : m === 'sonnet' && e === 'medium')), 'code runs on opus, commands on sonnet')
+  has(p.prompts['convert:a'], 'Never touch these paths, they judge the change: tests/golden', 'a builder is told what judges')
+  const again = await port(r)
+  eq(again.result.status, 'refused', 'the same slug is not launched twice')
+  has(again.result.reason, 'take another slug', 'and it says what to do')
+  eq(p.tip, sh(`git -C ${q(p.result.worktree)} rev-parse HEAD`).out, 'nor does it touch the first run')
+}
+{
+  const p = await port(repo(), { batches: undefined, ids: undefined }, { map: { rules: 'errors as values', batches: [{ id: 1, title: 'A', files: ['1.txt'], needs: [] }, { id: 2, title: 'B', files: ['2.txt'], needs: [1] }] } })
+  eq(p.result.status, 'proved', 'an agent plans the batches when none are given')
+  has(p.prompts['convert:2'], 'errors as values', 'its rules reach the builders')
+  has(p.prompts['convert:2'], 'about 1', 'and so does what an earlier batch learned')
+  ok(p.calls.indexOf('convert:2') > p.calls.indexOf('merge:1'), 'an id given as a number is still waited for')
 }
 
-console.log('what refuses to start')
-for (const [args, opts, why] of [
-  [{ proof: '' }, {}, 'missing: proof'],
-  [{ frozen: [] }, {}, 'frozen is empty'],
-  [{ slug: 'a b; rm' }, {}, 'slug'],
-  [{}, { runs: (l) => (l === 'baseline' ? red('proof', '2 failed') : null) }, 'the baseline is not green'],
-  [{}, { runs: (l) => (l === 'baseline' ? { steps: [{ name: 'worktree', exit: 0, tail: '' }] } : null) }, 'proof did not run'],
-  [{}, { runs: (l) => (l === 'baseline' ? undefined : null) }, 'the runner returned nothing'],
-  [{ batches: [] }, {}, 'no batch'],
-  [{ batches: [{ id: 'a', files: ['x'] }, { id: 'b', files: ['x'] }] }, {}, 'x is in a and in b'],
-  [{ batches: [{ id: 'a', files: ['x'], needs: ['b'] }, { id: 'b', files: ['y'], needs: ['a'] }] }, {}, 'in a circle'],
-  [{ batches: [{ id: 'a', files: ['x'], needs: ['z'] }] }, {}, 'which is no batch'],
-]) {
-  const { result, calls } = await port(args, opts)
-  ok(result.status === 'refused' && result.reason.includes(why) && !calls.some((c) => c.startsWith('convert')), `${why} (${result.status}: ${result.reason})`)
+console.log('what refuses to start, and leaves nothing behind')
+const refusals = [
+  [{ proof: '' }, 'missing: proof'],
+  [{ frozen: [] }, 'frozen is empty'],
+  [{ slug: 'a b; rm' }, 'slug'],
+  [{ base: 'main' }, 'a commit, 40 characters'],
+  [{ frozen: ['tests/{a,b}'] }, 'no braces'],
+  [{ frozen: [':(exclude)x'] }, 'a path or a glob'],
+  [{ frozen: ['../x'] }, 'a path or a glob'],
+  [{ frozen: ['tests/golden', 'test/golden'] }, 'no tracked file matches test/golden'],
+  [{ frozen: ['.venv'] }, 'no tracked file matches .venv'],
+  [{}, 'proof exited 1', { 'a.txt': 'broken\n' }],
+  [{ check: 'no-such-check' }, 'check exited'],
+  [{ setup: 'false' }, 'setup exited 1'],
+  [{ gone: '! grep -rq old no-such-folder' }, 'would prove nothing'],
+  [{ batches: [] }, 'no batch'],
+  [{ batches: [{ id: 'a', files: ['x'] }, { id: 'b', files: ['x'] }] }, 'x is in a and in b'],
+  [{ batches: [{ id: 'a', files: ['x'] }, { id: 'A', files: ['y'] }] }, 'the same id'],
+  [{ batches: [{ id: 'a', files: ['x'], needs: ['b'] }, { id: 'b', files: ['y'], needs: ['a'] }] }, 'in a circle'],
+  [{ batches: [{ id: 'a', files: ['x'], needs: ['z'] }] }, 'which is no batch'],
+]
+const launched = await Promise.all(refusals.map(async ([args, , files]) => { const r = repo({ files }); return [r, await port(r, args)] }))
+for (const [i, [, why]] of refusals.entries()) {
+  const [r, p] = launched[i]
+  ok(p.result.status === 'refused' && p.result.reason.includes(why) && !p.calls.some((c) => c.startsWith('convert')), `${why} (${p.result.status}: ${p.result.reason})`)
+  ok(!existsSync(join(r.dir, '.grimoire/port/t')) && !sh(`git -C ${r.dir} branch --list 'port/*'`).out, '   and nothing is left')
+}
+{
+  const p = await port(repo(), {}, { runs: (l, x) => (l === 'baseline' ? { ...x, steps: x.steps.filter((s) => s.name !== 'judge') } : x) })
+  has(p.result.reason, 'judge did not run', 'a step the runner leaves out is not a pass')
+}
+
+console.log('what judges')
+const judged = [['tests/golden', 'tests/golden'], ['./tests/', 'tests/golden'], ['**/*.snap', 'top.snap'], ['tests/**', 'tests/new'], ['tests', 'tests/new']]
+const writes = await Promise.all(judged.map(([frozen, file]) => port(repo(), { frozen: [frozen] }, { build: (id, dir) => { if (id === 'b') put(dir, { [file]: 'mine\n' }) } })))
+for (const [i, [frozen, file]] of judged.entries()) {
+  const p = writes[i]
+  eq(states(p), ['in', 'failed'], `${frozen}: a batch that writes ${file} is out`)
+  has(p.result.batches[1].why, file, '   and the file is named')
+}
+{
+  const p = await port(repo(), { proof: 'echo y >> tests/golden' })
+  has(p.result.reason, 'must be put back', 'a proof that rewrites what judges it is refused at once')
+}
+
+console.log('a batch that is not really in')
+{
+  const none = await port(repo(), {}, { build: (id) => (id === 'b' ? false : undefined) })
+  eq(states(none), ['in', 'failed'], 'one that committed nothing')
+  has(none.result.batches[1].why, 'none of its files changed', '   and it says so')
+  const back = await port(repo(), {}, {
+    build: (id, dir) => { if (id === 'b') put(dir, { 'b.txt': 'broken\n' }) },
+    repair: (dir) => sh(`git -C ${dir} revert --no-edit -m 1 HEAD`),
+  })
+  eq(states(back), ['in', 'failed'], 'one whose repair took it back out')
+  const gaveUp = await port(repo(), {}, { build: (id) => (id === 'b' ? { done: false, summary: 'could not' } : undefined) })
+  eq([gaveUp.result.batches[1], gaveUp.calls.includes('merge:b')], [{ id: 'b', status: 'failed', why: 'could not' }, false], 'one whose builder gave up is not merged')
+  const dead = await port(repo(), {}, { build: (id) => (id === 'b' ? null : undefined) })
+  eq([dead.result.batches[1].why, dead.calls.includes('merge:b')], ['its agent returned nothing', false], 'nor one whose builder died')
 }
 
 console.log('red, then repaired')
 {
-  const r = await port({}, { runs: (l) => (l === 'merge:core' ? red('check') : null) })
-  eq([r.result.status, r.result.batches[0].repairs], ['proved', 1], 'a red check is repaired in place')
-  ok(r.calls.includes('repair:core, Core#1') && r.calls.includes('run:core, Core#1'), 'and another agent runs it again')
+  const p = await port(repo(), {}, {
+    build: (id, dir) => put(dir, { 'shared.txt': `${id}\n`, ...(id === 'a' ? { 'a.txt': 'broken\n' } : {}) }),
+    repair: (dir, prompt) => { put(dir, { 'shared.txt': 'both\n', ...(prompt.includes('port/t-a') ? { 'a.txt': 'new\n' } : {}) }); commit(dir, 'repaired') },
+  })
+  eq([p.result.status, p.result.batches.map((b) => b.repairs)], ['proved', [1, 1]], `a red check, then a conflict, each repaired in place (${p.result.reason ?? ''})`)
+  eq([p.read('a.txt'), p.read('shared.txt')], ['new', 'both'], 'with the repairs in the branch')
+  eq(p.models.filter(([l]) => l.startsWith('repair')).map(([, m, e]) => `${m} ${e}`), ['opus xhigh', 'opus xhigh'], 'at more effort')
+  const dirty = await port(repo(), { ids: ['a'] }, { build: (id, dir) => put(dir, { 'a.txt': 'broken\n' }), repair: (dir) => put(dir, { 'a.txt': 'new\n' }) })
+  has(dirty.result.batches[0].why, ' M a.txt', 'a repair that is not committed is no repair, and what is left is named')
 }
 
 console.log('red for good')
 {
-  const r = await port({ maxRepairs: 2 }, { runs: (l) => (/core/.test(l) && !l.startsWith('undo') ? red('check') : null) })
-  eq([r.result.status, status(r)], ['partial', { core: 'failed', cli: 'blocked', io: 'in' }], 'a batch that stays red goes out, what needs it is blocked, the rest is in')
-  eq(r.calls.filter((c) => c.startsWith('repair:')).length, 2, 'after the cap')
-  ok(r.calls.includes('undo:core') && !r.calls.includes('prove'), 'its merge is undone, and nothing is called proved')
-  const b = await port({ maxRepairs: 1 }, { runs: (l) => (l === 'undo:core' ? { head: 'zz' } : /core/.test(l) ? red('check') : null) })
-  eq(b.result.status, 'red', 'a branch that cannot go back is said to be red')
+  // c starts while a is merged, red, and under repair: b holds the one lane until then
+  let told = null, cStarted, aRed
+  const c = new Promise((r) => { cStarted = r }), red = new Promise((r) => { aRed = r })
+  const p = await port(repo(), { ids: ['a', 'b', 'c', 'd'], lanes: 1, batches: ['a', 'b', 'c', 'd'].map((id) => ({ id, files: [`${id}.txt`], needs: id === 'd' ? ['a'] : [] })) }, {
+    build: async (id, dir) => { if (id === 'b') await red; if (id === 'a') put(dir, { 'a.txt': 'broken\n', 'extra.txt': 'x' }); if (id === 'c') { told = readFileSync(join(dir, 'a.txt'), 'utf8'); cStarted() } },
+    repair: async (dir) => { put(dir, { 'left.txt': 'x' }); aRed(); await c },
+  })
+  eq([p.result.status, states(p)], ['partial', ['failed', 'in', 'in', 'blocked']], 'the batch goes out, what needs it is blocked, the others are in')
+  eq(told, 'old\n', 'a lane never starts from a branch under repair')
+  eq([p.read('a.txt'), p.read('extra.txt'), p.read('left.txt'), p.tip === p.result.head], ['old', null, null, true], 'the branch is back at a green head, with nothing of it left')
+  eq(sh(`git -C ${p.result.worktree} log --oneline --all --grep '^a$' && git -C ${p.result.worktree} merge-base --is-ancestor port/t-a HEAD`).exit, 1, 'and the failed batch is not in its history')
+  ok(!p.calls.includes('prove'), 'nothing is called proved')
+}
+for (const [what, opts] of [
+  ['a conflict nobody solves', { build: (id, dir) => put(dir, { 'shared.txt': `${id}\n` }) }],
+  ['a repairer that throws', { build: (id, dir) => { if (id === 'b') put(dir, { 'b.txt': 'broken\n' }) }, repair: () => { throw new Error('budget') } }],
+]) {
+  const p = await port(repo(), {}, opts)
+  eq([p.result.status, states(p), p.tip === p.result.head, sh(`git -C ${p.result.worktree} status --porcelain`).out], ['partial', ['in', 'failed'], true, ''], `${what}: undone, at the last green head`)
+}
+{
+  const broken = { build: (id, dir) => { if (id === 'a') put(dir, { 'a.txt': 'broken\n' }) } }
+  const p = await port(repo(), { lanes: 1 }, { ...broken, runs: (l, x) => (l.startsWith('undo') ? null : x) })
+  eq([p.result.status, states(p)], ['red', ['failed', 'blocked']], 'when it cannot be undone, the run is red and merges nothing more')
+  const lies = await port(repo(), { lanes: 1 }, { ...broken, runs: (l, x) => (l === 'undo:a' ? { head: x.head, steps: [{ name: 'back', exit: 1, tail: '' }] } : x) })
+  eq(lies.result.status, 'red', 'nor when the undo failed')
 }
 
-console.log('what is not a proof')
+console.log('a runner that dies')
 {
-  const f = await port({ maxRepairs: 1 }, { runs: (l) => (/core/.test(l) && !l.startsWith('undo') ? { frozenChanged: ['tests/golden/a.txt'] } : null) })
-  eq([f.result.status, f.result.batches[0].status], ['partial', 'failed'], 'a batch that touched what judges it does not get in')
-  ok(f.result.batches[0].why.includes('tests/golden/a.txt'), 'and the path is named')
-  eq((await port({}, { built: (id) => (id === 'io' ? { done: false, summary: 'could not' } : null) })).result.batches[2], { id: 'io', status: 'failed', why: 'could not' }, 'a builder that gave up is not merged')
-  const last = await port({ gone: '! grep -r require src', maxRepairs: 1 }, { runs: (l) => (/^(prove|run:the whole)/.test(l) ? red('gone', 'src/a.js') : null) })
-  eq([last.result.status, last.result.reason.startsWith('gone exited 1')], ['red', true], 'old code that is still there fails the proof')
-  eq((await port({}, { runs: (l) => (l === 'prove' ? { filesChanged: 0 } : null) })).result.status, 'red', 'a green proof on no change is no port')
+  const p = await port(repo(), {}, { runs: (l, x) => (l === 'merge:a' ? null : x) })
+  eq([p.result.status, p.calls.some((c) => c.startsWith('repair'))], ['proved', false], 'is run again, and no code is blamed for it')
 }
 
-console.log('the map')
+console.log('the proof')
 {
-  const map = { rules: 'errors as values', batches: ARGS.batches.map((b) => ({ needs: [], ...b })) }
-  eq((await port({ batches: undefined }, { map })).result.status, 'proved', 'with no batches given, an agent plans them')
-  eq((await port({ batches: undefined }, { map: null })).result.status, 'refused', 'and no plan is no start')
+  const file = 'if test -d .git || true; then test ! -f need.txt || test -f gen.txt; fi\n'
+  const p = await port(repo({ files: { 'proof.sh': file } }), { ids: ['a'], check: 'touch gen.txt; sh proof.sh' }, { build: (id, dir) => put(dir, { 'need.txt': 'x', '.gitignore': '.grimoire/\ngen.txt\n' }) })
+  eq(p.result.status, 'red', 'a file nobody committed proves nothing: it runs in a fresh worktree')
+  const moved = await port(repo(), { ids: ['a'], check: 'sh proof.sh', proof: 'if grep -q new a.txt; then echo y >> tests/golden; fi' })
+  eq([moved.result.status, moved.result.reason.includes('must be put back')], ['red', true], 'a proof that rewrites what judges it, once the code has changed, is none')
+  const old = await port(repo(), { ids: ['a'], gone: '! grep -q old ?.txt' })
+  eq([old.result.status, old.result.reason.startsWith('gone exited 1')], ['red', true], 'old code that is still there fails it')
+  const fixed = await port(repo(), { ids: ['a'], gone: '! grep -q old ?.txt' }, { repair: (dir) => { put(dir, { 'b.txt': 'new\n', 'c.txt': 'new\n', 'd.txt': 'new\n' }); commit(dir) } })
+  eq([fixed.result.status, fixed.tip === fixed.result.head], ['proved', true], 'and is repaired too')
 }
 
-console.log('the commands, on a real repository')
+console.log('order')
 {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-port-')))
-  process.on('exit', () => rmSync(repo, { recursive: true, force: true }))
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
-  const sh = (cmd, shell = 'bash') => { const r = spawnSync(shell, ['-c', cmd], { encoding: 'utf8', env, cwd: '/' }); return { exit: r.status, out: (r.stdout + r.stderr).trim() } }
-  mkdirSync(join(repo, 'tests'))
-  for (const [f, t] of [['a.txt', 'old\n'], ['b.txt', 'old\n'], ['c.txt', 'old\n'], ['tests/golden', 'x\n'], ['.gitignore', '.grimoire/\n'], ['proof.sh', '! grep -q broken a.txt b.txt c.txt\n']]) writeFileSync(join(repo, f), t)
-  sh(`git -C ${repo} init -q -b main && git -C ${repo} add -A && git -C ${repo} commit -qm base`)
-  const base = sh(`git -C ${repo} rev-parse HEAD`).out
-  // a runner that runs, and builders that commit: b breaks the proof for good, c touches what judges it
-  const agent = async (prompt, o) => {
-    const [kind, id] = o.label.split(':')
-    if (kind === 'convert') {
-      sh(/`(git -C \S+ worktree add [^`]+)`/.exec(prompt)[1])
-      const dir = `${repo}/.grimoire/port/t/${id}`
-      writeFileSync(join(dir, `${id}.txt`), id === 'b' ? 'broken\n' : 'new\n')
-      if (id === 'c') appendFileSync(join(dir, 'tests/golden'), 'y\n')
-      return { done: sh(`git -C ${dir} add -A && git -C ${dir} commit -qm ${id}`).exit === 0, summary: id }
-    }
-    if (kind === 'repair') return { done: false, summary: 'no idea' }
-    const steps = []
-    for (const [, name, run] of prompt.matchAll(/^\d+\. (\w+):\n```sh\n([\s\S]*?)\n```$/gm)) { const r = sh(run, steps.length % 2 && existsSync('/bin/zsh') ? '/bin/zsh' : 'bash'); steps.push({ name, exit: r.exit, tail: r.out }); if (r.exit) break }
-    const [head, frozen, count] = [...prompt.matchAll(/^- \w+: `(.*)`$/gm)].map((m) => sh(m[1]).out)
-    return { head, steps, frozenChanged: frozen.split('\n').filter(Boolean), filesChanged: Number(count) }
+  // no command runs here: only when each agent starts and ends
+  const plan = { goal: 'g', repo: '/r', base: 'b'.repeat(40), slug: 's', proof: 'p', frozen: ['t'], batches: [{ id: 'core', files: ['1'] }, { id: 'cli', files: ['2'], needs: ['core'] }, ...Array.from({ length: 6 }, (_, i) => ({ id: `x${i}`, files: [`x${i}`] }))] }
+  const watch = async (args) => {
+    const calls = []
+    let now = 0, most = 0, merging = 0, overlap = false, c = 0
+    const result = await run(async (prompt, o) => {
+      calls.push(o.label)
+      const kind = o.label.split(':')[0]
+      if (kind === 'convert') { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 5)); now--; return { done: true, summary: '' } }
+      if (kind === 'merge') { if (merging++) overlap = true; await new Promise((r) => setTimeout(r, 5)); merging-- }
+      return { head: `h${++c}`, steps: [...prompt.matchAll(/^\d+\. (\w+):$/gm)].map((m) => ({ name: m[1], exit: 0, tail: '' })) }
+    }, { ...plan, ...args })
+    return { result, calls, most, overlap }
   }
-  const go = (slug, ids) => script(agent, () => {}, () => {}, { goal: 'new words', repo, base, slug, proof: 'sh proof.sh', gone: '! grep -q old a.txt', frozen: ['tests/golden'], maxRepairs: 1, batches: ids.map((id) => ({ id, files: [`${id}.txt`] })) })
-  const r = await go('t', ['a', 'b', 'c'])
-  eq([r.status, r.batches.map((b) => b.status)], ['partial', ['in', 'failed', 'failed']], `the good batch is in, the broken one and the one that moved its judge are out (${r.reason ?? ''})`)
-  eq(['a', 'b', 'c'].map((f) => readFileSync(join(r.worktree, `${f}.txt`), 'utf8').trim()), ['new', 'old', 'old'], 'and the branch holds the good one alone')
-  eq([sh(`git -C ${r.worktree} rev-parse HEAD`).out, sh(`git -C ${r.worktree} status --porcelain`).out], [r.head, ''], 'clean, at its last green head')
-  eq([sh(`git -C ${repo} rev-parse main`).out, sh(`git -C ${repo} status --porcelain`).out], [base, ''], 'the checkout it started from is untouched')
-  sh(`git -C ${repo} worktree remove --force ${repo}/.grimoire/port/t/a; rm -rf ${repo}/.grimoire/port/t; git -C ${repo} worktree prune; git -C ${repo} branch -D port/t port/t-a port/t-b port/t-c`)
-  const g = await go('t', ['a'])
-  eq([g.status, g.filesChanged, g.proof], ['proved', 1, [{ name: 'proof', exit: 0 }, { name: 'gone', exit: 0 }]], `a clean change is proved (${g.reason ?? ''})`)
+  const r = await watch({})
+  eq([r.result.status, r.most, r.overlap], ['proved', 4, false], 'four lanes, and one merge at a time')
+  ok(r.calls.indexOf('convert:cli') > r.calls.indexOf('merge:core') && r.calls.indexOf('convert:x0') < r.calls.indexOf('merge:core'), 'a batch waits for what it needs, and for nothing else')
+  eq((await watch({ lanes: 1 })).most, 1, 'the number of lanes is kept')
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)

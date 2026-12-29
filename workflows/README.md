@@ -35,6 +35,7 @@ The prose every dispatched agent reads lives next to the script, in `briefs/*.md
 | File | What it is |
 | ---- | ---------- |
 | `workflows/orchestrate-loop.js` | The commented source the tests drive. It is over the Workflow tool's 524,288-byte script limit, which refuses it by path and inline alike. |
+| `workflows/port.js` | Another workflow, apart from the loop: a change its tests can judge alone, launched on the fly by the `port` skill. Run as it is, no build. |
 | `workflows/dist/orchestrate-loop.js` | The same code without its comments. Built by `npm run engine:build` (tree-sitter, the code graph's parser: `npm ci --prefix tools/graph`), which proves the token stream unchanged before it writes. |
 
 The build's last line stamps the source's hash. With it, the drift check (`npm run check`)

@@ -32,7 +32,7 @@ flowchart TB
 | --- | --- |
 | a project of issues, a feature, the factory's build | `conduct`: conversations |
 | a change whose tests say it all: another language, another library, a wide rename | `port`: a dynamic workflow, launched on the fly |
-| a tracker project that must run as one closed, replayable run | `orchestrate`: kept as it is |
+| a tracker project that must run as one closed run nobody steers | `orchestrate`: kept as it is |
 
 ## Decisions
 
@@ -48,13 +48,16 @@ flowchart TB
 | D8 | Two tasks of one repository run together only when their declared files are apart. A task with no declared files runs alone in its repository | Trusting git to merge them |
 | D9 | A report is a claim. A task lands when the forge says its PR is merged at the reported head | Reading "done" in a message |
 | D10 | Only the conductor merges, under the rules `review` and `land` already have. The base keeps its rules (D17) | Each conversation merging its own |
-| D17 | A repository with two tasks or more lands them in a branch of the project, then one final pull request goes into the base, even with no `branchModel`. The conductor merges into that branch, as the loop merges into its run branch | Each task into the base: every dependent would wait for a person |
+| D17 | A repository lands its work in a branch of the project, then one final pull request goes into the base, even with no `branchModel`. Only a repository with a single task, tied to no other repository, goes straight to the base. The conductor merges into that branch, as the loop merges into its run branch | Each task into the base: every dependent would wait for a person |
+| D18 | A final pull request goes into its base after those of the repositories its work was built on. A merge that a rule forbids is left for a person (`leave`), and the run ends without it | Any order: a repository would reach production before what it calls |
+| D19 | What a pull request holds is read on the forge when it is reported: its repository, its head, its branch, its files. The files may raise the review policy, never lower it | The report's word |
+| D20 | A yes to a merge is for the head that was reported. A new report asks again | A yes to the task |
 | D11 | A failed task is retried twice, then it is the owner's, in every mode. Work that does not depend on it goes on | Replanning by a model of its own |
 | D12 | Heavy commands take turns, two at a time on a machine, through `conduct.mjs heavy` | Every conversation building at once: tests then fail on time limits |
 | D13 | Code is Opus. Other work is Sonnet, unless it is complex: then it is Opus too. Haiku and Fable are never picked. Effort is `medium`, `high` or `xhigh`, never `low` | Small models to save tokens |
 | D14 | A model is named by its family, never by its version. Claude Code resolves the family to its newest version. Where the host wants an exact id, the conductor takes the newest of the family it is offered | A version in a file: it ages |
 | D15 | A build on a prototype's spec needs the owner's pick. `conduct.mjs init` asks the pick gate's own `judge` | Relying on the hook: it sees workflow launches only |
-| D16 | `port` accepts a change on commands, not on opinions: the baseline is green first, the tests are frozen, and the full proof passes at the end | A review panel per batch |
+| D16 | `port` accepts a change on commands, not on opinions: the baseline is green first, what judges is frozen, each batch must have changed its files, and the full proof passes at the end in a fresh worktree | A review panel per batch |
 
 ## The modes
 
@@ -72,7 +75,8 @@ In every mode, a question only the owner can answer reaches them, and so does a 
 stateDiagram-v2
   [*] --> waiting
   waiting --> running: start
-  running --> reported: a report with its PR
+  running --> reported: a report, its PR checked on the forge
+  running --> landed: work with no PR, its result given
   running --> asked: a question for the owner
   asked --> running: answered
   running --> waiting: failed, tried again

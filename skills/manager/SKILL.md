@@ -179,7 +179,7 @@ Read the file it printed, and give the user:
 - **Decide**, **Do** and **Hand to AI** in full. Each item comes with its link, its **new** or **changed** badge, why it is there, and its next step. For Hand to AI, its repo too. The items are:
   - issues;
   - pull requests: a review to give, CI to fix, an approval to merge;
-  - runs: a halted or stale run, or one that drained with tasks needing attention, with the `/grimoire:orchestrate` command that resumes it. For one marked "finished outside the loop?", the `/grimoire:manager close` command that closes it.
+  - runs: a halted or stale run, or one that drained with tasks needing attention, with the command that resumes it (`/grimoire:conduct` for a run conversations built, else `/grimoire:orchestrate`). For one marked "finished outside the loop?", the `/grimoire:manager close` command that closes it.
 - the issues held back only by their repo ("repo not checked out: …, fix: …"), so the user can fix it before launching (step 6);
 - **Waiting on others** and **Not now** as counts, unless the user asks for them;
 - the briefing's path, to open later;

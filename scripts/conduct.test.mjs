@@ -21,8 +21,8 @@ const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-conduct-')))
 process.on('exit', () => rmSync(TMP, { recursive: true, force: true }))
 
 const CONFIG = { baseBranch: 'origin/main', repos: [
-  { name: 'api', path: 'repositories/api', agent: 'api-engineer', branchModel: 'project', strictPaths: ['src/ledger/**'] },
-  { name: 'web', path: 'repositories/web', agent: 'web-engineer' },
+  { name: 'api', path: 'repositories/api', remote: 'git@github.com:acme/api.git', agent: 'api-engineer', branchModel: 'project', strictPaths: ['src/ledger/**'] },
+  { name: 'web', path: 'repositories/web', remote: 'https://github.com/acme/web', agent: 'web-engineer' },
 ] }
 const TASKS = [
   { id: 'SHOP-1', title: 'Orders table', repo: 'api', slice: 1, files: ['src/orders/table.ts'] },
@@ -43,14 +43,22 @@ function shop(tasks = TASKS, config = CONFIG) {
   const init = (...extra) => run('init', '--project', 'SHOP export', '--key', 'shop', '--tasks', join(root, 'tasks.json'), '--run', 'r1', ...extra)
   const next = () => JSON.parse(run('next', '--json').out)
   const state = () => JSON.parse(readFileSync(join(root, '.grimoire/runs/r1/conduct.json'), 'utf8'))
-  const pr = (num, over = {}) => writeFileSync(join(root, `pr-${num}.json`), JSON.stringify({ state: 'MERGED', headRefOid: head(num), baseRefName: 'project/shop', mergeCommit: { oid: 'f'.repeat(40) }, ...over }))
-  const report = (task, num, over = {}) => { const f = join(root, `report-${task.replace(':', '-')}.json`); writeFileSync(f, JSON.stringify({ ...REPORT(task, num), ...over })); return run('report', task, '--file', f) }
+  /** What the forge says of pull request `num`, for `task`: open, at its head, where it should be, until told otherwise. */
+  const pr = (num, task, over = {}) => {
+    const t = task && state().tasks[task], at = t && state().targets[t.repo]
+    writeFileSync(join(root, `pr-${num}.json`), JSON.stringify({ state: 'OPEN', isDraft: false, headRefOid: head(num), headRefName: t?.final ? at.branch : `issue/${num}`, baseRefName: t ? (t.final ? at.base : at.branch) : 'main', mergeCommit: null, files: [{ path: t?.files[0] ?? 'src/x.ts' }], changedFiles: 1, ...over }))
+  }
+  const merged = (num, task, over = {}) => pr(num, task, { state: 'MERGED', mergeCommit: { oid: 'f'.repeat(40) }, ...over })
+  const send = (task, raw) => { const f = join(root, `report-${task.replace(':', '-')}.json`); writeFileSync(f, JSON.stringify(raw)); return run('report', task, '--file', f) }
+  const full = (task, num, over = {}) => { const t = state().tasks[task]; return { ...REPORT(task, num, t), ...over } }
+  const report = (task, num, over = {}, forge = {}) => { pr(num, task, forge); return send(task, full(task, num, over)) }
+  const begin = (task, w = 'w', ...more) => run('start', task, '--worker', w, ...(state().workers[w] || more.length ? more : ['--id', `local_${w}`]))
   /** From start to landed, in the conversation `w`. */
-  const build = (task, num, w = `w${num}`, over = {}) => { const s = run('start', task, '--worker', w, ...(state().workers[w] ? [] : ['--id', `local_${w}`])); const r = report(task, num); pr(num, over); const l = run('land', task); return [s, r, l] }
-  return { root, run, init, next, state, pr, report, build }
+  const build = (task, num, w = `w${num}`) => { const all = [begin(task, w), report(task, num)]; merged(num, task); all.push(run('land', task)); return all.find((x) => x.code) ?? all[2] }
+  return { root, run, init, next, state, pr, merged, send, full, report, begin, build }
 }
 const head = (num) => String(num).padStart(40, 'a')
-const REPORT = (task, num) => ({ task, status: 'DONE', summary: `Built ${task}`, pr: `https://github.com/acme/api/pull/${num}`, head: head(num), branch: `issue/${num}`, files: ['src/x.ts'], checks: [{ command: 'npm test', exit: 0 }], review: { verdict: 'PASS', by: 'reviewer', open: [] } })
+const REPORT = (task, num, t = { repo: 'api', policy: 'strict' }) => ({ task, status: 'DONE', summary: `Built ${task}`, pr: `https://github.com/acme/${t.repo}/pull/${num}`, head: head(num), branch: t.final ? `project/shop` : `issue/${num}`, checks: [{ command: 'npm test', exit: 0 }], review: { verdict: 'PASS', policy: t.policy, by: 'reviewer', open: [] } })
 const ids = (l) => l.map((x) => x.task)
 
 console.log('models and effort')
@@ -84,9 +92,9 @@ console.log('init')
 {
   const p = shop(), r = p.init('--mode', 'factory')
   eq(r.code, 0, `init (${r.err})`)
-  has(r.out, '4 tasks in 3 waves', 'the project-branch repository gets its final pull request')
-  eq(p.state().tasks['final:api'].blockedBy, ['SHOP-1', 'SHOP-2'], 'which waits for its tasks')
-  eq([p.state().targets.api.branch, p.state().targets.web.branch], ['project/shop', 'main'], 'where each repository lands')
+  has(r.out, '3 tasks in 4 waves', 'the final pull requests are waves, not tasks')
+  eq(p.state().tasks['api:final'].blockedBy, ['SHOP-1', 'SHOP-2'], 'which waits for its tasks')
+  eq([p.state().targets.api.branch, p.state().targets.web.branch], ['project/shop', 'conduct/shop-web'], 'where each repository lands')
   eq(p.state().tasks['SHOP-3'].policy, 'strict', 'a task behind another repository is strict')
   const again = p.init()
   eq(again.code, 1, 'a second run of the same project is refused')
@@ -96,42 +104,75 @@ console.log('init')
     [[TASKS[1]], 1, 'SHOP-1, which is not a task'],
     [[{ ...TASKS[0], repo: 'ios' }], 1, 'ios is not a repository'],
     [[TASKS[0], TASKS[0]], 2, 'there twice'],
-    [[{ ...TASKS[0], id: 'final:api' }], 2, "the script's own"],
+    [[{ ...TASKS[0], id: 'api:final' }], 2, "the script's own"],
     [[{ ...TASKS[0], files: 'src' }], 2, 'files must be a list'],
+    [[{ ...TASKS[0], id: 'constructor' }], 2, 'reserved'],
     [[], 2, 'expected a list of tasks'],
   ]) { const q = shop(tasks).init(); eq(q.code, code_, `refused: ${why}`); has(q.err, why, 'with why') }
 }
 
+has(shop().init('--mod', 'factory').err, '--mod: no such flag', 'a flag it does not know is refused')
+
 console.log('where the work lands')
 {
-  const two = [{ id: 'A', title: 'A', repo: 'web', files: ['a.ts'] }, { id: 'B', title: 'B', repo: 'web', files: ['b.ts'], blockedBy: ['A'] }]
-  const p = shop(two)
+  const A = { id: 'A', title: 'A', repo: 'web', files: ['a.ts'] }, B = { id: 'B', title: 'B', repo: 'web', files: ['b.ts'], blockedBy: ['A'] }
+  const p = shop([A, B])
   has(p.init('--mode', 'factory').out, 'web: lands in conduct/shop-web', 'two tasks in a repository get a branch of their own, with no config')
-  eq(p.state().tasks['final:web'].blockedBy, ['A', 'B'], 'and one final pull request')
-  eq(p.build('A', 1, 'w', { baseRefName: 'conduct/shop-web' })[2].code, 0, 'the first lands there')
+  eq(p.state().tasks['web:final'].blockedBy, ['A', 'B'], 'and one final pull request')
+  eq(p.build('A', 1, 'w').code, 0, 'the first lands there')
   eq(ids(p.next().start), ['B'], 'and the second waits for no person')
-  const q = shop([two[0]])
+  const q = shop([A])
   has(q.init('--mode', 'factory').out, 'web: lands in main; a person merges', 'a single task goes straight to the base')
-  writeFileSync(join(q.root, 'b.json'), JSON.stringify([two[1]]))
-  q.run('add', '--tasks', join(q.root, 'b.json'))
-  eq(q.state().targets.web.branch, 'conduct/shop-web', 'until a second one joins it, before it started')
-  const r = shop([two[0], { id: 'C', title: 'C', repo: 'api', files: ['c.ts'], blockedBy: ['A'] }])
-  has(r.init('--mode', 'factory').out, 'a person merges into main, and a task waits for that merge', 'init says when a task waits for a person')
+  writeFileSync(join(q.root, 'b.json'), JSON.stringify([B]))
+  eq(q.run('add', '--tasks', join(q.root, 'b.json')).code, 0, 'a second one joins it')
+  eq(q.state().targets.web.branch, 'conduct/shop-web', 'and they get a branch, since nothing had started')
+  const r = shop([A])
+  r.init('--mode', 'factory'); r.begin('A')
+  r.run('add', '--tasks', (writeFileSync(join(r.root, 'b.json'), JSON.stringify([B])), join(r.root, 'b.json')))
+  eq(r.state().targets.web.branch, 'main', 'once one has started, the repository keeps where it lands')
+  const none = shop([A], { ...CONFIG, repos: [CONFIG.repos[0], { name: 'web', path: 'x' }] })
+  has(none.init().err, 'its remote is not known', 'a repository whose remote is not known is refused')
+}
+
+console.log('two repositories, one built on the other')
+{
+  const both = { ...CONFIG, repos: CONFIG.repos.map((r) => ({ ...r, branchModel: undefined, autoMerge: 'all' })) }
+  const pair = [{ id: 'A', title: 'A', repo: 'api', files: ['a.ts'] }, { id: 'W', title: 'W', repo: 'web', files: ['w.ts'], blockedBy: ['A'] }]
+  const p = shop(pair, both)
+  p.init('--mode', 'factory')
+  eq([p.state().targets.api.branch, p.state().targets.web.branch], ['conduct/shop-api', 'conduct/shop-web'], 'each has a branch, though each has one task')
+  p.build('A', 1); p.build('W', 2)
+  eq(ids(p.next().start), ['api:final', 'web:final'], 'both final pull requests are built at once')
+  const fin = (repo, num) => { p.begin(`${repo}:final`, `f${num}`); return p.report(`${repo}:final`, num, { branch: `conduct/shop-${repo}` }) }
+  fin('web', 4)
+  eq(p.next().land[0].after, ['api:final'], 'the one built on the other goes into its base after it')
+  eq([p.next().finished, p.next().stuck], [false, false], 'and is not over before')
+  eq(fin('api', 3).code, 0, 'the other is reported')
+  p.merged(3, 'api:final', { headRefName: 'conduct/shop-api' }); p.run('land', 'api:final')
+  eq(p.next().land.map((x) => [x.task, x.after, x.by]), [['web:final', [], 'conductor']], 'then it may go in')
+  eq(p.run('leave', 'web:final', '--reason', 'no required check').code, 0, 'a merge the rules forbid is left for a person')
+  eq([p.next().land[0].by, p.next().finished, p.run('end').code], ['owner', true, 0], 'and the run ends without it')
+  const loop = shop([...pair, { id: 'A2', title: 'A2', repo: 'api', files: ['a2.ts'], blockedBy: ['W'] }], both)
+  loop.init('--mode', 'factory')
+  loop.build('A', 1); loop.build('W', 2); loop.build('A2', 3)
+  loop.begin('api:final', 'f'); loop.report('api:final', 4, { branch: 'conduct/shop-api' })
+  eq(loop.next().land[0].by, 'owner', 'two repositories built on each other have no order a script can give')
 }
 
 console.log("the owner's pick")
 {
-  const p = shop(), dir = join(p.root, 'docs/prototypes/2026-12-29-export')
+  const p = shop(), id = '2026-12-29-export', dir = join(p.root, 'docs/prototypes', id)
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'a-design.md'), `${marker('2026-12-29-export', 'a')}\n# A\n`)
-  const spec = ['--spec', 'docs/prototypes/2026-12-29-export/a-design.md']
-  const no = p.init(...spec)
-  eq(no.code, 1, "a prototype's spec with no pick is refused")
-  has(no.err, 'no pick yet', 'with why')
-  writeFileSync(join(dir, 'pick.json'), JSON.stringify({ prototype: '2026-12-29-export', pick: 'b' }))
+  writeFileSync(join(dir, 'a-design.md'), `${marker(id, 'a')}\n# A\n`)
+  writeFileSync(join(p.root, 'plan.md'), `# Plan\n\nSpec: docs/prototypes/${id}/a-design.md\n`)
+  const spec = ['--spec', `docs/prototypes/${id}/a-design.md`]
+  has(p.init(...spec).err, 'no pick yet', "a prototype's spec with no pick is refused")
+  has(p.init('--plan', 'plan.md').err, 'no pick yet', 'and so is a plan that builds it, when the spec is not given')
+  writeFileSync(join(dir, 'pick.json'), JSON.stringify({ prototype: id, pick: 'b' }))
   has(p.init(...spec).err, 'the owner picked "b"', 'and so is the other variant')
-  writeFileSync(join(dir, 'pick.json'), JSON.stringify({ prototype: '2026-12-29-export', pick: 'a' }))
-  eq(p.init(...spec).code, 0, 'the picked one is built')
+  writeFileSync(join(dir, 'pick.json'), JSON.stringify({ prototype: id, pick: 'a' }))
+  eq(p.init(...spec, '--plan', 'plan.md').code, 0, 'the picked one is built')
+  has(p.run('brief', 'SHOP-1').out, join(p.root, `docs/prototypes/${id}/a-design.md`), 'its brief gives the design by a path that holds in any worktree')
 }
 
 console.log('factory: nothing is asked')
@@ -139,61 +180,77 @@ console.log('factory: nothing is asked')
   const p = shop()
   p.init('--mode', 'factory')
   eq([ids(p.next().start), p.next().ask], [['SHOP-1'], []], 'the first task starts with no question')
-  const early = p.run('start', 'SHOP-2', '--worker', 'w', '--id', 'x')
-  eq(early.code, 1, 'a task whose blocker has not landed does not start')
-  has(early.err, 'waits for SHOP-1', 'with why')
-  p.run('start', 'SHOP-1', '--worker', 'orders', '--id', 'local_1')
+  has(p.begin('SHOP-2').err, 'waits for SHOP-1', 'a task whose blocker has not landed does not start')
+  p.begin('SHOP-1', 'orders')
+  has(p.begin('SHOP-2', 'orders').err, 'waits for SHOP-1', 'nor in a busy conversation')
   eq(p.report('SHOP-1', 11).code, 0, 'its report is kept')
   eq(p.next().land[0].by, 'conductor', 'the conductor merges into the project branch')
-  p.pr(11, { state: 'OPEN' })
   has(p.run('land', 'SHOP-1').err, 'is open, not merged', 'a report does not land a task')
-  p.pr(11, { headRefOid: head(99) })
+  p.merged(11, 'SHOP-1', { headRefOid: head(99) })
   has(p.run('land', 'SHOP-1').err, 'is what was reviewed', 'nor does a merge at another head')
-  p.pr(11, { baseRefName: 'main' })
+  p.merged(11, 'SHOP-1', { baseRefName: 'main' })
   has(p.run('land', 'SHOP-1').err, 'went into main, not project/shop', 'nor a merge somewhere else')
   eq(ids(p.next().start), [], 'nothing behind it started meanwhile')
-  p.pr(11)
+  p.merged(11, 'SHOP-1')
   eq(p.run('land', 'SHOP-1').code, 0, 'merged where it should be, at the reviewed head: it landed')
   const s = p.next().start[0]
-  eq([s.task, s.reuse, s.session], ['SHOP-2', 'orders', 'local_1'], 'the next task goes to the conversation that knows the repository')
+  eq([s.task, s.reuse, s.session], ['SHOP-2', 'orders', 'local_orders'], 'the next task goes to the conversation that knows the repository')
   p.build('SHOP-2', 12, 'orders')
-  p.run('start', 'SHOP-3', '--worker', 'web', '--id', 'local_2')
-  p.report('SHOP-3', 13)
-  eq(p.next().land.find((x) => x.task === 'SHOP-3').by, 'owner', 'a person merges into the base')
-  eq(p.run('end').code, 1, 'the run is not over while the final pull request is not built')
-  p.run('start', 'final:api', '--worker', 'final', '--id', 'local_3')
-  p.report('final:api', 14)
-  eq(p.next().finished, true, 'only merges by a person are left: finished')
+  eq(p.next().start.map((x) => [x.task, x.reuse]), [['SHOP-3', null], ['api:final', 'orders']], 'which is not used in another repository')
+  has(p.begin('SHOP-3', 'orders').err, 'works in api, not web', 'and the script holds it')
+  p.build('SHOP-3', 13, 'web')
+  eq(p.run('end').code, 1, 'the run is not over while the final pull requests are not built')
+  eq(p.next().start.map((x) => [x.task, x.effort]), [['api:final', 'xhigh'], ['web:final', 'xhigh']], 'a final pull request is strict')
+  p.begin('api:final', 'orders'); p.report('api:final', 14)
+  has(p.run('drop', 'SHOP-3', '--reason', 'x').err, 'SHOP-3 is landed', 'a landed task stays')
+  writeFileSync(join(p.root, 'late.json'), JSON.stringify([{ id: 'SHOP-9', title: 'Late', repo: 'web', files: ['late.ts'] }]))
+  eq(p.run('add', '--tasks', join(p.root, 'late.json')).code, 0, 'the plan still changes in a repository whose final has not started')
+  eq(p.run('drop', 'SHOP-9', '--reason', 'no').code, 0, 'both ways')
+  writeFileSync(join(p.root, 'late.json'), JSON.stringify([{ id: 'SHOP-10', title: 'Late', repo: 'api', files: ['late.ts'] }]))
+  has(p.run('add', '--tasks', join(p.root, 'late.json')).err, 'is closing', 'and not where it has')
+  p.begin('web:final', 'web'); p.report('web:final', 15, { branch: 'conduct/shop-web' })
+  eq([p.next().finished, p.next().land.map((x) => x.by)], [true, ['owner', 'owner']], 'only merges by a person are left: finished')
   eq(p.run('end').code, 0, 'and the run ends')
 
+  const dir = join(p.root, '.grimoire/runs/r1')
   const [run] = loadRuns(join(p.root, '.grimoire/runs'))
   const o = runOutcome(run)
-  eq([run.status, o.tasks.landed, o.tasks.failed, o.journal.missingEvents], ['drained', 4, 0, 0], "the loop's own readers read the run")
-  eq([...taskStates(run).values()].map((t) => t.state), ['done', 'done', 'done', 'done'], 'and the live view')
-  eq(readFileSync(join(p.root, '.grimoire/runs/r1/landed.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).id), ['SHOP-1', 'SHOP-2', 'SHOP-3', 'final:api'], 'each landing is recorded once')
-  has(p.run('next').err, 'no conducted run is open', 'an ended run is not the open one')
+  eq([run.status, o.tasks.landed, o.tasks.failed, o.prs, o.journal.missingEvents], ['drained', 3, 0, 2, 0], "the loop's own readers read the run")
+  eq([...taskStates(run).values()].map((t) => [t.id, t.state]), [['SHOP-1', 'done'], ['SHOP-2', 'done'], ['SHOP-3', 'done']], 'and the live view, with no final among the tasks')
+  eq(readFileSync(join(dir, 'landed.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((l) => [l.id, l.runBranch, l.files]), [['SHOP-1', 'project/shop', ['src/orders/table.ts']], ['SHOP-2', 'project/shop', ['src/export/route.ts']], ['SHOP-3', 'conduct/shop-web', ['app/export.tsx']]], 'each landing is recorded once, with the branch that holds it and what the forge says changed')
+  const facts = spawnSync(process.execPath, [new URL('../tools/reel/reel.mjs', import.meta.url).pathname, 'facts', 'out', '--run', dir, '--root', p.root], { encoding: 'utf8' })
+  eq(facts.status, 0, `video out reads the folder (${facts.stderr})`)
+  const items = JSON.parse(readFileSync(join(p.root, '.grimoire/reels/r1-out/facts.json'), 'utf8')).items
+  eq(items.filter((i) => i.kind === 'merge-pr').map((i) => i.detail), ['https://github.com/acme/api/pull/14', 'https://github.com/acme/web/pull/15'], 'it asks the owner for the two merges')
+  eq(items.filter((i) => ['ungated', 'keep-or-remove', 'needs-attention', 'extra-file'].includes(i.kind)), [], 'and claims nothing false: no work ungated, none added')
+  has(p.run('next').err, 'name it with --run: r1', 'an ended run is not the open one')
+  p.merged(14, 'api:final')
+  eq(p.run('land', 'api:final', '--run', 'r1').code, 0, "a person's merge is recorded after the end")
   eq(p.run('reopen', '--run', 'r1').code, 0, 'the owner reopens it')
   eq(p.state().attempt, 2, 'as a new session of the same run')
 }
 
 console.log('checkpoint: the plan, then each slice')
 {
-  const p = shop()
+  const p = shop([...TASKS, { id: 'SHOP-5', title: 'Later', repo: 'web', slice: 3, files: ['later.ts'] }])
   p.init()
-  eq([p.next().start, p.next().ask], [[], [{ kind: 'approve', target: 'plan', tasks: ['SHOP-1'] }]], 'the plan waits for a yes')
-  has(p.run('start', 'SHOP-1', '--worker', 'w', '--id', 'x').err, "waits for the owner's yes: plan", 'and the script holds it')
+  eq([p.next().start, p.next().ask[0]], [[], { kind: 'approve', target: 'plan', tasks: ['SHOP-1', 'SHOP-5'] }], 'the plan waits for a yes')
+  has(p.begin('SHOP-1').err, "waits for the owner's yes: plan", 'and the script holds it')
   has(p.run('approve', 'slice:2').err, 'nothing waits for slice:2', 'a yes nobody asked for is refused')
   p.run('approve', 'plan')
-  const [, , l] = p.build('SHOP-1', 21)
-  eq(l.code, 0, 'the first slice is built and merged on that yes')
-  eq(p.next().ask, [{ kind: 'approve', target: 'slice:2', tasks: ['SHOP-2'] }], 'the next slice waits for its own')
+  eq(p.build('SHOP-1', 21).code, 0, 'the first slice is built and merged on that yes')
+  eq(p.next().ask.map((a) => a.target), ['slice:2', 'slice:3'], 'each next slice waits for its own')
   p.run('approve', 'slice:2')
-  eq(ids(p.next().start), ['SHOP-2'], 'then starts')
+  p.build('SHOP-2', 22)
+  eq(p.next().ask.map((a) => [a.target, a.tasks]), [['slice:3', ['SHOP-5']]], 'a final pull request never asks for a slice')
+  ok(ids(p.next().start).includes('api:final'), 'and starts on the yes to the plan')
   writeFileSync(join(p.root, 'more.json'), JSON.stringify([{ id: 'SHOP-4', title: 'Docs', repo: 'web', slice: 2, kind: 'other', files: ['docs/export.md'] }]))
   eq(p.run('add', '--tasks', join(p.root, 'more.json')).code, 0, 'a task is added while the run goes')
   eq(p.next().ask[0].target, 'plan', 'and the changed plan waits for a yes again')
   p.run('approve', 'plan')
   eq(p.next().start.find((x) => x.task === 'SHOP-4').model, 'sonnet', 'the new task runs on its own model')
+  p.begin('SHOP-4', 'docs')
+  has(p.report('SHOP-4', 23, {}, { files: [{ path: 'app/export.tsx' }] }).err, 'it goes to opus', 'work said to touch no code, and that did, is not taken from sonnet')
 }
 
 console.log('step: each start, each merge')
@@ -202,60 +259,117 @@ console.log('step: each start, each merge')
   p.init('--mode', 'step')
   eq(p.next().ask[0].target, 'start:SHOP-1', 'a task waits for a yes before it starts')
   p.run('approve', 'start:SHOP-1')
-  p.run('start', 'SHOP-1', '--worker', 'w', '--id', 'x')
+  writeFileSync(join(p.root, 'new.json'), JSON.stringify([{ ...TASKS[0], title: 'Another table' }]))
+  p.run('add', '--tasks', join(p.root, 'new.json'))
+  eq(p.next().ask[0].target, 'start:SHOP-1', 'and for another once it has changed')
+  p.run('approve', 'start:SHOP-1')
+  p.begin('SHOP-1')
   p.report('SHOP-1', 31)
   eq([p.next().land, p.next().ask[0].target], [[], 'land:SHOP-1'], 'and another before its merge')
-  p.pr(31)
+  p.merged(31, 'SHOP-1')
   eq(p.run('land', 'SHOP-1').code, 1, 'the script holds it')
   p.run('approve', 'land:SHOP-1')
+  p.report('SHOP-1', 32)
+  eq(p.next().ask[0].target, 'land:SHOP-1', 'a yes to one head is no yes to the next')
+  p.run('approve', 'land:SHOP-1'); p.run('fail', 'SHOP-1', '--reason', 'red')
+  p.run('approve', 'start:SHOP-1'); p.begin('SHOP-1'); p.report('SHOP-1', 33)
+  eq(p.next().ask[0].target, 'land:SHOP-1', 'nor to the next try')
+  p.run('approve', 'land:SHOP-1'); p.merged(33, 'SHOP-1')
   eq(p.run('land', 'SHOP-1').code, 0, 'then it lands')
   eq(p.run('mode', 'factory').code, 0, 'the owner lets go')
   eq(ids(p.next().start), ['SHOP-2'], 'and nothing is asked any more')
+}
+
+console.log("a report, against the forge")
+{
+  const p = shop([TASKS[0], { ...TASKS[0], id: 'SHOP-8', files: ['src/other.ts'] }])
+  p.init('--mode', 'factory')
+  p.begin('SHOP-1', 'a'); p.begin('SHOP-8', 'b')
+  for (const [over, forge, why] of [
+    [{ pr: 'https://github.com/evil/api/pull/41' }, {}, 'is not a pull request of acme/api'],
+    [{}, { state: 'MERGED' }, 'merged, not open'],
+    [{}, { isDraft: true }, 'a draft'],
+    [{}, { headRefOid: head(9) }, 'report on what it holds now'],
+    [{}, { headRefName: 'other' }, 'is from other'],
+    [{}, { baseRefName: 'main' }, 'goes into main, not project/shop'],
+    [{}, { files: [], changedFiles: 0 }, 'changes no file'],
+    [{ review: { verdict: 'PASS', policy: 'fast', by: 'reviewer', open: [] } }, { files: [{ path: 'src/orders/table.ts' }, { path: 'src/ledger/post.ts' }] }, 'asks for strict (src/ledger/post.ts'],
+  ]) has(p.report('SHOP-1', 41, over, forge).err, why, `refused: ${why}`)
+  eq(p.report('SHOP-1', 41).code, 0, 'the forge and the report agree')
+  p.pr(41, 'SHOP-8')
+  has(p.send('SHOP-8', p.full('SHOP-8', 41)).err, "is SHOP-1's", 'one pull request does not land two tasks')
 }
 
 console.log('failures and questions')
 {
   const p = shop()
   p.init('--mode', 'factory')
-  const go = (w) => p.run('start', 'SHOP-1', '--worker', w, '--id', `local_${w}`)
+  const go = (w) => p.begin('SHOP-1', w)
   go('w')
-  const raw = join(p.root, 'q.json')
-  writeFileSync(raw, JSON.stringify({ task: 'SHOP-1', status: 'NEEDS_OWNER', summary: 'Two ways', question: 'Keep drafts?' }))
-  p.run('report', 'SHOP-1', '--file', raw)
+  p.send('SHOP-1', { task: 'SHOP-1', status: 'NEEDS_OWNER', summary: 'Two ways', question: 'Keep drafts?' })
   eq(p.next().ask, [{ kind: 'question', task: 'SHOP-1', question: 'Keep drafts?' }], 'a question reaches the owner in factory mode too')
   p.run('answer', 'SHOP-1')
   eq(p.next().running[0].worker, 'w', 'the same conversation goes on')
   const fake = `sk-${'a1b2c3d4'.repeat(4)}`
-  writeFileSync(raw, JSON.stringify({ task: 'SHOP-1', status: 'BLOCKED', summary: `The call with ${fake} failed` }))
-  p.run('report', 'SHOP-1', '--file', raw)
-  ok(!readdirSync(join(p.root, '.grimoire/runs/r1/events')).concat('../conduct.json').some((x) => readFileSync(join(p.root, '.grimoire/runs/r1/events', x), 'utf8').includes(fake)), 'a credential in a report is never kept')
+  p.send('SHOP-1', { task: 'SHOP-1', status: 'BLOCKED', summary: `The call with ${fake} failed`, branch: 'issue/7' })
+  const events = join(p.root, '.grimoire/runs/r1/events')
+  ok(!readdirSync(events).concat('../conduct.json').some((x) => readFileSync(join(events, x), 'utf8').includes(fake)), 'a credential in a report is never kept')
   const s = p.next().start[0]
   eq([s.reuse, s.effort], ['w', 'xhigh'], 'a second try goes back to its conversation, at more effort')
-  has(p.run('brief', 'SHOP-1').out, 'The call with «redacted» failed', 'and its brief says why the first one failed')
+  const b = p.run('brief', 'SHOP-1').out
+  has(b, 'The call with «redacted» failed', 'its brief says why the first one failed')
+  has(b, 'Its work is on `issue/7`', 'and where its work is')
   go('w'); p.run('fail', 'SHOP-1', '--reason', 'gone', '--lost')
   eq([p.state().tasks['SHOP-1'].tries, p.next().start[0].reuse], [1, null], 'a lost conversation is no failed try, and is not used again')
   go('v'); p.run('fail', 'SHOP-1', '--reason', 'red')
   go('v'); p.run('fail', 'SHOP-1', '--reason', 'red again')
-  eq(p.next().ask, [{ kind: 'stopped', task: 'SHOP-1', reason: 'red again' }], 'after three it is the owner\'s')
+  eq(p.next().ask, [{ kind: 'stopped', task: 'SHOP-1', reason: 'red again' }], "after three it is the owner's")
   eq(p.next().stuck, false, 'which is not stuck: it is asked')
   p.run('retry', 'SHOP-1', '--note', 'use the new table')
-  eq(ids(p.next().start), ['SHOP-1'], 'the owner gives it another go')
+  eq([ids(p.next().start), p.next().start[0].effort], [['SHOP-1'], 'xhigh'], 'the owner gives it another go, at more effort')
+  for (const w of ['x', 'y', 'z']) { go(w); p.run('fail', 'SHOP-1', '--reason', 'gone', '--lost') }
+  eq(p.next().ask[0].kind, 'stopped', 'three lost conversations stop it too')
+  has(p.run('end', '--halted').err, '--halted needs --reason', 'a run is not halted without a reason')
   has(p.run('drop', 'SHOP-1', '--reason', 'no').err, 'SHOP-2 waits for SHOP-1', 'a task others wait for is not dropped alone')
   for (const id of ['SHOP-3', 'SHOP-2', 'SHOP-1']) eq(p.run('drop', id, '--reason', 'not needed').code, 0, `${id} dropped`)
-  eq([p.state().tasks['final:api'], p.next().finished], [undefined, true], 'with nothing left in it, the project branch has no final pull request')
+  eq([p.state().tasks['api:final'], p.next().finished], [undefined, true], 'with nothing left in it, the project branch has no final pull request')
   eq(p.run('end').code, 0, 'and the run ends')
 }
 
-console.log('a merged task cannot be sent back, a reported one can')
+console.log('sent back after its report')
 {
-  const p = shop()
+  const two = [{ id: 'A', title: 'A', repo: 'web', files: ['a.ts'] }, { id: 'B', title: 'B', repo: 'web', files: ['b.ts'] }]
+  const p = shop(two)
   p.init('--mode', 'factory')
-  p.run('start', 'SHOP-1', '--worker', 'w', '--id', 'x')
-  p.report('SHOP-1', 41)
-  eq(p.report('SHOP-1', 42).code, 0, 'a new head is reported again')
-  eq(p.state().workers.w.done, ['SHOP-1'], 'and counts once')
-  eq(p.run('fail', 'SHOP-1', '--reason', 'it conflicts').code, 0, 'what the conductor finds sends it back')
-  eq(p.state().tasks['SHOP-1'].state, 'waiting', 'to wait for its turn')
+  p.begin('A', 'wa')
+  has(p.begin('B', 'wa').err, 'wa is on A', 'a conversation has one task at a time')
+  p.begin('B', 'wb'); p.report('A', 41); p.report('B', 42)
+  eq(p.report('B', 43).code, 0, 'a new head is reported again')
+  eq(p.state().workers.wb.done, ['B'], 'and counts once')
+  p.run('fail', 'B', '--reason', 'it conflicts')
+  eq(p.next().start.map((x) => [x.task, x.reuse]), [['B', 'wb']], 'what the conductor finds sends it back to the conversation that built it')
+  has(p.run('brief', 'B').out, 'Its work is on `issue/43`, pull request https://github.com/acme/web/pull/43', 'to go on with its pull request')
+  p.begin('B', 'wb'); p.report('B', 43); p.run('fail', 'B', '--reason', 'gone', '--lost')
+  eq(p.next().start.map((x) => x.reuse), ['wa'], 'unless that one is gone')
+  p.merged(41, 'A'); p.run('land', 'A'); p.build('B', 43, 'wa')
+  p.begin('web:final', 'f'); p.run('fail', 'web:final', '--reason', 'the gate is red')
+  writeFileSync(join(p.root, 'c.json'), JSON.stringify([{ id: 'C', title: 'C', repo: 'api', files: ['c.ts'] }]))
+  p.run('add', '--tasks', join(p.root, 'c.json'))
+  has(p.run('brief', 'web:final').out, 'the gate is red', 'a final pull request keeps what its first try said')
+  eq(p.run('drop', 'web:final', '--reason', 'not now').code, 0, 'and the owner can do without it')
+}
+
+console.log('work with no pull request')
+{
+  const p = shop([{ id: 'T', title: 'Which queue do we use?', repo: 'web', kind: 'other' }, { id: 'A', title: 'A', repo: 'web', files: ['a.ts'], blockedBy: ['T'] }])
+  has(p.init('--mode', 'factory').out, 'web: lands in main', 'a look-up gives its repository no branch')
+  eq([p.next().start[0].model, p.next().start[0].effort], ['sonnet', 'medium'], 'it runs on sonnet')
+  ok(!/pull request, that means|"pr"/.test(p.run('brief', 'T').out.split('```json')[1]), 'its brief asks for no pull request')
+  p.begin('T')
+  has(p.send('T', { task: 'T', status: 'DONE', summary: 's' }).err, 'result', 'it owes a result')
+  eq(p.send('T', { task: 'T', status: 'DONE', summary: 's', result: 'Redpanda' }).code, 0, 'and is done with it')
+  eq(ids(p.next().start), ['A'], 'what waited for it goes on')
+  has(p.run('brief', 'A').out, 'Which queue do we use?: Redpanda', 'with what it found')
 }
 
 console.log('lanes')
@@ -266,26 +380,29 @@ console.log('lanes')
   const nx = p.next()
   eq(ids(nx.start), ['T0', 'T1', 'T2', 'A'], 'three in one repository, four in all')
   eq(nx.waiting.find((w) => w.task === 'B'), { task: 'B', for: ['A'], why: 'the same files' }, 'never two on one file')
+  p.begin('A', 'w'); p.report('A', 9)
+  eq(p.next().waiting.find((w) => w.task === 'B').for, ['A'], 'nor while the first waits for its merge')
   eq(nx.waiting.find((w) => w.task === 'C').why, 'the same files', 'a task with no declared files waits for its repository to be free')
 }
 
 console.log('conversations')
 {
-  const p = shop(Array.from({ length: 7 }, (_, i) => ({ id: `T${i}`, title: `T ${i}`, repo: 'web', files: ['same.ts'] })), { ...CONFIG, repos: [{ name: 'web', autoMerge: 'all' }] })
+  const p = shop(Array.from({ length: 7 }, (_, i) => ({ id: `T${i}`, title: `T ${i}`, repo: 'web', files: ['same.ts'] })), { ...CONFIG, repos: [{ ...CONFIG.repos[1], autoMerge: 'all' }] })
   p.init('--mode', 'factory')
-  for (let i = 0; i < 5; i++) p.build(`T${i}`, 50 + i, 'w', { baseRefName: 'conduct/shop-web' })
+  for (let i = 0; i < 5; i++) p.build(`T${i}`, 50 + i, 'w')
   eq(p.state().workers.w.done.length, 5, 'one conversation takes five tasks')
   eq([p.next().start[0].task, p.next().start[0].reuse], ['T5', null], 'then a new one starts')
-  has(p.run('start', 'T5', '--worker', 'w', '--id', 'local_w').err, 'has done its share', 'and the script holds it')
+  has(p.begin('T5', 'w').err, 'has done its share', 'and the script holds it')
   has(p.run('start', 'T5', '--worker', 'x').err, '--id', 'a new conversation needs its id')
   eq(p.run('start', 'T5', '--worker', 'bg', '--via', 'agent').code, 0, 'an agent does not')
   eq(p.state().tasks.T6.state, 'waiting', 'the last one waits')
 }
 
 console.log('reports that lack something')
-for (const [over, why] of [[{ head: 'abc' }, 'head'], [{ pr: 'PR 3' }, 'pr'], [{ checks: [{ command: 'npm test', exit: 1 }] }, 'every one green'], [{ checks: [] }, 'checks'], [{ review: { verdict: 'PASS', by: 'reviewer', open: ['a nit'] } }, 'review'], [{ review: undefined }, 'review'], [{ files: [] }, 'files'], [{ status: 'DONE_WITH_CONCERNS' }, 'concerns'], [{ status: 'FINE' }, 'status must be'], [{ task: 'T9' }, 'not T1']]) {
+const T1 = { id: 'T1', repo: 'api', kind: 'code', files: ['x.ts'] }
+for (const [over, why] of [[{ head: 'abc' }, 'head'], [{ pr: 'PR 3' }, 'pr (https'], [{ pr: 'https://github.com/a/b/pull/3$(touch x)' }, 'pr (https'], [{ pr: undefined }, 'pr'], [{ branch: 'a;b' }, 'branch (a branch name'], [{ branch: '--force' }, 'branch (a branch name'], [{ checks: [{ command: 'npm test', exit: 1 }] }, 'every one green'], [{ checks: [] }, 'checks'], [{ review: { verdict: 'PASS', policy: 'strict', by: 'reviewer', open: ['a nit'] } }, 'review'], [{ review: { verdict: 'PASS', by: 'reviewer', open: [] } }, 'review'], [{ review: undefined }, 'review'], [{ status: 'DONE_WITH_CONCERNS' }, 'concerns'], [{ status: 'FINE' }, 'status must be'], [{ task: 'T9' }, 'not T1']]) {
   let m = ''
-  try { readReport({ ...REPORT('T1', 1), ...over }, 'T1') } catch (e) { m = e.message }
+  try { readReport({ ...REPORT('T1', 1), ...over }, T1) } catch (e) { m = e.message }
   has(m, why, `sent back: ${JSON.stringify(over)}`)
 }
 
@@ -295,8 +412,12 @@ console.log('what is shown')
   p.init('--mode', 'factory')
   const b = p.run('brief', 'SHOP-1').out
   ok(!/\{\{|undefined|null/.test(b), 'the brief has every fact')
+  has(b, 'You never push `main`', 'it keeps its conversation off the base')
+  has(b, 'Do not ask, and do not run it', 'and settles Sigma, which nobody is there to answer for')
   for (const part of ['origin/project/shop', `${p.root}/repositories/api`, 'api-engineer', '`src/orders/table.ts`', '"task": "SHOP-1"']) has(b, part, `it says ${part}`)
-  has(p.run('brief', 'final:api').out, "project's final pull request", 'the final pull request has its own')
+  const f = p.run('brief', 'api:final').out
+  for (const part of ["project's final pull request", 'Work on `project/shop` itself', 'You never push `main`', '"branch": "project/shop"']) has(f, part, `the final pull request has its own: ${part}`)
+  ok(!/cut from|Build the issue|in the tracker/.test(f), 'and is not sent to the base, nor to an issue that does not exist')
   has(p.run('status').out, 'Orders "table" <b> \\| pipe', 'a title does not break the table')
   const m = p.run('status', '--mermaid').out
   ok(!/<b>|"table"/.test(m) && m.includes('t0 --> t1'), 'nor the drawing')
@@ -311,8 +432,16 @@ console.log('one writer at a time')
   await Promise.all([0, 1, 2].map((i) => new Promise((r) => spawn(process.execPath, [CLI, 'start', `T${i}`, '--worker', `w${i}`, '--via', 'agent', '--root', p.root], { stdio: 'ignore' }).on('close', r))))
   eq(['T0', 'T1', 'T2'].map((t) => p.state().tasks[t].state), ['running', 'running', 'running'], 'three commands at once lose nothing')
   ok(!existsSync(join(p.root, '.grimoire/runs/r1/.conduct.lock')), 'and leave no lock')
-  writeFileSync(join(p.root, '.grimoire/runs/r1/.conduct.lock'), '99999999')
+  const lock = join(p.root, '.grimoire/runs/r1/.conduct.lock')
+  writeFileSync(lock, '99999999 Mon Jan  1 00:00:00 2024')
   eq(p.run('fail', 'T0', '--reason', 'x').code, 0, "a dead command's lock is taken over")
+  writeFileSync(lock, '1 Mon Jan  1 00:00:00 2024')
+  eq(p.run('fail', 'T1', '--reason', 'x').code, 0, 'and so is one whose number another process has now')
+  writeFileSync(lock, `${process.pid} ${spawnSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout.trim()}`)
+  setTimeout(() => rmSync(lock), 700)
+  const at = Date.now()
+  const code = await new Promise((r) => spawn(process.execPath, [CLI, 'fail', 'T2', '--reason', 'x', '--root', p.root], { stdio: 'ignore' }).on('close', r))
+  ok(code === 0 && Date.now() - at >= 600, 'a live one is waited for')
 }
 
 console.log('heavy turns')
@@ -324,6 +453,8 @@ console.log('heavy turns')
   eq(readFileSync(log, 'utf8'), '+-+-', 'with one turn, they never overlap')
   eq(readdirSync(join(TMP, 'heavy')), [], 'and every turn is given back')
   eq(spawnSync(process.execPath, [CLI, 'heavy', 'npm', 'test'], { env }).status, 2, 'a command with no -- is a bad call')
+  const nice = Number(spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, '-p', 'os.getPriority()'], { env, encoding: 'utf8' }).stdout)
+  ok(nice >= 10, `it runs at a low priority (${nice})`)
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)

@@ -328,7 +328,7 @@
       "next": "land"
     },
     "orchestrate": {
-      "tagline": "build a whole project in one closed, replayable run",
+      "tagline": "build a whole project in one closed run nobody steers",
       "when": [
         "A whole tracker project should be built without supervision.",
         "You want to preview what the loop would do and how long it would take.",

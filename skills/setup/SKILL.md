@@ -145,7 +145,7 @@ One per repository, from `templates/team-agent.md`. Each has:
 - a stack line;
 - the skills it owns (existing project skills, plus any grimoire skill that fits);
 - the gate it must never run;
-- its default model;
+- its default model and effort, the template's;
 - the template's `tools:` line.
 
 The `tools:` line is an allowlist: the file and shell tools, the code graph and the `LSP` tool beside it, and, by name or as `mcp__<server>__*`, the project's own MCP servers this repo's work needs (a database, a design tool). Nothing else.
@@ -157,7 +157,8 @@ A team agent the project already has:
 
 - With no `tools:` line (or only a `disallowedTools` one): propose the allowlist.
 - With a `tools:` line that holds the graph but not `LSP`: propose adding `LSP`, and the template's paragraph on when to use it.
-- It keeps its definition. But if it lacks the template's *Explore before asking; don't guess* section, propose appending it. The rule ships in the plugin's agents, briefs and skills, and the project's own agents must carry it too.
+- With a `model:` other than `opus`, or no `effort:`, or one under `high`: propose the template's `model` and `effort`. It writes code, so it runs on the newest Opus (`AGENTS.md`, "Models and effort").
+- It keeps the rest of its definition. But if it lacks the template's *Explore before asking; don't guess* section, propose appending it. The rule ships in the plugin's agents, briefs and skills, and the project's own agents must carry it too.
 
 ### `grimoire.config.json`
 

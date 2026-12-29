@@ -26,7 +26,7 @@ Point the user to the one skill that fits their next step. Read where the projec
 | A plan whose slices are not in the tracker yet | `/grimoire:to-issues` |
 | Issues ready to build, one at a time | `/grimoire:implement <issue>` |
 | Issues ready to build, the whole project | `/grimoire:conduct` |
-| The same, as one closed run that nobody steers and that can be replayed | `/grimoire:orchestrate` |
+| The same, as one closed run that nobody steers | `/grimoire:orchestrate` |
 | A run in `.grimoire/runs/` that stopped halfway | the skill that led it, on the same project: `/grimoire:conduct` when its `run.json` says `engine: "conduct"`, else `/grimoire:orchestrate` |
 | A branch built, not yet run on the real app | `/grimoire:verify` |
 | An open pull request not reviewed yet | `/grimoire:review` |

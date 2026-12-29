@@ -5,7 +5,7 @@ description: Entry point for the unattended build loop. Use when the user wants 
 
 # Orchestrate: launch the build loop
 
-The loop is one closed run: nobody steers it, and it can be replayed. For a project the owner wants to follow, or change on the way, use `conduct`. For a change the tests can judge alone, use `port`.
+The loop is one closed run: nobody steers it, and it resumes from its saved state. For a project the owner wants to follow, or change on the way, use `conduct`. For a change the tests can judge alone, use `port`.
 
 This skill is the front door to the build loop. The loop itself lives in the plugin:
 
