@@ -340,9 +340,9 @@ console.log("a report, against the forge")
     [{ review: { verdict: 'PASS', policy: 'balanced', by: 'reviewer', open: [] } }, { files: [{ path: 'src/moved.ts', from: 'src/ledger/post.ts' }] }, 'asks for strict (src/ledger/post.ts'],
     [{ review: { verdict: 'PASS', policy: 'fast', by: 'reviewer', open: [] } }, { files: [{ path: 'src/orders/table.ts' }, { path: 'src/ledger/post.ts' }] }, 'asks for strict (src/ledger/post.ts'],
   ]) has(p.report('SHOP-1', 41, over, forge).err, why, `refused: ${why}`)
-  for (const odd of ['src/ledger/my post.ts', 'src/a b/x.ts', 'src/ledger/x (1).ts']) {
+  for (const odd of ['src/ledger/my post.ts', 'src/a b/x.ts', 'api/my service.proto', 'our app/auth/login.ts']) {
     const said = p.report('SHOP-1', 41, { review: { verdict: 'PASS', policy: 'balanced', by: 'reviewer', open: [] } }, { files: [{ path: odd }] })
-    eq(said.code, odd.includes('ledger') ? 1 : 0, `a path is read whole: ${odd}`)
+    eq(said.code, odd === 'src/a b/x.ts' ? 0 : 1, `a path is read whole: ${odd}`)
   }
   p.pr(41, 'SHOP-1'); writeFileSync(join(p.root, 'pr-41.json.next'), readFileSync(join(p.root, 'pr-41.json'), 'utf8').replace(head(41), head(42)))
   has(p.send('SHOP-1', p.full('SHOP-1', 41)).err, 'changed while it was read', 'a commit pushed while its files are read is seen')
