@@ -28,6 +28,14 @@ Spec: `docs/specs/2026-12-29-conduct-design.md`. One PR. Each script is written 
 10. `workflows/port.js` and `workflows/tests/port.test.mjs`.
 11. `skills/port/SKILL.md` and its evals.
 
+## S6. What the loop does around the work (D11, D21 to D25)
+
+12. `scripts/env-checks.mjs`, run by `init` and `conduct.mjs check`.
+13. The preview and the time estimate; `hold`; `replan` with `skills/conduct/replan.md`; `learn` with `skills/conduct/learn.md`.
+14. The builder's rules in `brief.md`, and the tracker claims in the skill.
+
+A spending cap waits until something can read what a conversation costs.
+
 ## Order
 
 S1, then S2 and S3. S4 needs S3. S5 stands alone.

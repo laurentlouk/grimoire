@@ -32,6 +32,7 @@ The plan lives in a file, not in this conversation. `scripts/conduct.mjs` writes
    [{ "id": "SHOP-12", "title": "Export route", "repo": "api", "slice": 2, "files": ["src/export/route.ts"], "blockedBy": ["SHOP-11"] }]
    ```
 
+   - Leave out an issue someone else holds: assigned to another person, or in progress and not this run's. Name it to the owner.
    - `blockedBy` is the tracker's blocked-by, for issues still open. An issue already done is left out, and so is any mention of it.
    - `files` are the issue's declared files. A task with none runs alone in its repository, so find them in the code first.
    - `kind: "other"` is for work that touches no code. With `files`, it changes documents and ends in a pull request. With none, it is a ticket or a look-up, and ends in a result. Add `complex: true` when it takes real thinking. Leave both out for code.
@@ -42,8 +43,17 @@ The plan lives in a file, not in this conversation. `scripts/conduct.mjs` writes
    conduct.mjs init --project "<the tracker project>" --key <its key> --tasks <file> --mode <mode> --spec <path> --plan <path>
    ```
 
-   It refuses a plan with a cycle, a repository the config lacks, and a prototype's spec the owner did not pick. It prints the waves, and where each repository lands.
-7. **Show the owner the plan** as a drawing: `conduct.mjs status --mermaid`. Say in one line per repository who merges into its base. In `factory` mode, say it and go on.
+   - **It checks the machine first:** a signed commit, the remote and a push for each repository, `gh`, the hook the config requires, and the project's own `environmentChecks`. When one fails, nothing starts. Give the owner the fix it prints, now, while they are here. `--unchecked` skips the checks, only on the owner's word.
+   - It refuses a plan with a cycle, a repository the config lacks, and a prototype's spec the owner did not pick.
+   - It prints the waves, where each repository lands, and how long the work should take.
+7. **Preview what it changes:** `node <plugin root>/scripts/change-review.mjs before --root <project> --tasks <telemetry.dir>/<runId>/preview.json --id <runId>`, with `--delta <path>` when the spec has a delta beside it. It says, per slice, what the plan changes in the stored data, the architecture and the user flows, with what is there today.
+8. **Show the owner the plan,** before you ask for any yes:
+   - the drawing: `conduct.mjs status --mermaid`;
+   - what it changes, in a few lines, with the preview page's path (`before.html`);
+   - how long it should take, as `init` printed it;
+   - per repository, who merges into its base.
+
+   In `factory` mode, show it and go on.
 
 A repository's work lands in a branch of the project, `project/<key>` or `conduct/<key>-<repo>`, then goes into its base as one last pull request, the task `<repo>:final`. Only a repository with a single task, tied to no other repository, goes straight to its base.
 
@@ -59,12 +69,15 @@ Then go on with step 2, "Give out the work".
 
 ## 2. Give out the work
 
-`conduct.mjs next --json` says what to do now: `start`, `land`, `ask`. Do all of it, then end your turn.
+`conduct.mjs next --json` says what to do now: `start`, `land`, `replan`, `ask`. Do all of it, then end your turn.
 
 For each entry of `start`:
 
-1. **Get its brief:** `conduct.mjs brief <task>`. Send it whole. Add what you know and the file does not: a decision the owner made in this conversation, what an earlier piece reported.
-2. **Give it to a conversation:**
+1. **Claim its issue** in the tracker, so nobody else builds it. Read it again first: the plan may be hours old.
+   - Free, or this run's already: assign it to `claim.identity` when the config gives one, and move it to in progress. A retry is claimed already. With `trackerStatus: false`, assign it only.
+   - Someone else's: leave it as it is, and `conduct.mjs hold <task> --reason "held by <who>"`. The owner decides, and the rest goes on.
+2. **Get its brief:** `conduct.mjs brief <task>`. Send it whole. Add what you know and the file does not: a decision the owner made in this conversation, what an earlier piece reported.
+3. **Give it to a conversation:**
 
    | `reuse` | Do |
    | --- | --- |
@@ -72,7 +85,7 @@ For each entry of `start`:
    | null, and the host starts sessions (`start_session`) | Start one, as below |
    | null, and it cannot, or refuses now | Send a background agent: the `Agent` tool, `general-purpose`, `model` and `effort` as `next` gives them, the same brief |
 
-3. **Record it:** `conduct.mjs start <task> --worker <name> --id <session id>`, or `--via agent` for an agent. Record only what has started. When `conduct.mjs` refuses, tell that conversation to stop.
+4. **Record it:** `conduct.mjs start <task> --worker <name> --id <session id>`, or `--via agent` for an agent. Record only what has started. When `conduct.mjs` refuses, tell that conversation to stop.
 
 **Starting a conversation.** Invoking this skill is the owner's word for separate conversations.
 
@@ -113,6 +126,24 @@ A conversation that ends its turn wakes you with its last words. Its report is a
 | a conversation that is gone, or answers nothing | `conduct.mjs fail <task> --reason "<what you saw>" --lost`. Check its branch: the next one goes on from it. |
 | nothing for a long time | Look (`list_events`). A conversation that waits for the owner's approval is the owner's to unblock: say which one. |
 
+### Several stall at once: look at the machine
+
+A task `BLOCKED`, two conversations that go silent, or a push that fails can be the machine: a signing key that locked, a network that dropped. Run `conduct.mjs check --stall` before you give anything out again.
+
+- **It fails:** start nothing new, and give the owner the fix it prints. Record the tasks it stopped with `fail … --lost`: the machine's fault is not a failed try.
+- **It passes:** the cause is in the work.
+
+### `replan`: one other way, in `factory` mode
+
+A task that failed three times gets one new plan before it is the owner's. In the other modes, it goes to them at once.
+
+1. **Send the planner:** the `planner` agent, on the `model` and `effort` that `next` gives, with `conduct.mjs brief <task> --replan` as its whole prompt.
+2. **Read its answer against the design.** A plan that drops a criterion, or changes what the issue asks, is no plan: that is the owner's.
+3. **Record it.** Save its `tasks` to a file:
+   - `REVISE`: `conduct.mjs replan <task> --reason "<its reason>" --tasks <file>`, with `--learned "<its fact>"` when it gives one. Every later brief carries that fact.
+   - `OWNER`, or no plan you can stand behind: `conduct.mjs replan <task> --reason "<its reason>" --owner`.
+4. **A new task it adds has no issue in the tracker.** Create one under the same project, linked to the failed one, before you give it out.
+
 ## 4. Speak with the owner
 
 - **Ask one thing at a time,** with what you recommend. Record a yes with `conduct.mjs approve <target>`. Only the owner's own words in this conversation are a yes.
@@ -127,8 +158,9 @@ The last pull requests, `<repo>:final`, take each project branch into its base, 
 1. When `next` says `finished`, run `conduct.mjs end`. To stop earlier, on the owner's word: `end --halted --reason "<why>"`, and tell the conversations to stop. `reopen --run <id>` goes on with it later.
 2. **What drifted.** The work is on the forge, not in the configured checkouts. For each repository, make a worktree of what was built, `git -C <checkout> worktree add --detach <project>/.grimoire/conduct/<runId>/<repo> origin/<its branch>` after a fetch. Then run one recap over them all, as `implement` does: `change-review.mjs recap --root <project> --base <base> --id <runId> --checkout <repo>=<that worktree> …`. Remove the worktrees once the videos, if any, are made.
 3. **Report** what the owner has now, the pull requests that wait for them, the `followUps` and `concerns` of the reports, and what each stopped task needs.
-4. **Offer to archive** the conversations. Archive only on their yes.
-5. **Next:** `crystallize`, once the review threads are settled.
+4. **Hand back what did not land.** For each issue this run claimed and did not finish: unassign it, move it back to to-do, and add one comment that says why. Leave one that someone else has taken since.
+5. **Learn from it.** `conduct.mjs learn --run <id>` prints the learning step's brief, or says that the run was clean. When it prints one, launch it at once, without asking: one background agent, `general-purpose`, on `opus` at `high` effort, with that text as its whole prompt. Give it a worktree (`isolation: "worktree"`) when this session's folder is the project's repository. Say in a line that it runs, and why. When it returns, report what it patched and its pull request: a person merges it.
+6. **Offer to archive** the conversations. Archive only on their yes.
 
 ## Rules
 

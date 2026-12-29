@@ -314,7 +314,7 @@
         "You choose how often it asks: each step, each slice (the default), or never (the factory).",
         "The plan and its state live in a file, so a new conversation picks up where the last one stopped."
       ],
-      "callsOn": ["<repo>-engineer", "migration-engineer", "test-engineer", "reviewer", "codebase-scout"],
+      "callsOn": ["<repo>-engineer", "migration-engineer", "test-engineer", "reviewer", "planner", "codebase-scout"],
       "next": "crystallize"
     },
     "port": {

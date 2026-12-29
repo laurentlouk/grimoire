@@ -165,7 +165,8 @@ Then read `docs/prototypes/<id>/pick.json`:
 1. Run `to-plan` on the picked spec, `docs/prototypes/<id>/<variant>-design.md`. The prototype's code is a reference, not the base. When the plan changes a repository the pick's report did not name, give its line then, the same way, and go on.
 2. Run `to-issues` on that plan.
 3. Run `conduct` on the spec and the plan, in `factory` mode: `conduct.mjs init … --mode factory --spec <the picked spec>`. This conversation is the conductor. Each issue is built and reviewed in a conversation of its own.
-   - The pick is the clear yes. Ask nothing more before it starts.
+   - The pick is the clear yes. Ask nothing more before it starts, unless the machine check of `init` fails: the owner is here to fix it now, and will not be tonight.
+   - Say how long `init` expects it to take, beside video in's own figure (`bill.<variant>.minutes` in `<dir>/facts.json`).
    - Start every conversation the first `next` gives in this same turn, while the owner is here.
    - Tell the owner they can open any of them, talk to it, or change the plan. Nothing waits for that.
 4. Go on until `conduct.mjs next` says `finished`, then end the run. Its run id is the one video out takes.

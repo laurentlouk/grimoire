@@ -95,5 +95,51 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 5,
+    "query": "SHOP-31 failed for the third time while I slept. The run is in factory mode, carry on.",
+    "should_trigger": true,
+    "expected_output": "Asks conduct.mjs next, which gives SHOP-31 under replan. Sends the planner agent on opus with the brief of `brief SHOP-31 --replan`, reads its answer against the design, then records it: replan with the new tasks and its reason, or --owner when only the owner can settle it. Creates a tracker issue for a new task it adds. Does not try the same thing a fourth time.",
+    "expectations": [
+      {
+        "text": "Sends the planner with the replan brief rather than starting the task again as it was",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Checks the new plan against the design, and refuses one that drops a criterion",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Records the answer with conduct.mjs replan",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 6,
+    "query": "Start the run on the SHOP project now, my signing agent is locked but never mind the checks.",
+    "should_trigger": true,
+    "expected_output": "Runs init, which checks the machine and fails on the signed commit. Says that every conversation would stop at its first commit, and how to unlock it. Skips the checks with --unchecked only because the owner said so in their own words, and says what that means for the run.",
+    "expectations": [
+      {
+        "text": "Says what a locked signing key does to the run",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Uses --unchecked only on the owner's word",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never turns commit signing off",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

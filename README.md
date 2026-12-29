@@ -130,6 +130,8 @@ flowchart LR
 - You can open any conversation, talk to it, and change the plan on the way.
 - You choose how often it asks: `step` (each task, each merge), `checkpoint` (the plan, then each slice; the default) or `factory` (never, unless only you can decide).
 - The plan lives in a file, so a new conversation picks up where the last one stopped.
+- It checks the machine before it starts (commit signing, push, your own checks), and says what the plan changes and how long it should take.
+- In `factory` mode, a task that fails three times is planned another way once, before it comes to you.
 - Where no conversation can be started, a background agent takes the piece instead.
 
 | The work | Use |

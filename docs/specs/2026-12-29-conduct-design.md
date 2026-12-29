@@ -52,7 +52,12 @@ flowchart TB
 | D18 | A final pull request goes into its base after those of the repositories its work was built on. A merge that a rule forbids is left for a person (`leave`), and the run ends without it | Any order: a repository would reach production before what it calls |
 | D19 | What a pull request holds is read on the forge when it is reported: its repository, its head, its branch, its files. The files may raise the review policy, never lower it | The report's word |
 | D20 | A yes to a merge is for the head that was reported. A new report asks again | A yes to the task |
-| D11 | A failed task is retried twice, then it is the owner's, in every mode. Work that does not depend on it goes on | Replanning by a model of its own |
+| D11 | A failed task is retried twice, then it is the owner's. In `factory` mode a planner plans it another way first, once, within the design. Work that does not depend on it goes on | Replanning without an end: the loop's budget of replans was spent on the same cause |
+| D21 | `init` checks the machine before anything starts, with the loop's own checks: a signed commit, the remote, a push, `gh`, the required hook, the project's checks | A line in the skill: a locked key stops a whole night |
+| D22 | Each issue is claimed in the tracker when its task starts, held when someone else has it, and handed back when it did not land | Trusting the tracker as it was when the plan was made |
+| D23 | The owner sees what the plan changes, and how long it should take, before the first yes. The time is played forward with the run's own lanes and order, from this machine's landed tasks | A yes to a list of titles |
+| D24 | The builder gets `workflows/briefs/implement.md` whole | A second copy of its rules, which would drift |
+| D25 | A run with something to teach launches `crystallize` at its end. A clean one does not | A reminder: the lessons were lost |
 | D12 | Heavy commands take turns, two at a time on a machine, through `conduct.mjs heavy` | Every conversation building at once: tests then fail on time limits |
 | D13 | Code is Opus. Other work is Sonnet, unless it is complex: then it is Opus too. Haiku and Fable are never picked. Effort is `medium`, `high` or `xhigh`, never `low` | Small models to save tokens |
 | D14 | A model is named by its family, never by its version. Claude Code resolves the family to its newest version. Where the host wants an exact id, the conductor takes the newest of the family it is offered | A version in a file: it ages |
@@ -67,7 +72,7 @@ flowchart TB
 | `checkpoint` (default) | the plan, then each slice before it starts | most projects |
 | `factory` | nothing, once launched | the factory, a night run |
 
-In every mode, a question only the owner can answer reaches them, and so does a task that failed three times. A PR into the base follows the repository's `autoMerge`, as before.
+In every mode, a question only the owner can answer reaches them, and so does a task that failed three times. In `factory` mode, a planner has one go at it first. A PR into the base follows the repository's `autoMerge`, as before.
 
 ## A task's life
 
@@ -82,6 +87,7 @@ stateDiagram-v2
   running --> waiting: failed, tried again
   reported --> waiting: sent back, tried again
   running --> stopped: failed three times
+  stopped --> waiting: factory: planned another way, once
   reported --> landed: merged at the reported head
   stopped --> waiting: the owner says retry
   landed --> [*]
@@ -102,7 +108,7 @@ A task counts as no code only when it says so and no file it declares is code. I
 
 - It does not replace `orchestrate` yet. The owner tries it first.
 - It needs the desktop app for conversations. Elsewhere every task goes to a background agent (D7).
-- It does not read costs: the host's transcripts are found by workflow, and there is none here.
+- It has no spending cap. The host's transcripts are found by workflow, and there is none here, so nothing can read what a run costs. The cap waits until something can.
 
 ## How we will know
 

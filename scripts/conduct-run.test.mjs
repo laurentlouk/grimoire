@@ -1,0 +1,280 @@
+// grimoire · tests for scripts/conduct.mjs, once a run is under way: failures and questions, the one
+// replan, how long it takes, the machine's checks (scripts/env-checks.mjs), conversations, lanes, locks
+// and heavy turns. What it plans, where work lands and what a report proves are in conduct.test.mjs.
+//   Run:  node scripts/conduct-run.test.mjs
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { join } from 'node:path'
+import { estimate, perTask } from './conduct.mjs'
+import { run as limited } from './env-checks.mjs'
+import { ok, eq, has, CLI, TMP, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
+
+console.log('failures and questions')
+{
+  const p = shop()
+  p.init('--mode', 'factory')
+  const go = (w) => p.begin('SHOP-1', w)
+  go('w')
+  p.send('SHOP-1', { task: 'SHOP-1', status: 'NEEDS_OWNER', summary: 'Two ways', question: 'Keep drafts?' })
+  eq(p.next().ask, [{ kind: 'question', task: 'SHOP-1', question: 'Keep drafts?' }], 'a question reaches the owner in factory mode too')
+  p.run('answer', 'SHOP-1')
+  eq(p.next().running[0].worker, 'w', 'the same conversation goes on')
+  const fake = `sk-${'a1b2c3d4'.repeat(4)}`
+  p.send('SHOP-1', { task: 'SHOP-1', status: 'BLOCKED', summary: `The call with ${fake} failed`, branch: 'issue/7' })
+  const events = join(p.root, '.grimoire/runs/r1/events')
+  ok(!readdirSync(events).concat('../conduct.json').some((x) => readFileSync(join(events, x), 'utf8').includes(fake)), 'a credential in a report is never kept')
+  const s = p.next().start[0]
+  eq([s.reuse, s.effort], ['w', 'xhigh'], 'a second try goes back to its conversation, at more effort')
+  const b = p.run('brief', 'SHOP-1').out
+  has(b, 'The call with «redacted» failed', 'its brief says why the first one failed')
+  has(b, 'Its work is on `issue/7`', 'and where its work is')
+  go('w'); p.run('fail', 'SHOP-1', '--reason', 'gone', '--lost')
+  eq([p.state().tasks['SHOP-1'].tries, p.next().start[0].reuse], [1, null], 'a lost conversation is no failed try, and is not used again')
+  go('v'); p.run('fail', 'SHOP-1', '--reason', 'red')
+  go('v'); p.run('fail', 'SHOP-1', '--reason', 'red again')
+  eq([p.next().ask, p.next().replan.map((x) => [x.task, x.model])], [[], [['SHOP-1', 'opus']]], 'after three, in factory mode, a planner gets one go')
+  p.run('replan', 'SHOP-1', '--reason', 'no way round it', '--owner')
+  eq(p.next().ask, [{ kind: 'stopped', task: 'SHOP-1', reason: 'red again. The planner: no way round it' }], "then it is the owner's")
+  eq(p.next().stuck, false, 'which is not stuck: it is asked')
+  p.run('retry', 'SHOP-1', '--note', 'use the new table')
+  eq([ids(p.next().start), p.next().start[0].effort], [['SHOP-1'], 'xhigh'], 'the owner gives it another go, at more effort')
+  for (const w of ['x', 'y', 'z']) { go(w); p.run('fail', 'SHOP-1', '--reason', 'gone', '--lost') }
+  eq(p.next().ask[0].kind, 'stopped', 'three lost conversations stop it too')
+  has(p.run('end', '--halted').err, '--halted needs --reason', 'a run is not halted without a reason')
+  has(p.run('drop', 'SHOP-1', '--reason', 'no').err, 'SHOP-2 waits for SHOP-1', 'a task others wait for is not dropped alone')
+  for (const id of ['SHOP-3', 'SHOP-2', 'SHOP-1']) eq(p.run('drop', id, '--reason', 'not needed').code, 0, `${id} dropped`)
+  eq([p.state().tasks['api:final'], p.next().finished], [undefined, true], 'with nothing left in it, the project branch has no final pull request')
+  eq(p.run('end').code, 0, 'and the run ends')
+}
+
+console.log('one other way')
+{
+  const p = shop([TASKS[0], TASKS[1]])
+  p.init('--mode', 'factory')
+  const thrice = (task) => { for (const why of ['red', 'red too', 'still red']) { p.begin(task, `w-${p.state().seq}`); p.send(task, { task, status: 'BLOCKED', summary: why, branch: 'issue/5' }) } }
+  has(p.run('replan', 'SHOP-1', '--reason', 'x', '--owner').err, 'not to be replanned: it is waiting', 'only a task that failed for good is planned again')
+  has(p.run('brief', 'SHOP-1', '--replan').err, 'not to be replanned', 'and only then has the planner a brief')
+  thrice('SHOP-1')
+  const b = p.run('brief', 'SHOP-1', '--replan').out
+  for (const part of ['red (branch `issue/5`)', 'still red', 'SHOP-2, Export route', '"id": "SHOP-1"', 'the owner decides']) has(b, part, `the planner is told: ${part}`)
+  ok(b && !/\{\{|undefined/.test(b), 'with every fact')
+  const plan = (list, ...more) => { const f = join(p.root, 'again.json'); writeFileSync(f, JSON.stringify(list)); return p.run('replan', 'SHOP-1', '--reason', 'the table is locked', '--tasks', f, ...more) }
+  const again = { ...TASKS[0], blockedBy: ['SHOP-1a'], note: 'Copy to a new table first' }, first = { id: 'SHOP-1a', title: 'New table', repo: 'api', files: ['src/orders/new.ts'] }
+  has(plan([first]).err, 'leave out SHOP-1', 'the failed task stays, since others wait for it')
+  has(plan([first, { ...again, note: undefined }]).err, 'has no note', 'it says what is done another way')
+  has(plan([again, first, { ...TASKS[1], title: 'Other' }]).err, 'SHOP-2 is another task', 'the rest of the plan is not the planner\'s')
+  has(plan([{ ...again, repo: 'web' }, first]).err, 'work in api', 'nor is the repository')
+  has(plan([{ ...again, blockedBy: ['SHOP-2'] }]).err, 'block each other', 'a new plan is checked as any other')
+  eq(p.state().tasks['SHOP-1'].state, 'stopped', 'a plan that is refused changes nothing')
+  eq(plan([again, first], '--learned', 'The orders table is locked by day').code, 0, 'a new way is taken')
+  eq([ids(p.next().start), p.next().ask], [['SHOP-1a'], []], 'and starts with no question')
+  has(p.run('brief', 'SHOP-1a').out, 'The orders table is locked by day', 'what it learned reaches the briefs that follow')
+  eq(p.build('SHOP-1a', 61).code, 0, 'its first piece lands')
+  has(p.run('brief', 'SHOP-1').out, 'Copy to a new table first', 'the task goes the new way')
+  eq(p.next().start[0].effort, 'xhigh', 'at more effort')
+  ok(p.state().tasks['api:final'].blockedBy.includes('SHOP-1a'), 'and the final pull request holds the new piece')
+  for (const why of ['red', 'red']) { p.begin('SHOP-1', `x-${p.state().seq}`); p.run('fail', 'SHOP-1', '--reason', why) }
+  eq([p.next().replan, p.next().ask[0].kind], [[], 'stopped'], "it is planned another way once: then it is the owner's")
+  const l = p.run('learn').out
+  for (const part of ['tried again: SHOP-1', 'planned another way: SHOP-1', 'The orders table is locked by day', 'pull/61', join(p.root, '.grimoire/runs/r1')]) has(l, part, `the learning step is told: ${part}`)
+  ok(l && !/\{\{|undefined/.test(l), 'with every fact')
+
+  const q = shop([TASKS[0]])
+  q.init(); q.run('approve', 'plan')
+  for (const why of ['red', 'red', 'red']) { q.begin('SHOP-1', `w-${q.state().seq}`); q.run('fail', 'SHOP-1', '--reason', why) }
+  eq([q.next().replan, q.next().ask[0].kind], [[], 'stopped'], 'in the other modes it goes to the owner at once')
+  const gone = shop([TASKS[0]])
+  gone.init('--mode', 'factory')
+  for (const w of ['a', 'b', 'c']) { gone.begin('SHOP-1', w); gone.run('fail', 'SHOP-1', '--reason', 'gone', '--lost') }
+  eq([gone.next().replan, gone.next().ask[0].kind], [[], 'stopped'], 'three lost conversations are the machine: no plan helps')
+  const alone = shop([{ id: 'W', title: 'W', repo: 'web', files: ['w.ts'] }])
+  alone.init('--mode', 'factory')
+  for (const why of ['red', 'red', 'red']) { alone.begin('W', `w-${alone.state().seq}`); alone.run('fail', 'W', '--reason', why) }
+  alone.run('mode', 'step')
+  eq([alone.next().replan, alone.next().ask[0].kind], [[], 'stopped'], 'an owner who takes the run back is asked, and no planner is sent')
+  alone.run('mode', 'factory')
+  writeFileSync(join(alone.root, 'two.json'), JSON.stringify([{ id: 'W0', title: 'W0', repo: 'web', files: ['v.ts'] }, { id: 'W', title: 'W', repo: 'web', files: ['w.ts'], blockedBy: ['W0'], note: 'first the other' }]))
+  eq(alone.run('replan', 'W', '--reason', 'r', '--tasks', join(alone.root, 'two.json')).code, 0, 'a task alone in its repository is planned in two')
+  eq(alone.state().targets.web.branch, 'main', 'and still goes where its pull request already went')
+  const clean = shop([TASKS[1]].map((t) => ({ ...t, blockedBy: [] })))
+  clean.init('--mode', 'factory'); clean.build('SHOP-2', 62)
+  has(clean.run('learn').out, 'a clean run', 'a clean run teaches nothing')
+}
+
+console.log('an issue someone else has')
+{
+  const p = shop([TASKS[0], { id: 'W', title: 'W', repo: 'web', files: ['w.ts'] }])
+  p.init('--mode', 'factory')
+  eq(p.run('hold', 'SHOP-1', '--reason', 'held by Maya').code, 0, 'is held')
+  eq([p.next().ask, p.next().replan, ids(p.next().start)], [[{ kind: 'stopped', task: 'SHOP-1', reason: 'held by Maya' }], [], ['W']], 'the owner is asked, no planner is, and the rest goes on')
+  p.run('retry', 'SHOP-1', '--note', 'Maya gave it back')
+  eq(p.next().start.find((x) => x.task === 'SHOP-1').effort, 'high', 'given back, it is a first try')
+}
+
+console.log('how long')
+{
+  const chain = Array.from({ length: 3 }, (_, i) => ({ id: `T${i}`, title: 't', repo: 'web', files: [`${i}.ts`], blockedBy: i ? [`T${i - 1}`] : [] }))
+  const p = shop(chain)
+  has(p.init('--mode', 'factory').out, 'about 2.5 to 7 h for 3 task(s)', 'a chain runs one after another, then its final pull request')
+  eq(JSON.parse(readFileSync(join(p.root, '.grimoire/runs/r1/preview.json'), 'utf8')).plan, [{ slice: 1, issues: chain.map(({ id, title, repo }) => ({ id, title, repo })) }], 'the preview is kept for the change review, without the final')
+  const wide = shop(chain.map((t) => ({ ...t, blockedBy: [] })))
+  has(wide.init('--mode', 'factory').out, 'about 1.2 to 3.3 h', 'three at once take the time of one')
+  const at = (m) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString()
+  const past = (mins, status = 'DONE') => ({ events: mins.flatMap((m, i) => [{ type: 'dispatch', task: `a${i}`, at: at(0) }, { type: 'settle', task: `a${i}`, status, at: at(m) }]) })
+  eq(perTask([past([10, 20]), past([30, 40])]), { low: 20, high: 40, samples: 4 }, 'this machine\'s own landed tasks set the range')
+  eq(perTask([past([10, 20, 30, 40], 'BLOCKED')]).samples, 0, 'a task that did not land says nothing')
+  eq(perTask([past([10, 20])]).samples, 0, 'nor do too few')
+  const s = p.state()
+  p.begin('T0')
+  eq(estimate(s, []).tasks, 3, 'the estimate changes no state')
+  eq(Object.values(s.tasks).map((t) => t.state), ['waiting', 'waiting', 'waiting', 'waiting'], 'none at all')
+}
+
+console.log('the machine')
+{
+  const p = shop([TASKS[0]], { ...CONFIG, environmentChecks: [
+    { name: 'blip', run: 'test -f seen || { touch seen; exit 1; }', fix: 'nothing' },
+    { name: 'licence', run: 'test ! -f no-licence', fix: 'renew the licence', when: ['start'] },
+    { name: 'slow', run: 'test ! -f hang || sleep 30', timeoutSec: 1, when: ['stall'] },
+    { name: 'gh', run: 'false' },
+  ], requireHook: { name: 'the hook', check: 'test ! -f no-hook', fix: 'install the hook' } })
+  const api = join(p.root, 'repositories/api'), env = { ...process.env, GIT_CONFIG_GLOBAL: join(p.root, 'gitconfig'), GIT_CONFIG_SYSTEM: '/dev/null', GRIMOIRE_GH: join(p.root, 'gh-ok'), CLAUDE_PROJECT_DIR: p.root }
+  writeFileSync(env.GIT_CONFIG_GLOBAL, '[user]\n\tname = t\n\temail = t@t\n'); writeFileSync(env.GRIMOIRE_GH, '#!/bin/sh\nexit 0\n'); chmodSync(env.GRIMOIRE_GH, 0o755)
+  const git = (...a) => spawnSync('git', a, { env, encoding: 'utf8' })
+  git('init', '-q', '--bare', join(p.root, 'origin.git')); git('init', '-q', '-b', 'main', api)
+  git('-C', api, 'commit', '-q', '--allow-empty', '-m', 'x'); git('-C', api, 'remote', 'add', 'origin', join(p.root, 'origin.git')); git('-C', api, 'push', '-q', 'origin', 'main')
+  const cmd = (...a) => { const x = spawnSync(process.execPath, [CLI, ...a, '--root', p.root], { env, encoding: 'utf8', cwd: p.root }); return { code: x.status, out: x.stdout, err: x.stderr } }
+  const init = (...a) => cmd('init', '--project', 'p', '--key', 'shop', '--tasks', join(p.root, 'tasks.json'), '--run', 'r1', ...a)
+  writeFileSync(join(p.root, 'no-licence'), '')
+  const no = init()
+  eq(no.code, 1, 'a run does not start on a machine that cannot do its work')
+  for (const line of ['ok      commit:api\n', 'ok      remote:api\n', 'ok      push:api\n', 'ok      gh\n', 'ok      hook\n', 'ok      blip (on the second try)\n', 'FAILED  licence: exit 1. To fix: renew the licence\n']) has(no.out, line, `it says: ${line.trim()}`)
+  ok(!existsSync(join(p.root, '.grimoire/runs/r1')) && !no.out.includes(':web') && !no.out.includes('slow'), 'nothing is written, and only what this run needs, now, is checked')
+  rmSync(join(p.root, 'no-licence'))
+  eq(init().code, 0, 'once fixed, it starts')
+  eq([git('-C', api, 'log', '--oneline', '--all').stdout.trim().split('\n').length, git('-C', api, 'worktree', 'list').stdout.trim().split('\n').length], [1, 1], 'the checks leave nothing behind')
+  writeFileSync(env.GIT_CONFIG_GLOBAL, `${readFileSync(env.GIT_CONFIG_GLOBAL, 'utf8')}[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n`)
+  writeFileSync(join(p.root, 'hang'), ''); writeFileSync(join(p.root, 'no-hook'), '')
+  const stall = cmd('check', '--stall')
+  eq(stall.code, 1, 'a key that locks during the run is found')
+  has(stall.out, 'To fix: unlock or approve the commit-signing agent', 'with its fix')
+  has(stall.out, 'FAILED  slow: it did not answer in time', 'and so is what hangs')
+  ok(!/licence|hook/.test(stall.out), 'what is asked at the start is not asked again')
+  git('-C', api, 'remote', 'set-url', 'origin', join(p.root, 'gone.git'))
+  const cut = cmd('check')
+  for (const x of ['FAILED  remote:api', 'FAILED  push:api', 'FAILED  hook: exit 1. To fix: install the hook']) has(cut.out, x, x)
+  const t0 = Date.now(), late = await limited('sh', ['-c', 'sleep 30 & wait'], 1)
+  ok(late.code === 142 && Date.now() - t0 < 8000, 'a command that hangs is stopped, with what it started')
+}
+
+console.log('sent back after its report')
+{
+  const two = [{ id: 'A', title: 'A', repo: 'web', files: ['a.ts'] }, { id: 'B', title: 'B', repo: 'web', files: ['b.ts'] }]
+  const p = shop(two)
+  p.init('--mode', 'factory')
+  p.begin('A', 'wa')
+  has(p.begin('B', 'wa').err, 'wa is on A', 'a conversation has one task at a time')
+  p.begin('B', 'wb'); p.report('A', 41); p.report('B', 42)
+  eq(p.report('B', 43).code, 0, 'a new head is reported again')
+  eq(p.state().workers.wb.done, ['B'], 'and counts once')
+  p.run('fail', 'B', '--reason', 'it conflicts')
+  eq(p.next().start.map((x) => [x.task, x.reuse]), [['B', 'wb']], 'what the conductor finds sends it back to the conversation that built it')
+  has(p.run('brief', 'B').out, 'Its work is on `issue/43`, pull request https://github.com/acme/web/pull/43', 'to go on with its pull request')
+  p.begin('B', 'wb'); p.merged(43, 'B')
+  eq(p.send('B', p.full('B', 43)).code, 0, 'one merged while it was reworked is taken in')
+  p.run('fail', 'B', '--reason', 'gone', '--lost')
+  eq(p.next().start.map((x) => x.reuse), ['wa'], 'unless that one is gone')
+  p.merged(41, 'A'); p.run('land', 'A'); p.build('B', 43, 'wa')
+  p.begin('web:final', 'f'); p.report('web:final', 44, { branch: 'conduct/shop-web' }); p.run('fail', 'web:final', '--reason', 'the gate is red')
+  has(p.run('brief', 'web:final').out, 'Its pull request is https://github.com/acme/web/pull/44', 'a final pull request sent back is gone on with')
+  writeFileSync(join(p.root, 'c.json'), JSON.stringify([{ id: 'C', title: 'C', repo: 'api', files: ['c.ts'] }]))
+  p.run('add', '--tasks', join(p.root, 'c.json'))
+  has(p.run('brief', 'web:final').out, 'the gate is red', 'a final pull request keeps what its first try said')
+  eq(p.run('drop', 'web:final', '--reason', 'not now').code, 0, 'and the owner can do without it')
+}
+
+console.log('work with no pull request')
+{
+  const p = shop([{ id: 'T', title: 'Which queue do we use?', repo: 'web', kind: 'other' }, { id: 'A', title: 'A', repo: 'web', files: ['a.ts'], blockedBy: ['T'] }])
+  has(p.init('--mode', 'factory').out, 'web: lands in main', 'a look-up gives its repository no branch')
+  eq([p.next().start[0].model, p.next().start[0].effort], ['sonnet', 'medium'], 'it runs on sonnet')
+  ok(!/pull request, that means|"pr"/.test(p.run('brief', 'T').out.split('```json')[1]), 'its brief asks for no pull request')
+  p.begin('T')
+  has(p.send('T', { task: 'T', status: 'DONE', summary: 's' }).err, 'result', 'it owes a result')
+  eq(p.send('T', { task: 'T', status: 'DONE', summary: 's', result: 'Redpanda' }).code, 0, 'and is done with it')
+  eq(ids(p.next().start), ['A'], 'what waited for it goes on')
+  has(p.run('brief', 'A').out, 'Which queue do we use?: Redpanda', 'with what it found')
+}
+
+console.log('lanes')
+{
+  const many = (k, repo = 'web') => Array.from({ length: k }, (_, i) => ({ id: `T${i}`, title: `T ${i}`, repo, files: [`f${i}.ts`] }))
+  const p = shop([...many(5), { id: 'A', title: 'A', repo: 'api', files: ['a.ts'] }, { id: 'B', title: 'B', repo: 'api', files: ['a.ts'] }, { id: 'C', title: 'C', repo: 'api' }])
+  p.init('--mode', 'factory')
+  const nx = p.next()
+  eq(ids(nx.start), ['T0', 'T1', 'T2', 'A'], 'three in one repository, four in all')
+  eq(nx.waiting.find((w) => w.task === 'B'), { task: 'B', for: ['A'], why: 'the same files' }, 'never two on one file')
+  p.begin('A', 'w'); p.report('A', 9)
+  eq(p.next().waiting.find((w) => w.task === 'B').for, ['A'], 'nor while the first waits for its merge')
+  eq(nx.waiting.find((w) => w.task === 'C').why, 'the same files', 'a task with no declared files waits for its repository to be free')
+}
+
+console.log('conversations')
+{
+  const p = shop(Array.from({ length: 7 }, (_, i) => ({ id: `T${i}`, title: `T ${i}`, repo: 'web', files: ['same.ts'] })), { ...CONFIG, repos: [{ ...CONFIG.repos[1], autoMerge: 'all' }] })
+  p.init('--mode', 'factory')
+  for (let i = 0; i < 5; i++) p.build(`T${i}`, 50 + i, 'w')
+  eq(p.state().workers.w.done.length, 5, 'one conversation takes five tasks')
+  eq([p.next().start[0].task, p.next().start[0].reuse], ['T5', null], 'then a new one starts')
+  has(p.begin('T5', 'w').err, 'has done its share', 'and the script holds it')
+  has(p.run('start', 'T5', '--worker', 'x').err, '--id', 'a new conversation needs its id')
+  eq(p.run('start', 'T5', '--worker', 'bg', '--via', 'agent').code, 0, 'an agent does not')
+  eq(p.state().tasks.T6.state, 'waiting', 'the last one waits')
+}
+
+console.log('one writer at a time')
+{
+  const p = shop(Array.from({ length: 3 }, (_, i) => ({ id: `T${i}`, title: `T ${i}`, repo: 'web', files: [`f${i}.ts`] })))
+  p.init('--mode', 'factory')
+  await Promise.all([0, 1, 2].map((i) => new Promise((r) => spawn(process.execPath, [CLI, 'start', `T${i}`, '--worker', `w${i}`, '--via', 'agent', '--root', p.root], { stdio: 'ignore' }).on('close', r))))
+  eq(['T0', 'T1', 'T2'].map((t) => p.state().tasks[t].state), ['running', 'running', 'running'], 'three commands at once lose nothing')
+  ok(!existsSync(join(p.root, '.grimoire/runs/r1/.conduct.lock')), 'and leave no lock')
+  const lock = join(p.root, '.grimoire/runs/r1/.conduct.lock')
+  writeFileSync(lock, '99999999 Mon Jan  1 00:00:00 2024')
+  eq(p.run('fail', 'T0', '--reason', 'x').code, 0, "a dead command's lock is taken over")
+  writeFileSync(lock, '1 Mon Jan  1 00:00:00 2024')
+  eq(p.run('fail', 'T1', '--reason', 'x').code, 0, 'and so is one whose number another process has now')
+  writeFileSync(lock, `${process.pid} ${spawnSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout.trim()}`)
+  setTimeout(() => rmSync(lock), 700)
+  const at = Date.now()
+  const code = await new Promise((r) => spawn(process.execPath, [CLI, 'fail', 'T2', '--reason', 'x', '--root', p.root], { stdio: 'ignore' }).on('close', r))
+  ok(code === 0 && Date.now() - at >= 600, 'a live one is waited for')
+}
+
+console.log('where ps cannot run')
+{
+  const bin = join(TMP, 'bin')
+  mkdirSync(bin); writeFileSync(join(bin, 'ps'), '#!/bin/sh\nexit 1\n'); chmodSync(join(bin, 'ps'), 0o755)
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GRIMOIRE_HEAVY_DIR: join(TMP, 'heavy-ps') }
+  const log = join(TMP, 'ps.log')
+  const one = () => new Promise((r) => spawn(process.execPath, [CLI, 'heavy', '--slots', '1', '--', process.execPath, '-e', `const f=require('fs');f.appendFileSync(${JSON.stringify(log)},'+');setTimeout(()=>f.appendFileSync(${JSON.stringify(log)},'-'),300)`], { env, stdio: 'ignore' }).on('close', r))
+  await Promise.all([one(), one(), one()])
+  eq(readFileSync(log, 'utf8'), '+-+-+-', 'a holder whose start is not known is alive while its process is')
+  writeFileSync(join(TMP, 'heavy-ps', 'slot-0.lock'), '99999999 ?')
+  eq(spawnSync(process.execPath, [CLI, 'heavy', '--slots', '1', '--', 'true'], { env, timeout: 20000 }).status, 0, 'and gone when it is')
+}
+
+console.log('heavy turns')
+{
+  const env = { ...process.env, GRIMOIRE_HEAVY_DIR: join(TMP, 'heavy') }
+  const log = join(TMP, 'heavy.log')
+  const one = (i) => new Promise((r) => spawn(process.execPath, [CLI, 'heavy', '--slots', '1', '--', process.execPath, '-e', `const f=require('fs');f.appendFileSync(${JSON.stringify(log)},'+');setTimeout(()=>{f.appendFileSync(${JSON.stringify(log)},'-');process.exit(${i})},150)`], { env, stdio: 'ignore' }).on('close', r))
+  eq((await Promise.all([one(0), one(3)])).sort(), [0, 3], "the command's own exit code comes back")
+  eq(readFileSync(log, 'utf8'), '+-+-', 'with one turn, they never overlap')
+  eq(readdirSync(join(TMP, 'heavy')), [], 'and every turn is given back')
+  eq(spawnSync(process.execPath, [CLI, 'heavy', 'npm', 'test'], { env }).status, 2, 'a command with no -- is a bad call')
+  const nice = Number(spawnSync(process.execPath, [CLI, 'heavy', '--', process.execPath, '-p', 'os.getPriority()'], { env, encoding: 'utf8' }).stdout)
+  ok(nice >= 10, `it runs at a low priority (${nice})`)
+}
+
+finish()
