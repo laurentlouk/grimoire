@@ -165,7 +165,7 @@ test('--plain holds on every kind of scene, a text too long for a line left out 
   const scenes = [
     { kind: 'title', id: 't', ...base, tab: 'Video in', heading: '', sub: '' },
     { kind: 'decision', id: 'd', ...base, label: '', question: 'Which store?', choice: 'One table', why: [long] },
-    { kind: 'status', id: 's', ...base, label: '', heading: '', rows: [{ mark: 'done', text: 'Cards are sold.' }, { mark: 'stop', text: long }] },
+    { kind: 'status', id: 's', ...base, label: '', heading: '', rows: [{ mark: 'done', text: 'Cards are sold.' }, { mark: 'other', text: 'Cut for the scr…' }, { mark: 'missing', text: 'Refunds' }, { mark: 'done', text: long }] },
     { kind: 'ask', id: 'a', ...base, heading: '', items: ['Pick A, B or neither'] },
   ]
   const skeleton = JSON.parse(readFileSync((await skeletonFile()).skeleton, 'utf8'))
@@ -177,6 +177,6 @@ test('--plain holds on every kind of scene, a text too long for a line left out 
   assert.equal(r.code, 0, r.stderr)
   const got = JSON.parse(readFileSync(file, 'utf8')).chapters[0].scenes
   assert.equal(got[1].say, 'What you get, in ten words or in a few more than. Which store. One table.')
-  assert.equal(got[2].say, 'What you get, in ten words or in a few more than. Cards are sold.')
+  assert.equal(got[2].say, 'What you get, in ten words or in a few more than. Cards are sold. Look at the marked rows too.', 'what is not there is never read as if it were')
   assert.equal(got[0].sub, undefined)
 })

@@ -210,7 +210,7 @@ Tickets that landed say only that those tickets are built. This step asks the re
 
 ### The check
 
-1. **Take the batch:** `conduct.mjs batch`. It writes what landed to `<run>/result.json`. The run stays open. (For a run built with `orchestrate`, follow that skill's "Read the result back" instead: save the result, and make no video yet.)
+1. **Take the batch:** `conduct.mjs batch`. It writes what landed to `<run>/result.json`. The run stays open. For one that has ended, name it with `--run <id>`. (For a run built with `orchestrate`, follow that skill's "Read the result back" instead: save the result, and make no video yet.)
 2. **List the issues** in `<run>/done/issues.json`: every issue of the project as the tracker has it now, the closed ones and the person's tests included. Make the folder `<run>/done` first.
 
    ```json
@@ -282,7 +282,7 @@ Take each point by its `next`, in this order. The check prints it above the poin
 | `unlink` | Remove that link in the tracker. |
 | `wait` | Checks still run on a pull request. Wait for them in the background, write `prs.json` again, then check. Nothing here waits for a person. |
 | `file` | An issue in the run's project. A `contract` one is for the side that is wrong. A `checks-…` one holds the failing check and the end of its log. Run that check once more first, when its log shows a failure of the machine. |
-| `build` | Nothing to file: the next batch builds it. When the run does not have the issue yet, add it. A task that is stopped failed for good: it is the owner's, as `conduct` says. Go on with the rest. |
+| `build` | Nothing to file: the next batch builds it. When the run does not have the issue yet, add it. A task that failed for good is under `owner`, with what waits for it. |
 | `owner` | Leave it for the end: go on with the rest. |
 
 Then, when a point was `halt`, `file` or `build`, run the next batch. When none was, no batch is needed: run the check again.
@@ -309,19 +309,19 @@ From the fourth batch on, a new minor note, concern or edge case holds nothing: 
 
 Two batches tried, and each point is still there. Another one would buy the same failure. Ask the owner once, with AskUserQuestion, one question per point (at most four at a time): what it is, what was tried, and your recommendation. The answers are:
 
-- **Build it another way:** write what the owner says in its issue, and run the next batch.
-- **Leave it out:** write it in the spec's "Non-goals", with the date and the owner's words. Cancel its issue, naming that line. For a screen, correct the artboard.
+- **Build it another way:** write what the owner says in its issue. When its task is stopped: `conduct.mjs retry <task> --note "<what the owner said>"`. When it has no task: `add`.
+- **Leave it out:** write it in the spec's "Non-goals", with the date and the owner's words. Cancel its issue, naming that line. When it has a task, take it out too: `conduct.mjs drop <task> --reason "<the owner's words>"`, after those that wait for it. For a screen, correct the artboard.
 - **I will do it:** it is a step of the `grimoire:human-test` issue. Record it there (`filed`, with that issue), and cancel its own issue, naming that one. The check takes it only for a point the last check gave to the owner, so record it after the answer, never before.
 
 After "Leave it out", send the judge again for the spec's line and its leftover: it finds the Non-goal, and answers `dropped`. Then check again. Those two answers are the only reasons to cancel an issue.
 
-- **An issue someone else has started:** ask whether to wait for it or to take it over. Nothing else waits meanwhile.
-- **Take it as it is:** the owner may want the build before all of it is done. Only on their own words, `conduct.mjs approve unfinished`: the final pull requests go, and the video says first that it is not finished.
+- **An issue someone else has started:** ask whether to wait for it, to take it over (`retry`), or to leave it out (`drop`). Nothing else waits meanwhile.
+- **Take it as it is:** the owner may want the build before all of it is done. Only on their own words, `conduct.mjs approve unfinished`: what has not landed is left out, the final pull requests go, and the video says first that it is not finished. Hand back the issues left out, as `conduct`'s "End" says.
 
 ### Once it is done
 
 1. `conduct.mjs next` gives out the final pull requests, one per repository: the base merged in, the full gate, the last review. Go on as `conduct` says until it says `finished`.
-2. Something found there is fixed there. When it is new work, it is an issue for the owner to see: the project's branch is closing.
+2. Something found there is fixed there. New work cannot join a run whose final pull request has started. File its issue, and once this run has ended, start another on the same spec, with the same `--key`: it goes on in the same branch, and knows what this one built.
 3. End the run, as `conduct`'s "End" says: `conduct.mjs end`, the recap, the learning step. It refuses to end before the check has said yes.
 4. Go to step 7 in the same turn. The run has ended, and the factory has not.
 
@@ -362,7 +362,7 @@ For "video out for run `<runId>`", run step 6 on that run first when it is a fac
    | An item under "What was added", marked keep | Nothing to do. |
    | An item under "What was added", marked remove | An issue to remove it, as for a functional note. |
 
-   - Show the issues you would file, and file them on the owner's yes. That yes covers building them: a new `conduct` run in the same project, on the same spec, then a new video out.
+   - Show the issues you would file, and file them on the owner's yes. That yes covers building them: a new `conduct` run on the same spec, with the same `--key`, then a new video out.
    - A note that fits no row is the owner's call: ask.
    - In a repo with `autoMerge: "all"`, the run queued its PR's merge (the conductor's, under `review`'s rules). It may have merged before the owner watches. The notes are then follow-up issues on what shipped; say which PRs merged.
 

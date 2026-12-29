@@ -1,7 +1,7 @@
 // grimoire · tests for scripts/factory.mjs, and for the whole way of a factory led by conduct: no final
 // pull request, no end and no last video before done.mjs says that all of the picked prototype is built.
 //   Run:  node scripts/factory.test.mjs
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { eq, finish, has, ids, ok, shop } from './conduct-support.mjs'
@@ -35,11 +35,11 @@ function factory(tasks, { pick = 'a', variants = { a: { built: 2, stoppedBy: nul
   const where = () => { const r = script('factory.mjs', p.root, 'next', '--prototype', AT, '--json'); return [r.code, r.code === 2 ? r.err : JSON.parse(r.out).step] }
   /** The done check, as the factory skill runs it: the issues, the judge's answers, then the script. */
   const check = (issues, answers = {}) => {
-    const b = p.run('batch')
+    const b = p.run('batch', '--run', 'r1')
     if (b.code) return { ...b, said: b.err }
     const items = JSON.parse(script('done.mjs', p.root, 'items', '--run', run, '--root', p.root).out)
     put(join(run, 'done/issues.json'), issues.map(([id, state = 'open']) => ({ id, title: `Issue ${id}`, state, labels: [], blocks: [] })))
-    put(join(run, 'done/prs.json'), [])
+    put(join(run, 'done/prs.json'), items.prs.map((x) => ({ ...x, state: 'open', checks: 'passed' })))
     put(join(run, 'done/judged.json'), { of: items.of, spec: items.items.map((i) => ({ id: i.id, verdict: 'done', evidence: ['src/cards.ts:2'], ...answers[i.id] })), leftovers: items.leftovers.map((l) => ({ key: l.key, verdict: 'done', evidence: ['src/cards.ts:1'] })), found: [] })
     return { items, ...script('done.mjs', p.root, 'check', '--run', run, '--root', p.root, '--code', 'repositories/api') }
   }
@@ -62,7 +62,7 @@ console.log('the whole way')
   has(p.run('next').out, 'check  is all of it built?', 'and next says so')
   has(p.run('start', 'api:final', '--worker', 'f', '--id', 'x').err, 'the check that everything is built', 'no final pull request starts')
   has(p.run('end').err, 'Is it done?', 'the run does not end')
-  has(p.run('drop', 'api:final', '--reason', 'x').err || p.run('end').err, 'Is it done?', 'nor by dropping its last pull request')
+  has(p.run('drop', 'api:final', '--reason', 'x').err, 'takes the prototype to its base', 'nor is its last pull request dropped')
 }
 {
   const p = factory([TASK(1)])
@@ -72,7 +72,9 @@ console.log('the whole way')
   has(open.out, 'a declined card shows nothing', 'it is named')
   ok(!open.out.includes('ungated') && !/✗.*SHOP-1/.test(open.out), 'a piece in the project branch is built, though its issue is open and its final pull request waits')
   has(p.next().check, '1 point is open', 'next goes on saying it')
+  const when = statSync(join(p.dir, 'result.json')).mtimeMs
   has(p.run('batch').out, '1 point is open', 'the same work is checked again without a new batch')
+  eq(statSync(join(p.dir, 'result.json')).mtimeMs, when, 'nor a file saved again, which would make what was read for it too old')
   eq(JSON.parse(readFileSync(join(p.dir, 'done/ledger.json'), 'utf8')).batches.length, 1, 'which is no other batch')
   put(join(p.root, 'more.json'), [TASK(2)])
   eq(p.run('add', '--tasks', join(p.root, 'more.json'), '--unchecked').code, 0, 'the gap becomes work')
@@ -93,6 +95,73 @@ console.log('the whole way')
   eq(p.where(), [0, 'over'], 'with video out, it is over')
   put(join(p.root, AT, 'a-design.md'), SPEC.replace('declined.', 'declined twice.'))
   eq(p.where(), [1, 'check'], 'a spec changed since is not what was built')
+}
+
+console.log('work that comes after the yes')
+{
+  const p = factory([TASK(1), TASK(2, { repo: 'web' })])
+  p.start(); p.build('SHOP-1', 1); p.build('SHOP-2', 2)
+  eq(p.check([['SHOP-1'], ['SHOP-2']]).code, 0, 'everything is built')
+  const add = (t) => { put(join(p.root, 'more.json'), [t]); return p.run('add', '--tasks', join(p.root, 'more.json'), '--unchecked').code }
+  eq([add(TASK(3)), ids(p.next().start)], [0, ['SHOP-3']], 'then a piece is added: no final pull request starts, in any repository')
+  p.build('SHOP-3', 3)
+  ok(p.next().check && !p.next().start.length, 'it is checked with the rest')
+  eq(p.check([['SHOP-1'], ['SHOP-2'], ['SHOP-3']]).code, 0, 'and all of it is built')
+  eq([add({ id: 'SHOP-4', title: 'Ask the shop', repo: 'api', kind: 'other' }), ids(p.next().start)], [0, ['SHOP-4']], 'a look-up with no pull request holds them too')
+  has(p.run('next').out, 'waits  api:final for the work that is left', 'and next says why')
+}
+{
+  const p = factory([{ id: 'SHOP-1', title: 'Look', repo: 'api', kind: 'other' }])
+  p.start(); p.begin('SHOP-1'); p.send('SHOP-1', { task: 'SHOP-1', status: 'DONE', summary: 'Looked', result: 'Nothing to do' })
+  eq([p.next().finished, !!p.next().check], [false, true], 'a run with no pull request at all is checked before it is finished')
+}
+
+console.log('a piece that failed for good')
+{
+  const p = factory([TASK(1), TASK(2), TASK(3, { blockedBy: ['SHOP-2'] })])
+  p.start(); p.build('SHOP-1', 1)
+  for (const w of ['x', 'y', 'z']) { p.begin('SHOP-2', w); p.run('fail', 'SHOP-2', '--reason', 'red') }
+  p.run('replan', 'SHOP-2', '--owner', '--reason', 'no way round it')
+  const issues = [['SHOP-1'], ['SHOP-2'], ['SHOP-3']], r = p.check(issues)
+  eq(r.code, 3, "it is the owner's, and so is what waits for it: the check asks, and never goes round for ever")
+  has(r.out, 'no way round it', 'with the reason')
+  eq(p.check(issues, { 'edge-1': { verdict: 'open', evidence: [], why: 'nothing shown' } }).code, 1, 'what else is open is built meanwhile')
+  eq(p.run('retry', 'SHOP-2', '--note', 'use the new table').code, 0, 'another way')
+  p.run('hold', 'SHOP-2', '--reason', 'held by sam')
+  eq([p.run('drop', 'SHOP-3', '--reason', 'left out').code, p.run('drop', 'SHOP-2', '--reason', 'left out').code], [0, 0], 'or left out')
+  eq(p.check([['SHOP-1'], ['SHOP-2', 'canceled'], ['SHOP-3', 'canceled']]).code, 0, 'then it is done')
+  eq(ids(p.next().start), ['api:final'], 'and it goes on')
+}
+{
+  const p = factory([TASK(1), TASK(2)])
+  p.start(); p.build('SHOP-1', 1); p.run('hold', 'SHOP-2', '--reason', 'held by sam')
+  eq(p.run('approve', 'unfinished').code, 0, 'taken as it is, with a piece that is not there')
+  eq([p.state().tasks['SHOP-2'].state, ids(p.next().start)], ['dropped', ['api:final']], 'that piece is left out, and the rest goes to its final pull request')
+}
+
+console.log('other runs')
+{
+  const p = factory([TASK(1)])
+  p.reel(`${ID}-in`); p.start(); p.build('SHOP-1', 1)
+  const file = join(p.dir, 'conduct.json'), old = p.state()
+  delete old.whole; put(file, old)
+  ok(p.next().check && !p.next().start.length, 'a run started before this version is checked like any other')
+  p.check([['SHOP-1']]); p.begin('api:final', 'f'); p.report('api:final', 9); p.run('end')
+  put(join(p.root, AT, 'a-design.md'), SPEC.replace('declined.', 'declined twice.'))
+  eq([p.where(), p.check([['SHOP-1']]).code], [[1, 'check'], 0], 'a run that ended is checked again when its spec changed')
+  eq(p.where(), [1, 'video-out'], 'and goes on')
+  put(join(p.root, 'tasks.json'), [TASK(5)])
+  const again = (key) => p.run('init', '--project', 'SHOP export', '--key', key, '--tasks', join(p.root, 'tasks.json'), '--run', 'r2', '--unchecked', '--mode', 'factory', '--spec', `${AT}/a-design.md`)
+  has(again('other').err, 'with --key shop', 'a second run on the prototype goes on in the same branch')
+  eq(again('shop').code, 0, 'and starts there')
+  const s = JSON.parse(readFileSync(join(p.root, '.grimoire/runs/r2/conduct.json'), 'utf8'))
+  eq(s.before, [{ id: 'SHOP-1', repo: 'api' }], 'knowing what the first one built, which is no gap')
+  eq(p.where(), [1, 'build'], 'and it is the one to follow')
+}
+{
+  const loop = (status) => { const p = factory([TASK(1)]); p.reel(`${ID}-in`); put(join(p.root, '.grimoire/runs/l1/run.json'), { runId: 'l1', status, startedAt: '2026-12-29T00:00:00Z' }); put(join(p.root, '.grimoire/runs/l1/preview.json'), { inputs: { specPath: `/elsewhere/${AT}/a-design.md` } }); return p }
+  has(script('factory.mjs', loop('running').root, 'next', '--prototype', AT).out, 'orchestrate goes on with it', 'a run of the closed loop is seen, through whatever path its spec was given')
+  eq(loop('drained').where(), [1, 'check'], 'and checked once it has ended')
 }
 
 console.log('what may not be lost')

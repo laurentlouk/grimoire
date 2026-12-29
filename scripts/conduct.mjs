@@ -64,7 +64,7 @@ import { battery, checkLine, checksFor, runChecks } from './env-checks.mjs'
 import { heavyDir } from './room.mjs'
 import { MARKER, judge } from '../hooks/scripts/pick-gate.mjs'
 import { PROTOTYPE_ID } from '../hooks/scripts/pick-roots.mjs'
-import { doneVerdict } from './done.mjs'
+import { doneVerdict, pickOf } from './done.mjs'
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const MODES = ['step', 'checkpoint', 'factory']
@@ -326,6 +326,7 @@ const awaitsPerson = (state, t) => t.state === 'reported' && !Object.values(stat
 
 // ─────────────────────────── what is next ───────────────────────────
 /** May the final pull requests go? In a `whole` run, once done.mjs said yes to what landed, or the owner took it as it is. */
+const workLeft = (state) => Object.values(state.tasks).some((t) => !isFinal(t) && !over(t))
 const isPassed = (state) => !state.whole || state.checked?.ok === true || state.approvals.includes('unfinished')
 /** The yes a task's start waits for in this mode, or null. */
 function startGate(state, t) {
@@ -354,7 +355,8 @@ export function next(state, models = DEFAULT_MODELS) {
   for (const t of all.filter((x) => x.state === 'waiting').sort((a, b) => a.slice - b.slice || b.tries - a.tries)) {
     const on = t.blockedBy.filter((b) => state.tasks[b].state !== 'landed')
     if (on.length) { waiting.push({ task: t.id, for: on }); continue }
-    if (isFinal(t) && !passed) { waiting.push({ task: t.id, for: [], why: 'the check that everything is built' }); continue }
+    // work added after a yes is not in it: every final pull request waits for that too
+    if (isFinal(t) && state.whole && (!passed || workLeft(state))) { waiting.push({ task: t.id, for: [], why: passed ? 'the work that is left' : 'the check that everything is built' }); continue }
     const gate = startGate(state, t)
     if (gate) { gates.set(gate, [...(gates.get(gate) || []), t.id]); continue }
     const held = [...busy, ...start.map((s) => state.tasks[s.task])]
@@ -383,7 +385,7 @@ export function next(state, models = DEFAULT_MODELS) {
   const running = all.filter((t) => t.state === 'running').map((t) => ({ task: t.id, worker: t.worker, session: state.workers[t.worker]?.id ?? null }))
   const finished = passed && all.every((t) => over(t) || awaitsPerson(state, t))
   const now = land.some((x) => x.by === 'owner' || !x.after.length)
-  const check = !passed && !busy.length && !start.length && !replan.length && !gates.size ? state.checked?.why ?? 'nothing has checked that everything is built' : null
+  const check = !passed && busy.every(isFinal) && !start.length && !replan.length && !gates.size ? state.checked?.why ?? 'nothing has checked that everything is built' : null
   return { start, land, replan, ask, running, waiting, check, finished, stuck: !finished && !check && !start.length && !now && !replan.length && !ask.length && !running.length }
 }
 
@@ -560,6 +562,7 @@ function locked(dir, fn) {
 /** A run's state, as kept, with what done.mjs last said of it when it must be whole: asked again each time, since work may have landed. */
 function readState(p, dir) {
   const s = JSON.parse(readFileSync(path.join(dir, 'conduct.json'), 'utf8'))
+  s.whole ??= pickOf(s.spec) !== null // one started before this was kept
   if (s.whole) s.checked = doneVerdict(dir, p.root)
   return s
 }
@@ -627,6 +630,21 @@ function checkPick(root, file) {
   try { judge({ tool_name: 'Workflow', cwd: root, tool_input: { args: { specPath: file } } }, { ...process.env, CLAUDE_PROJECT_DIR: root }) } catch (e) { refuse(e.message) }
 }
 
+/** What earlier runs of the same prototype built: it is in the project's branch, or in the base already, and is no gap of this one. */
+function builtBefore(runs, key, tasks) {
+  const out = new Map()
+  for (const s of runs) {
+    for (const x of s.before ?? []) out.set(x.id, x)
+    for (const t of Object.values(s.tasks)) {
+      if (isFinal(t) || t.state !== 'landed') continue
+      const end = own(s.tasks, finalId(t.repo))
+      if (s.key !== key && hasPr(t) && end && end.state !== 'landed') refuse(`${s.runId} built ${t.id} of this prototype in ${s.targets[t.repo].branch}, which is not in ${s.targets[t.repo].base} yet: go on in that branch, with --key ${s.key}`)
+      out.set(t.id, { id: t.id, repo: t.repo })
+    }
+  }
+  return [...out.values()].filter((x) => !own(tasks, x.id))
+}
+
 /** The folder of drawn screens: the one given, else the one beside the spec, else null. */
 function designOf(p, o) {
   if (o.design !== undefined) return path.resolve(p.root, o.design)
@@ -673,19 +691,20 @@ export function init(p, o, now = Date.now()) {
   const tasks = {}
   for (const t of readTasks(raw, o.tasks)) tasks[t.id] = fresh(t)
   checkDag(tasks)
-  const whole = picked !== null
+  const whole = picked !== null, pick = whole ? pickOf(path.resolve(p.root, o.spec)) : null
   const targets = targetsOf(tasks, p.config, key, p.root, whole)
   addFinals(tasks, targets)
   classify(tasks, p.config)
   const twin = openRuns(p.runs).find((s) => s.status === 'running' && s.key === key)
   if (twin) refuse(`${twin.runId} already builds ${twin.project}: go on with it, or end it first`)
+  const before = pick === null ? [] : builtBefore(openRuns(p.runs).filter((s) => pickOf(s.spec) === pick), key, tasks)
   const dir = path.join(p.runs, runId)
   if (existsSync(dir)) refuse(`${runId} exists already`)
   mkdirSync(dir, { recursive: true })
   const version = readJson(path.join(PLUGIN, '.claude-plugin', 'plugin.json')).version
   const state = {
     schema: 1, runId, project: name, key, mode, status: 'running', halt: null, attempt: 1, seq: 0, startedAt: at, updatedAt: at,
-    spec: o.spec ? path.resolve(p.root, o.spec) : null, plan: o.plan ? path.resolve(p.root, o.plan) : null, design: designOf(p, o), whole, sigma: o.sigma === true, learnings: [], meta: { grimoireVersion: version, engine: 'conduct' },
+    spec: o.spec ? path.resolve(p.root, o.spec) : null, plan: o.plan ? path.resolve(p.root, o.plan) : null, design: designOf(p, o), whole, before, sigma: o.sigma === true, learnings: [], meta: { grimoireVersion: version, engine: 'conduct' },
     lanes: LANES, perRepo: PER_REPO, targets, approvals: [], workers: {}, tasks,
   }
   state.estimate = estimate(state, loadRuns(p.runs))
@@ -742,6 +761,7 @@ function resultOf(s) {
   return {
     engine: 'conduct', halt: s.halt,
     inputs: { specPath: s.spec, planPath: s.plan, designPath: s.design ?? null, project: s.project },
+    ...(s.before?.length ? { before: s.before } : {}),
     done: work.filter(isDone).map((t) => t.id),
     claimedElsewhere: work.filter((t) => t.state === 'stopped' && t.held).map((t) => ({ id: t.id, by: t.held })),
     needsAttention: [...work, ...finals].filter((t) => ['stopped', 'asked', 'running'].includes(t.state) || (t.state === 'reported' && !awaitsPerson(s, t))).map((t) => ({ id: t.id, status: t.state.toUpperCase(), concerns: t.held ?? t.why ?? t.question ?? null })),
@@ -906,6 +926,10 @@ export const commands = {
     const asked = target === 'unfinished' ? [target] : next(s, p.models).ask.filter((a) => a.kind === 'approve').map((a) => a.target)
     if (!asked.includes(target)) refuse(`nothing waits for ${target ?? '(no target given)'}${asked.length ? `: what waits is ${asked.join(', ')}` : ''}`)
     s.approvals.push(target)
+    if (target === 'unfinished') {
+      for (const t of Object.values(s.tasks)) if (!isFinal(t) && !over(t)) Object.assign(t, { state: 'dropped', why: 'left out: the owner took the build as it is' })
+      addFinals(s.tasks, s.targets)
+    }
     emit({ type: 'claim', action: `approved ${target}`, by: 'owner' })
     return `approved: ${target}`
   }),
@@ -968,6 +992,7 @@ export const commands = {
   drop: (p, [id], o) => change(p, o.run, (s, emit) => {
     isOpen(s)
     const t = taskOf(s, id)
+    if (s.whole && isFinal(t)) refuse(`${id} takes the prototype to its base: without it, nothing of ${t.repo} gets there. To stop the run, end it with --halted`)
     mustBe(t, 'waiting', 'stopped', 'asked')
     const reason = words(o.reason) ?? badCall('drop needs --reason, what the owner said')
     const on = Object.values(s.tasks).filter((x) => !isFinal(x) && !over(x) && x.blockedBy.includes(id))
@@ -1009,7 +1034,7 @@ export const commands = {
   }),
 
   batch: (p, _, o) => change(p, o.run, (s, emit, { dir }) => {
-    isOpen(s)
+    if (s.status === 'halted') isOpen(s) // one that ended is checked as it is: its spec may have changed since
     if (!s.whole) refuse(`${s.runId} is built from no picked prototype: it is done when its tasks are`)
     const why = next(s, p.models).check
     if (!why) refuse(isPassed(s) ? 'what landed is checked already: go on with `next`' : 'work is still under way: check once it has landed')

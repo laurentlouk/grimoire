@@ -234,9 +234,17 @@ const landedOf = (runDir) => {
   return readFileSync(file, 'utf8').split('\n').filter(Boolean).flatMap((l) => { try { const r = JSON.parse(l); return r && r.id ? [{ id: r.id, repo: text(r.repo), headSha: text(r.headSha), ...(r.replan === true ? { replan: true } : {}) }] : [] } catch { return [] } })
 }
 
+const PICKED = /(?:^|[\\/])docs[\\/]+prototypes[\\/]+([^\\/]+)[\\/]+([ab])-design\.md$/
+/** The prototype and the variant a spec is, `<id>/<a|b>`, by its path or its marker: the same one, whatever checkout or link it is read through. Null for any other spec. */
+export function pickOf(specPath) {
+  let m = PICKED.exec(text(specPath))
+  if (!m && text(specPath)) try { m = /<!--\s*grimoire:prototype\s+(\S+)\s+([ab])\s*-->/.exec(readFileSync(specPath, 'utf8')) } catch { /* gone: its path said nothing */ }
+  return m ? `${m[1]}/${m[2]}` : null
+}
+
 /** Built by conversations (scripts/conduct.mjs): its work lands in the project's branch, and is checked there. */
 const conducted = (result) => isObj(result) && result.engine === 'conduct'
-const CONDUCTED_WORK = ['inputs', 'done', 'blocked', 'deferred', 'claimedElsewhere', 'advisoryNotes', 'followUps', 'humanChecks']
+const CONDUCTED_WORK = ['inputs', 'before', 'done', 'blocked', 'deferred', 'claimedElsewhere', 'advisoryNotes', 'followUps', 'humanChecks']
 /** The batch the run folder holds now: one hash of what it returned and what landed, not of how the files are written. */
 export function batchOf(runDir) {
   const file = join(runDir, 'result.json')
@@ -433,12 +441,14 @@ export function judge({ result, landed, issues, prs, judged, items, ledger, at, 
 
   // the issues: done in the tracker, or landed in a ready pull request that only waits for its merge
   const reasons = new Map() // id → [what it needs next, why]
-  for (const x of list(result.needsAttention)) reasons.set(idOf(x.id), ['build', `its last attempt did not land (${line(x.status, 60) || 'failed'})`])
-  for (const x of list(result.blocked)) reasons.set(idOf(x.id), ['build', `it never ran: it waits for ${list(x.dependsOn).join(', ') || 'another issue'}`])
+  // a conducted run is checked once nothing in it can go on by itself: a piece that stopped is the owner's, and so is what waits for it
+  const who = conducted(result) ? 'owner' : 'build'
+  for (const x of list(result.needsAttention)) reasons.set(idOf(x.id), [who, conducted(result) ? `it failed for good (${line(x.concerns, 200) || 'no reason kept'})` : `its last attempt did not land (${line(x.status, 60) || 'failed'})`])
+  for (const x of list(result.blocked)) reasons.set(idOf(x.id), [who, `it never ran: it waits for ${list(x.dependsOn).join(', ') || 'another issue'}`])
   for (const x of list(result.deferred)) reasons.set(idOf(x.id), x.person ? ['close', 'only a person\'s steps are left in it'] : ['build', `the run put it off: ${line(x.reason, 200) || 'no reason given'}`])
   for (const x of list(result.claimedElsewhere)) reasons.set(idOf(x.id), ['owner', `someone else has started it (${line(x.by, 60)})`])
   const ungated = new Set(conducted(result) ? [] : list(result.ungatedRepos)) // its final pull requests wait for this very check
-  const inBranch = new Set(conducted(result) ? landed.map((l) => idOf(l.id)) : [])
+  const inBranch = new Set(conducted(result) ? [...landed, ...list(result.before)].map((l) => idOf(l.id)) : []) // `before`: by an earlier run of the same prototype
   const built = new Map(landed.map((l) => [idOf(l.id), l.repo]))
   const ready = Object.entries(ledger.ready).flatMap(([repo, of]) => list(of).map((x) => ({ repo, ...x, now: prs.find((p) => (x.pr ? sameUrl(p.pr, x.pr) : p.repo === repo)) })))
   const held = (id) => ready.some((r) => list(r.ids).includes(id)) || inBranch.has(id)
@@ -481,7 +491,7 @@ export function judge({ result, landed, issues, prs, judged, items, ledger, at, 
     if (holds(issue) && entryOf(track).took) return { next: 'file', issue: undefined, after: '' } // the owner's, as add() says
     if (issue && issue.state === 'canceled') return { next: 'file', issue: undefined, after: ` (${issue.id}, filed for it, was cancelled)` }
     if (isHuman(issue)) return { next: 'file', issue: undefined, after: ` (${issue.id}, filed for it, is a person's test, and this is work)` }
-    if (issue && issue.state === 'open' && !settled(issue)) return { next: 'build', issue, after: '' }
+    if (issue && issue.state === 'open' && !settled(issue)) return { next: (reasons.get(idOf(issue.id)) || [])[0] === 'owner' ? 'owner' : 'build', issue, after: '' }
     return { next: 'file', issue: undefined, after: issue ? ` (${issue.id}, filed for it, is built, and it is still open)` : '' }
   }
   // the ready pull requests: one that someone closed carries nothing, and one whose checks fail is not built
@@ -663,7 +673,7 @@ function readPrs(runDir, since, ledger) {
 /** Refuses a list of issues that leaves out one the run knows: a list cut at its first page would hide it. */
 function knowsAll(issues, { result, landed, ledger }) {
   const ids = (of) => list(of).map((x) => (isObj(x) ? x.id : x))
-  const known = [...['done', 'alreadyDone', 'resumedLanded', 'blocked', 'deferred', 'claimedElsewhere', 'needsAttention', 'humanIssues'].flatMap((k) => ids(result[k])), ...ids(landed), ...Object.values(ledger.filed).map((f) => f.issue)]
+  const known = [...['done', 'before', 'alreadyDone', 'resumedLanded', 'blocked', 'deferred', 'claimedElsewhere', 'needsAttention', 'humanIssues'].flatMap((k) => ids(result[k])), ...ids(landed), ...Object.values(ledger.filed).map((f) => f.issue)]
   const listed = new Set(issues.map((i) => idOf(i.id)))
   const invented = new Set([...list(result.invented), ...landed.filter((l) => l.replan === true).map((l) => l.id)].map(idOf)) // a replan's own tasks, in no tracker
   const missing = [...new Map(known.filter((id) => isIssueId(id) && !listed.has(idOf(id)) && !invented.has(idOf(id))).map((id) => [idOf(id), id])).values()]
@@ -737,7 +747,7 @@ function filed(o) {
   if (point && ['halt', 'unlink', 'close', 'wait'].includes(point.next)) refuse(`no issue settles ${key}: do what the check says of it`)
   const state = statesNow(o.runDir)(issue)
   if (['done', 'canceled'].includes(state)) refuse(`${issue} is already ${state === 'done' ? 'done' : 'cancelled'}, so it cannot hold a point that is open now: file another one`)
-  if ((conducted(run.result) && run.landed.some((l) => idOf(l.id) === idOf(issue))) || Object.values(ledger.ready).some((of) => list(of).some((x) => list(x.ids).includes(idOf(issue))))) refuse(`${issue} is already built, so it cannot hold a point that is open now: file another one`)
+  if ((conducted(run.result) && [...run.landed, ...list(run.result.before)].some((l) => idOf(l.id) === idOf(issue))) || Object.values(ledger.ready).some((of) => list(of).some((x) => list(x.ids).includes(idOf(issue))))) refuse(`${issue} is already built, so it cannot hold a point that is open now: file another one`)
   ledger.filed[point ? point.track : key] = { issue, at, ...(point && point.asked ? { took: true } : {}) }
   run.save()
   console.log(`done: ${key} is ${issue}`)

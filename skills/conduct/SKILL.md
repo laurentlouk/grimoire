@@ -27,7 +27,7 @@ The owner names the work, never the machinery. Read how much there is, say in a 
 
 | The work | How it goes |
 | --- | --- |
-| One issue | Check first that nobody holds it: no open run has it (`conduct.mjs list`), and in the tracker it is not someone else's. Then follow `implement`, then `review`, in this conversation. No run, no plan file, no other conversation. |
+| One issue | Check first that nobody holds it: no open run has it (`conduct.mjs list`), and in the tracker it is not someone else's. Then follow `implement`, then `review`, in this conversation. No run, no plan file, no other conversation. A factory always has a run, even for one issue: its check and its video read it. |
 | A few issues | A run, one conversation per issue. Issues alone are enough: no spec, no plan. Issues that share a repository land in one branch, then one final pull request. |
 | A whole project | A run, with the spec, the plan, its slices and a branch of the project. |
 

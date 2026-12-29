@@ -123,6 +123,8 @@ export function narratedChanges(skeleton: unknown, narrated: unknown): string[] 
   return [...paths, ...checkReel(narrated).problems]
 }
 
+/** A row whose mark says that something is wrong, missing or final. The mark is drawn, never heard: read aloud, its text alone would say the opposite. */
+const warns = (row: unknown): boolean => isPlain(row) && ['missing', 'stop', 'hard'].includes(String(row.mark))
 /** What a scene shows, as texts a voice can read: its rows, items, steps, points or decision. */
 function shownIn(scene: Record<string, unknown>): string[] {
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
@@ -130,7 +132,7 @@ function shownIn(scene: Record<string, unknown>): string[] {
   if (scene.kind === 'decision') return [str(scene.question), str(scene.choice), ...list(scene.why).map(str)]
   if (scene.kind === 'stats') return list(scene.items).map((i) => (isPlain(i) ? [str(i.value), str(i.unit), str(i.label)].filter(Boolean).join(' ') : ''))
   if (scene.kind === 'stills' || scene.kind === 'compare') return [scene.a, scene.b].map((x) => (isPlain(x) ? str(x.label) : ''))
-  return [scene.rows, scene.items, scene.steps, scene.points, scene.notes].flatMap(list).map((x) => (isPlain(x) ? str(x.text) || str(x.title) || [str(x.label), typeof x.value === 'number' ? String(x.value) : ''].filter(Boolean).join(' ') : str(x)))
+  return [scene.rows, scene.items, scene.steps, scene.points, scene.notes].flatMap(list).map((x) => (isPlain(x) ? (warns(x) ? '' : str(x.text)) || str(x.title) || [str(x.label), typeof x.value === 'number' ? String(x.value) : ''].filter(Boolean).join(' ') : str(x)))
 }
 
 /** The first `most` words of a text, as wordCount counts them. */
@@ -160,13 +162,15 @@ export function plainStoryboard(skeleton: unknown): unknown {
       if (scene.label === '') scene.label = firstWords(title, WORD_LIMITS.label!.most) || 'Chapter'
       if (scene.say !== '') continue
       // whole texts only, as long as they fit: a sentence cut in two says nothing
+      const look = Array.isArray(scene.rows) && scene.rows.some(warns) ? ' Look at the marked rows too.' : ''
       let say = `${firstWords(title, 12).replace(/[.!?]+$/, '')}.`
-      for (const text of shownIn(scene).filter(Boolean)) {
-        const more = `${say} ${text.replace(/[.!?…]+$/, '')}.`
-        if (wordCount(more) > WORD_LIMITS.say!.most) break
+      for (const text of shownIn(scene)) {
+        if (!text || text.endsWith('…')) continue // cut for the screen: half a sentence says nothing
+        const more = `${say} ${text.replace(/[.!?]+$/, '')}.`
+        if (wordCount(more + look) > WORD_LIMITS.say!.most) break
         say = more
       }
-      scene.say = say
+      scene.say = say + look
     }
   }
   return reel

@@ -12,7 +12,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, s
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadConfig, mainCheckout } from './project-config.mjs'
-import { videoVerdict } from './done.mjs'
+import { pickOf, videoVerdict } from './done.mjs'
 
 class BadCall extends Error {}
 const bad = (why) => { throw new BadCall(why) }
@@ -45,12 +45,17 @@ export function videoFault(file, since = 0) {
   return mtime(file) < since ? 'it was made before the last thing it tells' : null
 }
 
-/** The runs conduct built from this prototype, the newest last. */
-function runsOf(runs, spec) {
+/** The runs built from this pick, by `conduct` or by the closed loop, the newest last. */
+function runsOf(runs, pick) {
   let names = []
   try { names = readdirSync(runs) } catch { return [] }
-  return names.flatMap((n) => { const s = readJson(path.join(runs, n, 'conduct.json')); return s && s.spec === spec ? [{ ...s, dir: path.join(runs, n) }] : [] })
-    .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1))
+  return names.flatMap((n) => {
+    const dir = path.join(runs, n), s = readJson(path.join(dir, 'conduct.json'))
+    if (s) return pickOf(s.spec) === pick ? [{ ...s, dir }] : []
+    const spec = ['result.json', 'preview.json'].map((f) => readJson(path.join(dir, f))?.inputs?.specPath).find(Boolean)
+    const run = spec && pickOf(spec) === pick ? readJson(path.join(dir, 'run.json')) : null
+    return run ? [{ runId: n, status: run.status, startedAt: run.startedAt, halt: run.summary?.halt, loop: true, dir }] : []
+  }).sort((a, b) => (String(a.startedAt) < String(b.startedAt) ? -1 : 1))
 }
 
 /** { step, who: 'you' | 'owner' | null, why, run? }: the next step, or over. */
@@ -75,11 +80,11 @@ export function nextStep(folder, root) {
   if (!['a', 'b'].includes(pick.pick)) bad(`${path.join(folder, 'pick.json')} holds no pick`)
   const { config, error } = loadConfig(root)
   if (error) bad(error)
-  const run = runsOf(path.resolve(home, config.telemetry?.dir || '.grimoire/runs'), path.join(folder, `${pick.pick}-design.md`)).at(-1)
+  const run = runsOf(path.resolve(home, config.telemetry?.dir || '.grimoire/runs'), `${id}/${pick.pick}`).at(-1)
   if (!run) return { step: 'build', who: 'you', why: `${pick.pick.toUpperCase()} is picked, and nothing builds it: to-plan, to-issues, then conduct` }
   const at = { run: run.runId }
-  if (run.status === 'running') return { step: 'build', who: 'you', why: `${run.runId} is under way: do what \`conduct.mjs next --run ${run.runId}\` says`, ...at }
-  if (run.status === 'halted') return { step: 'build', who: 'you', why: `${run.runId} was stopped (${run.halt?.reason ?? 'no reason kept'}): settle that, then \`conduct.mjs reopen --run ${run.runId}\``, ...at }
+  if (run.status === 'running') return { step: 'build', who: 'you', why: run.loop ? `${run.runId} is a run of the closed loop, not ended: orchestrate goes on with it` : `${run.runId} is under way: do what \`conduct.mjs next --run ${run.runId}\` says`, ...at }
+  if (run.status === 'halted') return { step: 'build', who: 'you', why: `${run.runId} was stopped (${run.halt?.reason ?? (typeof run.halt === 'string' ? run.halt : 'no reason kept')}): settle that, then ${run.loop ? 'launch orchestrate on it again' : `\`conduct.mjs reopen --run ${run.runId}\``}`, ...at }
   const done = videoVerdict(run.dir, root)
   const asItIs = run.approvals?.includes('unfinished') // the owner's word: the video says that it is not finished
   if (!done.ok && !asItIs) return { step: 'check', who: 'you', why: `not everything is built: ${done.why}`, ...at }
