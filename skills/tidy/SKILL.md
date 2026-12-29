@@ -38,13 +38,13 @@ node <plugin root>/scripts/tidy.mjs --go
 | --- | --- |
 | not committed, or on no remote | Leave it. Tell the user which work it is. |
 | a process uses it | Yours, and finished: stop it, then run tidy again. Anyone else's: leave it. |
-| it holds what git ignores and nothing else has | Look at the files. A report or a recording worth keeping is copied to the project first. Then ask the user before you remove the worktree. |
+| it holds what git ignores and nothing else has | Look at the files. A folder that the build makes again (`dist`) is named once in `grimoire.config.json`, `"tidy": { "builds": ["dist"] }`. A report or a recording worth keeping is copied to the project first. Then ask the user before you remove the worktree. |
 | a conversation's own | It goes when that conversation is archived. Offer to archive it once its work has landed. |
 | its work has not landed, or it has none yet | Leave it. Its build folders can still go: see below. |
 | origin or GitHub could not be asked | Nothing is known, so nothing goes. Run it again once they answer. |
 | a merge or a rebase is under way | Someone stopped halfway. Tell the user. |
 | git was told to ignore changes, or it has submodules | The script cannot see all of it. Look inside, then ask the user. |
-| its folder is not there | Moved: `git worktree repair <its path>`. Deleted by you: `git worktree prune`. |
+| its folder is not there | Moved: `git worktree repair <the path where it is now>`. Deleted by you: `git worktree prune`, which forgets every missing one. When its commit is on no branch, the line says so: give it a branch first. |
 
 **Never remove by hand what the script keeps,** unless the user says so for that worktree.
 

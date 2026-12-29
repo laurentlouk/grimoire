@@ -11,8 +11,8 @@
 //
 //  One rule: what cannot be proved, stays. A worktree goes when each of these is read, and read again
 //  right before it goes:
-//    • its work landed. The branch on origin that holds it is asked for now, not remembered: a commit of
-//      its own, merged into the base or a project's branch; or its pull request, merged at this very head;
+//    • its work landed. Origin is asked now, not remembered: a commit made here, merged into the base or a
+//      project's branch; or its pull request, merged at this very head, whose merge origin still holds;
 //    • git sees everything in it, and nothing is uncommitted, half merged or half rebased;
 //    • no process runs in it, holds one of its files open, or names it on its command line;
 //    • git ignores no file in it that exists nowhere else: a report, a log, a local .env of its own.
@@ -24,7 +24,8 @@
 //  conversation's own under .claude/worktrees: the app removes that one when it is archived.
 //  `git worktree remove` runs without --force.
 //
-//  With --builds, a worktree that stays gives up its build folders, when no process uses it.
+//  With --builds, a worktree that stays gives up its build folders, when no process uses it. A project
+//  names its own in grimoire.config.json: "tidy": { "builds": ["dist"] }.
 //
 //  Exit 0 done · 1 something that should have gone did not · 2 a bad call.
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, statfsSync, statSync } from 'node:fs'
@@ -33,12 +34,15 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadConfig } from './project-config.mjs'
 
+
 const MINUTE = 60 * 1000
 const sh = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, timeout: MINUTE, ...opts, env: { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', ...opts.env } })
   return { ok: r.status === 0, out: r.stdout || '', err: (r.stderr || r.error?.message || '').trim() }
 }
-const git = (dir, ...args) => { const r = sh('git', ['-C', dir, ...args]); return { ...r, out: r.out.replace(/\n$/, '') } }
+// settings that let git miss an edit: a watcher that lies, a file compared by its size and date alone
+const SEE_ALL = ['core.fsmonitor=false', 'core.untrackedCache=false', 'core.trustctime=true', 'core.checkStat=default'].flatMap((x) => ['-c', x])
+const git = (dir, ...args) => { const r = sh('git', ['-C', dir, ...SEE_ALL, ...args]); return { ...r, out: r.out.replace(/\n$/, '') } }
 const real = (p) => { try { return realpathSync(p) } catch { return path.resolve(p) } }
 const within = (p, dir) => p === dir || p.startsWith(`${dir}${path.sep}`)
 export class BadCall extends Error {}
@@ -56,7 +60,18 @@ export function repositories(root) {
   const { config, error } = loadConfig(home)
   if (error) throw new BadCall(error)
   const named = (Array.isArray(config.repos) ? config.repos : []).map((r) => path.resolve(home, r?.path || '.')).filter((d) => existsSync(d)).map(mainOf)
-  return { config, repos: [...new Set([mainOf(home), ...named].filter(Boolean))] }
+  const extra = config.tidy?.builds ?? []
+  if (!Array.isArray(extra) || !extra.every((b) => typeof b === 'string' && /^[\w.-]+$/.test(b) && !/^\.+$/.test(b))) throw new BadCall('tidy.builds in grimoire.config.json: expected a list of folder names')
+  return { config, builds: new Set(extra), shared: projectBranches(home, config), repos: [...new Set([mainOf(home), ...named].filter(Boolean))] }
+}
+/** The branches runs named for themselves, by the config or in a run's own file: exact names, never a prefix, which ordinary branches share. */
+function projectBranches(home, config) {
+  const out = new Set((Array.isArray(config.repos) ? config.repos : []).map((r) => r?.runBranch).filter((b) => typeof b === 'string' && b))
+  const runs = path.resolve(home, config.telemetry?.dir || '.grimoire/runs')
+  let names = []
+  try { names = readdirSync(runs) } catch { /* no run yet */ }
+  for (const n of names) try { for (const t of Object.values(JSON.parse(readFileSync(path.join(runs, n, 'conduct.json'), 'utf8')).targets)) if (t.branched) out.add(t.branch) } catch { /* another kind of run */ }
+  return out
 }
 
 /** The linked worktrees of a repository: [{ path, head, branch, locked, missing }]. */
@@ -70,33 +85,41 @@ export function worktrees(repo) {
 }
 
 // ─────────────────────────── did its work land ───────────────────────────
-const SHARED = /^(project|conduct)\// // a project's own branch: work lands in it, and it is nobody's to remove
+/** A project's own branch: work lands in it, and it is nobody's to remove. */
+const isShared = (branch, named) => /^(project|conduct)\//.test(branch) || named.has(branch)
 /** What origin holds now: { base, tips: [[branch, sha]] }, or null when it cannot be asked. Its refs here may be old. */
-function origin(repo, config) {
+function origin(repo, config, named) {
   const base = String(config.baseBranch || 'origin/main').replace(/^origin\//, '')
   if (!git(repo, 'fetch', '-q', 'origin').ok) return null
   const r = git(repo, 'ls-remote', '--heads', 'origin')
   if (!r.ok) return null
-  const tips = r.out.split('\n').filter(Boolean).map((l) => { const [sha, ref] = l.split('\t'); return [ref.replace('refs/heads/', ''), sha] }).filter(([b]) => b === base || SHARED.test(b))
+  const tips = r.out.split('\n').filter(Boolean).map((l) => { const [sha, ref] = l.split('\t'); return [ref.replace('refs/heads/', ''), sha] }).filter(([b]) => b === base || isShared(b, named)).sort(([a], [b]) => Number(b === base) - Number(a === base)) // the base first
   return { base, tips }
 }
 /** Was this head merged into that tip as work of its own? A head on the tip's own line is where a branch starts, not work that landed. */
-const mergedInto = (repo, head, tip) => git(repo, 'merge-base', '--is-ancestor', head, tip).ok && !git(repo, 'rev-list', '--first-parent', tip).out.split('\n').includes(head)
+function mergedInto(repo, head, tip) {
+  if (!git(repo, 'merge-base', '--is-ancestor', head, tip).ok) return false
+  const own = git(repo, 'rev-list', '--first-parent', tip)
+  return own.ok && !own.out.split('\n').includes(head)
+}
+/** Was a commit made here? A branch started on another one's work lands with it, before its own first commit. */
+const workedOn = (w) => git(w.path, 'reflog', 'show', '--format=%gs', w.branch ? `refs/heads/${w.branch}` : 'HEAD').out.split('\n').some((l) => /^(commit|cherry-pick|revert|am)\b/.test(l))
 
 /** { at: where it landed } or { why: not }. */
-function landing(repo, w, there) {
+function landing(repo, w, there, named) {
   if (!there) return { why: 'origin cannot be read, so nobody can say whether its work landed' }
   if (w.branch === there.base) return { why: `it is on ${there.base}` }
   // a project's branch is done only once the base has it
-  const into = w.branch && SHARED.test(w.branch) ? there.tips.filter(([b]) => b === there.base) : there.tips
+  const into = w.branch && isShared(w.branch, named) ? there.tips.filter(([b]) => b === there.base) : there.tips
   const at = into.find(([, tip]) => mergedInto(repo, w.head, tip))
-  if (at) return { at: `origin/${at[0]}` }
+  if (at && workedOn(w)) return { at: `origin/${at[0]}` }
   if (w.branch) {
-    const r = sh(process.env.GRIMOIRE_GH || 'gh', ['pr', 'list', '--head', w.branch, '--state', 'merged', '--limit', '20', '--json', 'number,headRefOid,baseRefName'], { cwd: repo, timeout: MINUTE / 2 })
+    const r = sh(process.env.GRIMOIRE_GH || 'gh', ['pr', 'list', '--head', w.branch, '--state', 'merged', '--limit', '20', '--json', 'number,headRefOid,baseRefName,mergeCommit'], { cwd: repo, timeout: MINUTE / 2 })
     let prs
     try { prs = r.ok ? JSON.parse(r.out) : null } catch { prs = null }
     if (!prs) return { why: 'its branch is not on the base, and GitHub could not be asked about its pull request' }
-    const pr = prs.find((p) => p.headRefOid === w.head && there.tips.some(([b]) => b === p.baseRefName))
+    // merged once is not enough: what the merge made must still be in the branch it went into
+    const pr = prs.find((p) => p.headRefOid === w.head && there.tips.some(([b, tip]) => b === p.baseRefName && p.mergeCommit?.oid && git(repo, 'merge-base', '--is-ancestor', p.mergeCommit.oid, tip).ok))
     if (pr) return { at: `pull request #${pr.number}` }
   }
   const alone = git(repo, 'log', '--oneline', w.head, '--not', '--remotes=origin').out.split('\n').filter(Boolean).length
@@ -110,11 +133,13 @@ const CARGO = new Set(['debug', 'release', 'doc', 'package', 'tmp', 'nextest', '
 /** `target` is a common word: only cargo's own counts, with nothing but cargo's in it. A report kept there once nearly went with the build. */
 const isCargo = (dir) => existsSync(path.join(dir, 'CACHEDIR.TAG')) && readdirSync(dir).every((f) => CARGO.has(f) || (TRIPLE.test(f) && ['debug', 'release'].some((p) => existsSync(path.join(dir, f, p)))))
 const always = () => true
-const BUILDS = { target: isCargo, node_modules: always, '.next': always, '.nuxt': always, '.turbo': always, '.gradle': always, __pycache__: always, '.pytest_cache': always, DerivedData: always }
+const BUILDS = { target: isCargo, node_modules: always, '.next': always, '.nuxt': always, '.turbo': always, '.gradle': always, __pycache__: always, '.pytest_cache': always, DerivedData: always, '.venv': (dir) => existsSync(path.join(dir, 'pyvenv.cfg')) }
 /** A folder one command makes again, with no repository and no state file put in it. */
-const isBuild = (dir) => {
-  try { if (!lstatSync(dir).isDirectory() || !BUILDS[path.basename(dir)]?.(dir)) return false } catch { return false }
-  const r = sh('find', [dir, '(', '-name', '.git', '-o', '-name', '*.tfstate*', ')', '-print', '-quit'])
+const isBuild = (dir, extra) => {
+  const name = path.basename(dir)
+  try { if (!lstatSync(dir).isDirectory() || !(extra.has(name) || (Object.hasOwn(BUILDS, name) && BUILDS[name](dir)))) return false } catch { return false }
+  // Xcode checks out its packages under DerivedData, each a repository it makes again
+  const r = sh('find', [dir, ...(name === 'DerivedData' ? ['-name', 'SourcePackages', '-prune', '-o'] : []), '(', '-name', '.git', '-o', '-name', '*.tfstate*', ')', '-print', '-quit'])
   return r.ok && r.out === ''
 }
 const NOISE = /(^|\/)(\.DS_Store|Thumbs\.db|\.eslintcache|(npm|yarn|pnpm|lerna)-(debug|error)\.log|[^/]*\.pyc|[^/]*\.tsbuildinfo)$/
@@ -131,7 +156,7 @@ function sameAs(a, b) {
 const UNDERWAY = { 'rebase-merge': 'a rebase', 'rebase-apply': 'a rebase', MERGE_HEAD: 'a merge', CHERRY_PICK_HEAD: 'a cherry-pick', REVERT_HEAD: 'a revert', BISECT_LOG: 'a bisect' }
 
 /** { why } when something in it is not safe elsewhere, else { builds }. Every setting that could hide a file from git is overridden, or read. */
-function contents(tree, main) {
+function contents(tree, main, extra) {
   const dir = git(tree, 'rev-parse', '--path-format=absolute', '--git-dir')
   const status = git(tree, 'status', '--porcelain', '-z', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none')
   const files = git(tree, 'ls-files', '-v', '-s', '-z')
@@ -146,55 +171,77 @@ function contents(tree, main) {
   const builds = [], only = []
   for (const row of rows) {
     const rel = row.slice(3).replace(/\/$/, ''), full = path.join(tree, rel)
-    if (isBuild(full)) builds.push(full)
+    if (isBuild(full, extra)) builds.push(full)
     else if (!NOISE.test(rel) && !sameAs(full, path.join(main, rel))) only.push(rel)
   }
   return only.length ? { why: `it holds what git ignores and nothing else has: ${only.slice(0, 3).join(', ')}${only.length > 3 ? ` and ${only.length - 3} more` : ''}`, builds } : { builds }
 }
 
 // ─────────────────────────── who is using it ───────────────────────────
+// in the C locale, both write an accent as an escape, and no path would match
+const UTF8 = { env: { LC_ALL: process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8' } }
+const same = (p) => p.normalize('NFC') // a disk may keep an accent as two characters
 let seen = { at: 0, files: null, lines: null }
-/** The files and folders processes hold, and their command lines, read less than 5 seconds ago. `files` is null when this machine cannot say. */
+/**
+ * The files and folders processes hold, and their command lines, read less than 5 seconds ago. Each is
+ * null when this machine cannot say: the command failed, was cut, or does not even show this process.
+ */
 export function processes() {
   if (Date.now() - seen.at < 5000) return seen
-  const mine = new Set([process.pid, process.ppid])
-  const r = sh('lsof', ['-w', '-n', '-P', '-F', 'pn'])
-  let pid = 0
+  const ps = sh('ps', ['-axww', '-o', 'pid=,command='], UTF8), held = sh('lsof', ['-w', '-n', '-P', '-F', 'pn'], UTF8)
+  const lines = ps.ok ? ps.out.split('\n').map((l) => /^\s*(\d+) (.*)$/.exec(l)).filter(Boolean).map((m) => [Number(m[1]), same(m[2])]) : []
+  // this process and the shell it runs in; git's own watcher, which uses every folder it was asked about
+  const aside = new Set([process.pid, process.ppid, ...lines.filter(([, c]) => /\bgit(-| )?fsmonitor--daemon\b|\bfsmonitor--daemon run\b/.test(c)).map(([pid]) => pid)])
+  let pid = 0, me = false
   const files = []
-  for (const l of r.out.split('\n')) { if (l[0] === 'p') pid = Number(l.slice(1)); else if (l.startsWith('n/') && !mine.has(pid)) files.push(l.slice(1)) }
-  const lines = sh('ps', ['-axww', '-o', 'pid=,command=']).out.split('\n').map((l) => /^\s*(\d+) (.*)$/.exec(l)).filter((m) => m && !mine.has(Number(m[1]))).map((m) => m[2])
-  seen = { at: Date.now(), files: files.length ? files : null, lines: lines.length ? lines : null }
+  for (const l of held.ok ? held.out.split('\n') : []) {
+    if (l[0] === 'p') pid = Number(l.slice(1))
+    else if (l.startsWith('n/')) { if (pid === process.pid) me = true; if (!aside.has(pid)) files.push(same(l.slice(1))) }
+  }
+  seen = { at: Date.now(), files: me ? files : null, lines: lines.some(([p]) => p === process.pid) ? lines.filter(([p]) => !aside.has(p)).map(([, c]) => c) : null }
   return seen
 }
-const names = (command, dir) => { for (let i = command.indexOf(dir); i >= 0; i = command.indexOf(dir, i + 1)) if (!/[\w.-]/.test(command[i + dir.length] ?? '')) return true; return false }
-function usedBy(at, given) {
+const names = (command, dir) => { for (let i = command.indexOf(dir); i >= 0; i = command.indexOf(dir, i + 1)) if (!/[\p{L}\p{N}_.-]/u.test(command[i + dir.length] ?? '')) return true; return false }
+function usedBy(at, given, { now = false } = {}) {
+  if (now) seen.at = 0
   const { files, lines } = processes()
   if (!files || !lines) return 'this machine cannot say whether a process uses it'
-  return files.some((f) => within(f, at)) || lines.some((l) => names(l, at) || names(l, given)) ? 'a process uses it' : null
+  const [a, b] = [same(at), same(given)]
+  return files.some((f) => within(f, a)) || lines.some((l) => names(l, a) || names(l, b)) ? 'a process uses it' : null
 }
 
 // ─────────────────────────── the verdict ───────────────────────────
-/** What to do with one worktree, read now: { go, why, builds }. */
-function verdict(repo, w, there, here) {
+/**
+ * What to do with one worktree, read now: { go, why, builds }. `last`: it is about to go, so what can
+ * change in a second is read after what takes many, the processes at the very end.
+ */
+function verdict(repo, w, { there, shared, extra, here }, { last = false } = {}) {
   const at = real(w.path), stays = (why, builds = []) => ({ go: false, why, builds })
-  if (w.missing || !existsSync(w.path)) return stays('its folder is not there. Moved: `git worktree repair <its path>`. Deleted: `git worktree prune`')
+  if (w.missing || !existsSync(w.path)) {
+    const loose = !w.branch && git(repo, 'for-each-ref', '--count=1', '--contains', w.head).out === ''
+    return stays(`its folder is not there. If it moved, run \`git worktree repair\` with the path where it is now${loose ? `. Its commit ${w.head.slice(0, 7)} is on no branch: give it one before any prune` : '. If you deleted it, `git worktree prune` forgets it, with every other missing one'}`)
+  }
   if (w.locked) return stays('it is locked')
   if (within(real(here), at)) return stays('this command runs from it')
   if (path.dirname(at) === path.join(repo, '.claude', 'worktrees')) return stays('a conversation\'s own: archive the conversation, and the app removes it')
-  const used = usedBy(at, w.path)
-  if (used) return stays(used)
-  const held = contents(w.path, repo)
+  const early = last ? null : usedBy(at, w.path)
+  if (early) return stays(early)
+  const first = last ? landing(repo, w, there, shared) : null
+  if (first?.why) return stays(first.why)
+  const held = contents(w.path, repo, extra)
   if (held.why) return stays(held.why, held.builds)
-  const land = landing(repo, w, there)
-  return land.at ? { go: true, why: `landed in ${land.at}`, builds: held.builds } : stays(land.why, held.builds)
+  const land = first ?? landing(repo, w, there, shared)
+  if (!land.at) return stays(land.why, held.builds)
+  const late = last ? usedBy(at, w.path, { now: true }) : null
+  return late ? stays(late) : { go: true, why: `landed in ${land.at}`, builds: held.builds }
 }
 
 /** Every linked worktree of the project's repositories: [{ repo, path, branch, head, go, why, builds }]. */
 export function survey(root, { here = process.cwd() } = {}) {
-  const { config, repos } = repositories(root)
+  const { config, repos, builds: extra, shared } = repositories(root)
   return repos.flatMap((repo) => {
-    const trees = worktrees(repo), there = trees.length ? origin(repo, config) : null
-    return trees.map((w) => ({ repo, ...w, there, ...verdict(repo, w, there, here) }))
+    const trees = worktrees(repo), known = { there: trees.length ? origin(repo, config, shared) : null, shared, extra, here }
+    return trees.map((w) => ({ repo, ...w, known, ...verdict(repo, w, known) }))
   })
 }
 
@@ -218,17 +265,17 @@ function dropOldHistory(repo) {
 }
 
 /** Takes one worktree away. → null, or why it stayed. */
-function remove(item, here) {
+function remove(item) {
   if (!existsSync(item.path)) return null // another run took it
   // read again, now: it may have changed since the list was made
   const now = worktrees(item.repo).find((w) => w.path === item.path)
   if (!now || now.head !== item.head || now.branch !== item.branch) return 'it changed meanwhile'
-  const v = verdict(item.repo, now, item.there, here)
-  if (!v.go) return v.why
   if (!keepHistory(item)) return 'its history could not be kept'
+  const v = verdict(item.repo, now, item.known, { last: true })
+  if (!v.go) return v.why
   const r = git(item.repo, 'worktree', 'remove', item.path) // never --force
   if (!r.ok && existsSync(item.path)) return r.err.split('\n')[0] || 'git refused'
-  if (item.branch && !SHARED.test(item.branch)) git(item.repo, 'update-ref', '-d', `refs/heads/${item.branch}`, item.head)
+  if (item.branch && !isShared(item.branch, item.known.shared)) git(item.repo, 'update-ref', '-d', `refs/heads/${item.branch}`, item.head)
   return null
 }
 
@@ -240,21 +287,21 @@ export function tidy(root, { go = false, builds = false, here = process.cwd() } 
   for (const i of items) {
     if (i.go) {
       i.kb = kb(i.path)
-      const why = go ? remove(i, here) : null
+      const why = go ? remove(i) : null
       if (why) { i.go = false; i.why = `it could have gone, and stays: ${why}`; i.failed = true; failed++ } else size_ += i.kb
     } else if (builds && i.builds.length) {
       i.kb = 0
       const gone = []
       for (const d of i.builds) {
         const k = kb(d)
-        if (go && usedBy(real(i.path), i.path)) { i.why += ', and a process uses it now'; break }
+        if (go && usedBy(real(i.path), i.path, { now: true })) { i.why += ', and a process uses it now'; break }
         try { if (go) rmSync(d, { recursive: true }); i.kb += k; gone.push(path.relative(i.path, d)) } catch (e) { i.why += `. ${path.relative(i.path, d)} did not go: ${e.code}`; failed++ }
       }
       if (gone.length) { i.emptied = gone; size_ += i.kb }
     }
   }
   if (go) for (const repo of new Set(items.map((i) => i.repo))) dropOldHistory(repo)
-  for (const i of items) delete i.there
+  for (const i of items) delete i.known
   return { items, size: size_, failed, free: { before, after: free() } }
 }
 

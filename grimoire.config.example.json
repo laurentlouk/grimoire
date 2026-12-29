@@ -24,6 +24,7 @@
     { "agent": "migration-engineer", "repos": ["api"], "use": "schema and data migrations, expand/contract steps" },
     { "agent": "test-engineer", "repos": ["*"], "use": "putting untested code under test before changing it" }
   ],
+  "tidy": { "builds": ["dist"] },
   "guard": { "enabled": true, "protectedBranches": ["main", "release/*"] },
   "graph": { "enabled": true, "dir": ".grimoire/graph", "exclude": ["**/generated/**"], "maxFileKB": 512 },
   "prototype": { "maxMinutes": 60, "maxOutputTokens": 500000, "conversations": false },
