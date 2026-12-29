@@ -3,25 +3,56 @@
   "title": "The dark factory: from an idea to a built feature",
   "summary": "What the owner goes through with the factory. Two prototypes, A and B, are built without a question, and video in shows them side by side. The owner picks A, B or neither. The pick is the go: the build is planned and runs unattended, then video out tells what was built on the review page, where the owner leaves notes. The owner decides twice, on two videos; the only other question is a build estimate far over video in's.",
   "groups": [
-    { "id": "prototype", "label": "Prototype A and B", "color": "cyan" },
-    { "id": "video-in", "label": "Video in", "color": "violet" },
-    { "id": "pick", "label": "The pick", "color": "amber" },
-    { "id": "build", "label": "Build the pick", "color": "emerald" },
-    { "id": "video-out", "label": "Video out", "color": "orange" },
-    { "id": "review", "label": "Review", "color": "rose" }
+    {
+      "id": "prototype",
+      "label": "Prototype A and B",
+      "color": "cyan"
+    },
+    {
+      "id": "video-in",
+      "label": "Video in",
+      "color": "violet"
+    },
+    {
+      "id": "pick",
+      "label": "The pick",
+      "color": "amber"
+    },
+    {
+      "id": "build",
+      "label": "Build the pick",
+      "color": "emerald"
+    },
+    {
+      "id": "video-out",
+      "label": "Video out",
+      "color": "orange"
+    },
+    {
+      "id": "review",
+      "label": "Review",
+      "color": "rose"
+    }
   ],
   "states": [
     {
       "id": "prompt",
       "label": "In a Claude Code session, with an idea, a prototype or a finished run",
       "start": true,
-      "sources": ["skills/factory/SKILL.md:1-4", "skills/factory/SKILL.md:27"]
+      "sources": [
+        "skills/factory/SKILL.md:3"
+      ]
     },
     {
       "id": "prototyping",
       "label": "A and B being built, nothing asked: every answer with its source",
       "group": "prototype",
-      "sources": ["skills/factory/SKILL.md:29-32", "skills/prototype/SKILL.md:6-10", "skills/prototype/SKILL.md:63-78", "skills/prototype/SKILL.md:135-180"],
+      "sources": [
+        "skills/factory/SKILL.md:49",
+        "skills/prototype/SKILL.md:6-10",
+        "skills/prototype/SKILL.md:63-78",
+        "skills/prototype/SKILL.md:135-180"
+      ],
       "note": "The decision log answers each question from the docs, the code, past decisions, memory or notes; what nothing settles is a recommendation, and B takes the runner-up on the least sure ones. With no recommendation there is no B."
     },
     {
@@ -29,140 +60,222 @@
       "label": "Both variants failed: each one's reason, no video and no question",
       "group": "prototype",
       "end": true,
-      "sources": ["skills/factory/SKILL.md:33-34", "skills/prototype/SKILL.md:174-178"]
+      "sources": [
+        "skills/factory/SKILL.md:51-53",
+        "skills/prototype/SKILL.md:174-178"
+      ]
     },
     {
       "id": "video-in",
       "label": "Video in ready, A and B side by side on the review page",
       "group": "video-in",
-      "sources": ["skills/factory/SKILL.md:75-103", "src/reel/facts-in.ts:1-29", "src/reel/designed.ts:12-13", "src/reel/serve.ts:1-3"],
-      "note": "Chapters: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, your call. When the narration is refused twice, video in stops and the pick is asked all the same, with the cards alone on the review page."
+      "sources": [
+        "skills/factory/SKILL.md:95-126",
+        "src/reel/facts-in.ts:1-29",
+        "src/reel/designed.ts:12-13",
+        "src/reel/serve.ts:1-3"
+      ],
+      "note": "Chapters: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, your call. When the narration is refused twice, plain words from the files take its place."
     },
     {
       "id": "pick-question",
       "label": "Asked: which prototype do we build? A, B or Neither",
       "group": "pick",
-      "sources": ["skills/factory/SKILL.md:105-128", "hooks/scripts/pick-record.mjs:1-22"],
+      "sources": [
+        "skills/factory/SKILL.md:158-182",
+        "hooks/scripts/pick-record.mjs:1-22"
+      ],
       "note": "Only the pick hook writes the answer down; no tool may write it, and an answer it cannot read is asked again."
     },
     {
       "id": "planning",
       "label": "A or B picked: the plan, the issues, what it changes and how long it should take",
       "group": "build",
-      "sources": ["skills/factory/SKILL.md:130-142", "skills/orchestrate/SKILL.md:187-195", "skills/orchestrate/SKILL.md:221-241", "scripts/change-review.mjs:13-17"],
+      "sources": [
+        "skills/factory/SKILL.md:183-204",
+        "skills/orchestrate/SKILL.md:188-196",
+        "skills/orchestrate/SKILL.md:222-242",
+        "scripts/change-review.mjs:13-17"
+      ],
       "note": "The picked spec is planned from scratch: the prototype's code is a reference, not the base. The preview shows what the plan changes before it runs."
     },
     {
       "id": "machine-fix",
       "label": "Told what this machine lacks for the build, and how to fix it",
       "group": "build",
-      "sources": ["skills/factory/SKILL.md:168", "skills/conduct/SKILL.md:59"],
+      "sources": [
+        "skills/factory/SKILL.md:194",
+        "skills/conduct/SKILL.md:60"
+      ],
       "note": "Asked while you are there: a locked signing key would stop the whole night. Nothing has started."
     },
     {
       "id": "owner-question",
       "label": "Asked what only you can decide, or given a task that failed for good",
       "group": "build",
-      "sources": ["skills/factory/SKILL.md:176", "skills/conduct/SKILL.md:20"],
+      "sources": [
+        "skills/factory/SKILL.md:202",
+        "skills/conduct/SKILL.md:20"
+      ],
       "note": "The rest of the build goes on meanwhile."
     },
     {
       "id": "building",
       "label": "The build running on its own, in conversations you can open",
       "group": "build",
-      "sources": ["skills/conduct/SKILL.md:83-184", "skills/factory/SKILL.md:167-172"]
+      "sources": [
+        "skills/factory/SKILL.md:183-204",
+        "skills/conduct/SKILL.md:84-185"
+      ]
+    },
+    {
+      "id": "checking",
+      "label": "Is all of it built? Every issue, every line of the spec, every drawn screen",
+      "group": "build",
+      "sources": [
+        "skills/factory/SKILL.md:205-269",
+        "scripts/done.mjs:1-20",
+        "scripts/conduct.mjs:329"
+      ],
+      "note": "The final pull requests wait for it, so nothing reaches the base before the whole prototype is built. It asks you nothing."
     },
     {
       "id": "halted",
       "label": "The run stopped: told why, and what each piece needs",
       "group": "build",
-      "sources": ["skills/conduct/SKILL.md:188", "scripts/change-review.mjs:125", "src/reel/facts-out.ts:738"]
+      "sources": [
+        "skills/conduct/SKILL.md:189",
+        "scripts/change-review.mjs:125",
+        "src/reel/facts-out.ts:738"
+      ]
     },
     {
       "id": "making",
       "label": "What drifted from the plan shown first, then video out being made",
       "group": "video-out",
-      "sources": ["skills/orchestrate/SKILL.md:349-360", "skills/orchestrate/SKILL.md:450-489", "skills/factory/SKILL.md:149-159", "src/reel/facts-out.ts:1-27"]
+      "sources": [
+        "skills/factory/SKILL.md:335-350",
+        "skills/orchestrate/SKILL.md:349-360",
+        "skills/orchestrate/SKILL.md:453-494",
+        "src/reel/facts-out.ts:1-27"
+      ]
     },
     {
       "id": "gaps",
       "label": "Video out with its gaps named: a flow nothing films, a designed screen the capture lacks",
       "group": "video-out",
-      "sources": ["src/reel/flows.ts:245-270", "src/reel/designed.ts:1-3", "scripts/change-review.mjs:128", "scripts/change-review.mjs:509-512"],
+      "sources": [
+        "src/reel/flows.ts:245-270",
+        "src/reel/designed.ts:1-3",
+        "scripts/change-review.mjs:128",
+        "scripts/change-review.mjs:509-512"
+      ],
       "note": "A gap is a row in the video and a card on the page, with what it lacks: a UI test or walk file for the flow, or why the screen was not captured. Nothing is left out or guessed."
     },
     {
       "id": "review",
       "label": "Video out on the review page: designed screens beside built, the changes canvas, the drift to acknowledge",
       "group": "review",
-      "sources": ["skills/factory/SKILL.md:161-164", "src/reel/serve.ts:1-3", "src/reel/designed.ts:1-3", "src/reel/changes-canvas.ts:1-3", "src/reel/facts-out.ts:742-743", "tools/reel/site/review.js:18"]
+      "sources": [
+        "skills/factory/SKILL.md:351-368",
+        "src/reel/serve.ts:1-3",
+        "src/reel/designed.ts:1-3",
+        "src/reel/changes-canvas.ts:1-3",
+        "src/reel/facts-out.ts:742-743",
+        "tools/reel/site/review.js:18"
+      ]
     },
     {
       "id": "notes-filed",
       "label": "Your notes routed: the issues shown, filed on your yes",
       "group": "review",
       "end": true,
-      "sources": ["skills/factory/SKILL.md:165-177"]
+      "sources": [
+        "skills/factory/SKILL.md:355-368"
+      ]
     },
     {
       "id": "build-unpicked",
       "label": "A build running on a variant you did not pick",
       "group": "build",
       "end": true,
-      "sources": ["skills/factory/SKILL.md:146-147", "hooks/scripts/pick-gate.mjs:1-19"],
+      "sources": [
+        "skills/factory/SKILL.md:201",
+        "hooks/scripts/pick-gate.mjs:1-19"
+      ],
       "note": "Forbidden: no step reaches it. The pick gate refuses such a launch, Neither included."
     }
   ],
   "steps": [
-    { "from": "prompt", "to": "prototyping", "label": "You type `/grimoire:factory <intent>`", "by": "user", "sources": ["skills/factory/SKILL.md:31"] },
-    { "from": "prompt", "to": "video-in", "label": "You ask `make video in for this prototype`", "by": "user", "sources": ["skills/factory/SKILL.md:3", "skills/factory/SKILL.md:75-80"] },
-    { "from": "prompt", "to": "making", "label": "You ask `video out for run <runId>`", "by": "user", "sources": ["skills/factory/SKILL.md:27", "skills/factory/SKILL.md:153"] },
-    { "from": "prototyping", "to": "no-prototype", "label": "The factory stops", "when": "both variants failed, or A failed and there is no B", "by": "app", "sources": ["skills/factory/SKILL.md:33-34"] },
-    { "from": "prototyping", "to": "video-in", "label": "Video in is made and the review page opens", "when": "a variant built something", "by": "app", "sources": ["skills/factory/SKILL.md:36-103"] },
-    { "from": "video-in", "to": "pick-question", "label": "You are asked to pick", "by": "app", "sources": ["skills/factory/SKILL.md:107-114"] },
-    { "from": "pick-question", "to": "prototyping", "label": "You pick Neither, with notes: a new round of A and B", "by": "user", "sources": ["skills/factory/SKILL.md:121", "skills/factory/SKILL.md:125-128"] },
-    { "from": "pick-question", "to": "planning", "label": "You pick A or B", "by": "user", "sources": ["skills/factory/SKILL.md:120", "hooks/scripts/pick-record.mjs:16"] },
-    { "from": "planning", "to": "pick-question", "label": "The launch is refused and the pick is asked again", "when": "no recorded pick names this variant", "by": "app", "sources": ["skills/factory/SKILL.md:146", "hooks/scripts/pick-gate.mjs:122-130"] },
-    { "from": "planning", "to": "machine-fix", "label": "Nothing starts: a check of the machine failed", "when": "the signing key, the remote, a push or a check of yours fails", "by": "app", "sources": ["skills/conduct/SKILL.md:59"] },
-    { "from": "machine-fix", "to": "building", "label": "You fix it, and the build starts", "by": "user", "sources": ["skills/factory/SKILL.md:168"] },
-    { "from": "planning", "to": "building", "label": "The build starts with no second question, in conversations you can open", "when": "the machine can do the work", "by": "app", "sources": ["skills/factory/SKILL.md:168"] },
-    { "from": "building", "to": "owner-question", "label": "One task waits for you", "by": "app", "sources": ["skills/factory/SKILL.md:176"] },
-    { "from": "owner-question", "to": "building", "label": "You answer, and that task goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:167"] },
-    { "from": "building", "to": "halted", "label": "The run stops before the end", "by": "app", "sources": ["skills/conduct/SKILL.md:188"] },
-    { "from": "halted", "to": "building", "label": "You fix the cause, and the same run goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:73", "skills/conduct/SKILL.md:188"] },
-    { "from": "building", "to": "making", "label": "The run finishes: the recap, then video out, without asking", "by": "app", "sources": ["skills/factory/SKILL.md:180", "skills/orchestrate/SKILL.md:452"] },
+    { "from": "prompt", "to": "prototyping", "label": "You type `/grimoire:factory <intent>`", "by": "user", "sources": ["skills/factory/SKILL.md:49"] },
+    { "from": "prompt", "to": "video-in", "label": "You ask `make video in for this prototype`", "by": "user", "sources": ["skills/factory/SKILL.md:95-126"] },
+    { "from": "prompt", "to": "making", "label": "You ask `video out for run <runId>`", "by": "user", "sources": ["skills/factory/SKILL.md:335-350"] },
+    { "from": "prototyping", "to": "no-prototype", "label": "The factory stops", "when": "both variants failed, or A failed and there is no B", "by": "app", "sources": ["skills/factory/SKILL.md:51-53"] },
+    { "from": "prototyping", "to": "video-in", "label": "Video in is made and the review page opens", "when": "a variant built something", "by": "app", "sources": ["skills/factory/SKILL.md:95-126"] },
+    { "from": "video-in", "to": "pick-question", "label": "You are asked to pick", "by": "app", "sources": ["skills/factory/SKILL.md:158-182"] },
+    { "from": "pick-question", "to": "prototyping", "label": "You pick Neither, with notes: a new round of A and B", "by": "user", "sources": ["skills/factory/SKILL.md:178"] },
+    { "from": "pick-question", "to": "planning", "label": "You pick A or B", "by": "user", "sources": ["skills/factory/SKILL.md:173", "hooks/scripts/pick-record.mjs:16"] },
+    { "from": "planning", "to": "pick-question", "label": "The launch is refused and the pick is asked again", "when": "no recorded pick names this variant", "by": "app", "sources": ["skills/factory/SKILL.md:200", "hooks/scripts/pick-gate.mjs:122-130"] },
+    { "from": "planning", "to": "machine-fix", "label": "Nothing starts: a check of the machine failed", "when": "the signing key, the remote, a push or a check of yours fails", "by": "app", "sources": ["skills/conduct/SKILL.md:60"] },
+    { "from": "machine-fix", "to": "building", "label": "You fix it, and the build starts", "by": "user", "sources": ["skills/factory/SKILL.md:194"] },
+    { "from": "planning", "to": "building", "label": "The build starts with no second question, in conversations you can open", "when": "the machine can do the work", "by": "app", "sources": ["skills/factory/SKILL.md:183-204"] },
+    { "from": "building", "to": "owner-question", "label": "One task waits for you", "by": "app", "sources": ["skills/factory/SKILL.md:202"] },
+    { "from": "owner-question", "to": "building", "label": "You answer, and that task goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:168"] },
+    { "from": "building", "to": "halted", "label": "The run stops before the end", "by": "app", "sources": ["skills/conduct/SKILL.md:189"] },
+    { "from": "halted", "to": "building", "label": "You fix the cause, and the same run goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:74", "skills/conduct/SKILL.md:189"] },
+    { "from": "building", "to": "checking", "label": "Every ticket there is has landed", "by": "app", "sources": ["skills/factory/SKILL.md:205-269"] },
+    { "from": "checking", "to": "building", "label": "What is missing becomes the next batch, without asking", "when": "one point is open", "by": "app", "sources": ["skills/factory/SKILL.md:270-307"] },
+    { "from": "checking", "to": "owner-question", "label": "Asked about a point two batches could not close", "by": "app", "sources": ["skills/factory/SKILL.md:308-320"] },
+    { "from": "checking", "to": "making", "label": "All of it is built: the final pull requests, then video out, without asking", "when": "nothing is open, or you took it as it is", "by": "app", "sources": ["skills/factory/SKILL.md:321-327", "skills/factory/SKILL.md:335-350"] },
     { "from": "making", "to": "gaps", "label": "Video out names what it could not show", "when": "a flow the run reaches has nothing that films it, or a designed screen is not in the capture", "by": "app", "sources": ["src/reel/flows.ts:264-268", "src/reel/designed.ts:1-3", "scripts/change-review.mjs:511"] },
-    { "from": "gaps", "to": "review", "label": "It renders with each gap as a row, and the review page opens", "by": "app", "sources": ["skills/factory/SKILL.md:161-163", "src/reel/facts-out.ts:1123-1128"] },
-    { "from": "making", "to": "review", "label": "It renders and the review page opens", "when": "every reached flow is filmed and every designed screen captured", "by": "app", "sources": ["skills/orchestrate/SKILL.md:486-489", "skills/factory/SKILL.md:163"] },
-    { "from": "review", "to": "notes-filed", "label": "You watch by chapter, leave notes and keep or remove what was added", "by": "user", "sources": ["skills/factory/SKILL.md:164-175", "src/reel/serve.ts:27-28"] },
-    { "from": "review", "to": "video-in", "label": "Your note is architectural: a roast on it, then a new video in", "by": "user", "sources": ["skills/factory/SKILL.md:171"] }
+    { "from": "gaps", "to": "review", "label": "It renders with each gap as a row, and the review page opens", "by": "app", "sources": ["skills/factory/SKILL.md:351-368", "src/reel/facts-out.ts:1123-1128"] },
+    { "from": "making", "to": "review", "label": "It renders and the review page opens", "when": "every reached flow is filmed and every designed screen captured", "by": "app", "sources": ["skills/factory/SKILL.md:351-368", "skills/orchestrate/SKILL.md:491-494"] },
+    { "from": "review", "to": "notes-filed", "label": "You watch by chapter, leave notes and keep or remove what was added", "by": "user", "sources": ["skills/factory/SKILL.md:355-368", "src/reel/serve.ts:27-28"] },
+    { "from": "review", "to": "video-in", "label": "Your note is architectural: a roast on it, then a new video in", "by": "user", "sources": ["skills/factory/SKILL.md:355-368"] }
   ],
   "rules": [
     {
       "id": "pick-is-the-go",
       "says": "The build starts only after the owner picked A or B: the pick is the go.",
-      "after": { "state": "building", "requires": ["planning"] }
+      "after": {
+        "state": "building",
+        "requires": [
+          "planning"
+        ]
+      }
     },
     {
       "id": "never-an-unpicked-build",
       "says": "Never launch on a variant the owner did not pick: Neither builds nothing.",
-      "never": ["build-unpicked"]
+      "never": [
+        "build-unpicked"
+      ]
     },
     {
       "id": "pick-after-video-in",
       "says": "The owner decides twice: the pick, after video in.",
-      "after": { "state": "pick-question", "requires": ["video-in"] }
+      "after": {
+        "state": "pick-question",
+        "requires": [
+          "video-in"
+        ]
+      }
     },
     {
       "id": "notes-after-video-out",
       "says": "The owner decides twice: the notes, after video out, on the review page.",
-      "after": { "state": "notes-filed", "requires": ["review"] }
+      "after": {
+        "state": "notes-filed",
+        "requires": [
+          "review"
+        ]
+      }
     }
   ],
   "hidden": [
     "The screens step: Sigma's preview in each variant's worktree before video in, and the first capture when no baseline is recorded",
     "Video in without a design hub: it says so, and shows no screens",
-    "The narration refused twice: video in stops, and the pick is asked with the cards alone on the review page",
+    "The narration refused twice: the video is made with plain words taken from the files, and says so",
     "An answer to the pick the hook cannot read: no pick is recorded, and the same question is asked again",
     "The preview's environment checks and a run that refuses to start (a run branch it cannot build on, an agent it cannot dispatch)",
     "Video out for a halted run, whose last call is to fix the halt's cause and resume",

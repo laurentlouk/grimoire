@@ -129,7 +129,7 @@
     {
       "id": "factory",
       "name": "Let the factory build it",
-      "summary": "Give the factory an intent. It prototypes A and B and pitches them in a video. You pick one, it builds it unattended, then a second video shows what you got, and your notes on the review page become issues.",
+      "summary": "Give the factory an intent. It prototypes A and B and pitches them in a video. You pick one, and it builds until a script says that all of it is there: every issue, every line of the spec, every drawn screen. Then a second video shows what you got, and your notes on the review page become issues.",
       "skills": ["setup", "factory", "land", "crystallize"],
       "also": { "prototype": "A and B, inside the factory", "sigma": "each prototype's screens, for the videos", "to-plan": "on the picked spec, inside the factory", "to-issues": "on the picked spec, inside the factory", "conduct": "builds the pick in conversations", "implement": "inside each conversation", "tdd": "inside each conversation", "review": "inside each conversation", "roast": "when a note on video out is architectural" },
       "inside": "led"

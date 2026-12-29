@@ -49,6 +49,8 @@ Do not touch their files. When you need one of them, say so in a message to the 
 - **Clean up as you go.** Stop every server, simulator and container you started before you report, by the id you noted. Leave your worktree: the conductor removes it once your work has landed. A report worth keeping never stays in a build folder.
 - **Commit at every green step.** Another conversation can then go on from your branch.
 
+- **A step only a person can do** (a real payment, a physical device, a store) blocks nothing. Build the rest with a stand-in, and list the step in `humanChecks`, with what the person should see.
+
 ## Limits
 
 - **You never merge,** and never queue a merge, whatever a skill you run says about it. The conductor does, once it has checked your pull request.

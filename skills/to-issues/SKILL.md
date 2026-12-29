@@ -85,7 +85,7 @@ Some checks need a person: a payment with a real card, a store submission, a loo
 3. Link it as blocked by the slices it tests. It blocks nothing: never link another issue as blocked by it.
 4. In the slice's own issue, write what stands in for the person: a fake, a sandbox, a recorded answer. That is what its tests run on.
 
-The loop never builds that issue, and never waits for it. With no such check, create no such issue.
+No build takes that issue, and none waits for it. With no such check, create no such issue.
 
 ## Sign-off, then the issues
 

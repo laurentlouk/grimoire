@@ -8,7 +8,7 @@
 //  owner live in <telemetry.dir>/<runId>/conduct.json, and this script is the only thing that writes it.
 //
 //  node scripts/conduct.mjs init    --root <project> --project <text> --tasks <file.json> [--mode step|checkpoint|factory]
-//                                   [--key <slug>] [--run <runId>] [--spec <path>] [--plan <path>] [--sigma] [--unchecked]
+//                                   [--key <slug>] [--run <runId>] [--spec <path>] [--plan <path>] [--design <folder>] [--sigma] [--unchecked]
 //                                   checks the machine first; --unchecked skips that, on the owner's word
 //  node scripts/conduct.mjs check   [--stall]           can this machine do the work? (env-checks.mjs)
 //  node scripts/conduct.mjs next    [--json]            what to start, to merge, to replan, and to ask the owner
@@ -22,7 +22,9 @@
 //  node scripts/conduct.mjs hold    <task> --reason <text> someone else has its issue: it waits for the owner
 //  node scripts/conduct.mjs replan  <task> (--file <the planner's answer.json> | --owner --reason <text>)
 //  node scripts/conduct.mjs answer  <task>              the owner answered its question
-//  node scripts/conduct.mjs approve <plan | slice:<n> | start:<task> | land:<task>>
+//  node scripts/conduct.mjs approve <plan | slice:<n> | start:<task> | land:<task> | unfinished>
+//                                   unfinished: a picked prototype goes to its final pull requests as it stands, on the owner's word
+//  node scripts/conduct.mjs batch                       a picked prototype: writes what landed (result.json), for done.mjs to check
 //  node scripts/conduct.mjs retry   <task> --note <text>   the owner gives a stopped task another go
 //  node scripts/conduct.mjs drop    <task> --reason <text> the owner takes a task out
 //  node scripts/conduct.mjs add     --tasks <file.json> new tasks, or new versions of waiting ones. Like replan, it checks
@@ -39,10 +41,13 @@
 //  Exit 0 done · 1 refused, with why · 2 a bad call.
 //
 //  A task: { id, title, repo, slice?, files?: [path], blockedBy?: [id], kind?: "code"|"other",
-//  complex?: true, note?: how to go about it }. One of kind "other" with no files is work with no pull request: a ticket, a
+//  complex?: true, screens?: [an artboard of the design folder it builds], note?: how to go about it }. One of kind "other" with no files is work with no pull request: a ticket, a
 //  look-up. A repository's work lands in a branch of the project, and the repository gets one task
 //  more, <repo>:final, that branch's pull request into the base. Only a repository with a single task,
 //  tied to no other repository, goes straight to the base.
+//
+//  A run built from a picked prototype is `whole`: every repository gets a project branch, and no final
+//  pull request starts before done.mjs has said that the whole prototype is built. `next` says `check`.
 //
 //  The run folder is the build loop's (run.json, events/, landed.jsonl), so render-logs, live, the
 //  manager and video out read it as they are. `run.json` says engine: "conduct", and has no
@@ -59,6 +64,7 @@ import { battery, checkLine, checksFor, runChecks } from './env-checks.mjs'
 import { heavyDir } from './room.mjs'
 import { MARKER, judge } from '../hooks/scripts/pick-gate.mjs'
 import { PROTOTYPE_ID } from '../hooks/scripts/pick-roots.mjs'
+import { doneVerdict } from './done.mjs'
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const MODES = ['step', 'checkpoint', 'factory']
@@ -163,13 +169,13 @@ function readTask(raw, at) {
   const title = line(raw.title), repo = text(raw.repo)
   if (!title) badCall(`${id}: no title`)
   if (!repo) badCall(`${id}: no repo`)
-  for (const k of ['files', 'blockedBy']) if (raw[k] !== undefined && !strings(raw[k])) badCall(`${id}: ${k} must be a list of strings`)
+  for (const k of ['files', 'blockedBy', 'screens']) if (raw[k] !== undefined && !strings(raw[k])) badCall(`${id}: ${k} must be a list of strings`)
   if (raw.kind !== undefined && !['code', 'other'].includes(raw.kind)) badCall(`${id}: kind must be "code" or "other"`)
   if (raw.complex !== undefined && typeof raw.complex !== 'boolean') badCall(`${id}: complex must be true or false`)
   if (raw.note !== undefined && !text(raw.note)) badCall(`${id}: note must be a text`)
   const slice = raw.slice === undefined ? 1 : raw.slice
   if (!Number.isInteger(slice) || slice < 0) badCall(`${id}: slice must be a whole number`)
-  return { id, title, repo, slice, files: [...new Set((raw.files || []).map(line))], blockedBy: [...new Set((raw.blockedBy || []).map((b) => b.trim()))], kind: raw.kind || 'code', complex: raw.complex === true, ...(raw.note === undefined ? {} : { note: mask(raw.note.trim()) }) }
+  return { id, title, repo, slice, files: [...new Set((raw.files || []).map(line))], blockedBy: [...new Set((raw.blockedBy || []).map((b) => b.trim()))], kind: raw.kind || 'code', complex: raw.complex === true, ...(raw.screens?.length ? { screens: [...new Set(raw.screens.map(line))] } : {}), ...(raw.note === undefined ? {} : { note: mask(raw.note.trim()) }) }
 }
 
 /** A list of tasks, each read, none there twice. */
@@ -259,9 +265,10 @@ function slugOf(r, root) {
  * its tasks land in a branch of the project, then one final pull request goes into the base. A
  * repository that opted in (branchModel "project") always has one. Any other has one unless it holds a
  * single task that nothing waits for, and that waits for no other repository: what waits for it would
- * wait for a person's merge, and it would reach the base before what it was built on.
+ * wait for a person's merge, and it would reach the base before what it was built on. In a `whole` run
+ * every one has: nothing reaches a base before all of it is built.
  */
-function targetsOf(tasks, config, key, root) {
+function targetsOf(tasks, config, key, root, whole = false) {
   const base = String(config.baseBranch || 'origin/main').replace(/^origin\//, '')
   const out = {}
   const work = Object.values(tasks).filter((t) => !isFinal(t) && t.state !== 'dropped')
@@ -271,7 +278,7 @@ function targetsOf(tasks, config, key, root) {
     const project = r.branchModel === 'project'
     const mine = work.filter((t) => t.repo === name && hasPr(t))
     const tied = mine.some((t) => work.some((o) => o.blockedBy.includes(t.id)) || builtOn(tasks, t).some((b) => b.repo !== name))
-    const branched = mine.length > 0 && (project || mine.length > 1 || tied)
+    const branched = mine.length > 0 && (whole || project || mine.length > 1 || tied)
     const branch = project ? text(r.runBranch) || `${r.runBranchPrefix || 'project/'}${key}` : `conduct/${key}-${slug(name)}`
     out[name] = { path: r.path || '.', slug: mine.length ? slugOf(r, root) : null, base, branched, branch: branched ? branch : base, autoMerge: r.autoMerge === 'all', agent: r.agent || null }
   }
@@ -318,6 +325,8 @@ const awaitsPerson = (state, t) => t.state === 'reported' && !Object.values(stat
   && (merger(state, t) === 'owner' || (mergesAfter(state, t).length > 0 && mergesAfter(state, t).every((id) => awaitsPerson(state, state.tasks[id]))))
 
 // ─────────────────────────── what is next ───────────────────────────
+/** May the final pull requests go? In a `whole` run, once done.mjs said yes to what landed, or the owner took it as it is. */
+const isPassed = (state) => !state.whole || state.checked?.ok === true || state.approvals.includes('unfinished')
 /** The yes a task's start waits for in this mode, or null. */
 function startGate(state, t) {
   const has = (g) => state.approvals.includes(g)
@@ -331,18 +340,21 @@ function startGate(state, t) {
 const landGate = (state, t) => (state.mode === 'step' && !mergesAfter(state, t).length && merger(state, t) === 'conductor' && !state.approvals.includes(`land:${t.id}`) ? `land:${t.id}` : null)
 
 /**
- * What the conductor does now: { start, land, replan, ask, running, waiting, finished, stuck }. `finished`:
- * nothing is left but merges only a person may do. `stuck`: nothing runs, and nothing can.
+ * What the conductor does now: { start, land, replan, ask, running, waiting, check, finished, stuck }. `finished`:
+ * nothing is left but merges only a person may do. `stuck`: nothing runs, and nothing can. `check`, in a
+ * `whole` run: all the work there is has landed, and done.mjs has not said yes to it. Why, else null.
  */
 export function next(state, models = DEFAULT_MODELS) {
   const all = Object.values(state.tasks)
   const busy = all.filter((t) => ['running', 'asked', 'reported'].includes(t.state))
   const start = [], ask = [], waiting = []
   const gates = new Map()
+  const passed = isPassed(state)
   const idle = Object.values(state.workers).filter((w) => w.via === 'session' && !w.task && !w.retired && w.done.length < MAX_TASKS_PER_WORKER)
   for (const t of all.filter((x) => x.state === 'waiting').sort((a, b) => a.slice - b.slice || b.tries - a.tries)) {
     const on = t.blockedBy.filter((b) => state.tasks[b].state !== 'landed')
     if (on.length) { waiting.push({ task: t.id, for: on }); continue }
+    if (isFinal(t) && !passed) { waiting.push({ task: t.id, for: [], why: 'the check that everything is built' }); continue }
     const gate = startGate(state, t)
     if (gate) { gates.set(gate, [...(gates.get(gate) || []), t.id]); continue }
     const held = [...busy, ...start.map((s) => state.tasks[s.task])]
@@ -369,9 +381,10 @@ export function next(state, models = DEFAULT_MODELS) {
     else land.push({ task: t.id, pr: t.report.pr, head: t.report.head, into: landsIn(state, t), by: merger(state, t), after: mergesAfter(state, t) })
   }
   const running = all.filter((t) => t.state === 'running').map((t) => ({ task: t.id, worker: t.worker, session: state.workers[t.worker]?.id ?? null }))
-  const finished = all.every((t) => over(t) || awaitsPerson(state, t))
+  const finished = passed && all.every((t) => over(t) || awaitsPerson(state, t))
   const now = land.some((x) => x.by === 'owner' || !x.after.length)
-  return { start, land, replan, ask, running, waiting, finished, stuck: !finished && !start.length && !now && !replan.length && !ask.length && !running.length }
+  const check = !passed && !busy.length && !start.length && !replan.length && !gates.size ? state.checked?.why ?? 'nothing has checked that everything is built' : null
+  return { start, land, replan, ask, running, waiting, check, finished, stuck: !finished && !check && !start.length && !now && !replan.length && !ask.length && !running.length }
 }
 
 // ─────────────────────────── how long ───────────────────────────
@@ -452,9 +465,10 @@ export function readReport(raw, t) {
     need(raw.pr === undefined, 'no pr: this work changes no file. When it had to, say BLOCKED and why')
   }
   if (raw.status === 'DONE_WITH_CONCERNS') need(strings(raw.concerns) && raw.concerns.length, 'concerns')
+  for (const k of ['followUps', 'humanChecks']) if (raw[k] !== undefined) need(strings(raw[k]), `${k} (a list of texts)`)
   if (lacks.length) refuse(`the report of ${t.id} lacks: ${lacks.join('; ')}`)
   const kept = {}
-  for (const k of ['task', 'status', 'summary', 'question', 'result', 'pr', 'head', 'branch', 'checks', 'review', 'concerns', 'followUps']) if (raw[k] !== undefined) kept[k] = mask(raw[k])
+  for (const k of ['task', 'status', 'summary', 'question', 'result', 'pr', 'head', 'branch', 'checks', 'review', 'concerns', 'followUps', 'humanChecks']) if (raw[k] !== undefined) kept[k] = mask(raw[k])
   return kept
 }
 
@@ -543,6 +557,13 @@ function locked(dir, fn) {
   try { return fn() } finally { rmSync(file, { force: true }) }
 }
 
+/** A run's state, as kept, with what done.mjs last said of it when it must be whole: asked again each time, since work may have landed. */
+function readState(p, dir) {
+  const s = JSON.parse(readFileSync(path.join(dir, 'conduct.json'), 'utf8'))
+  if (s.whole) s.checked = doneVerdict(dir, p.root)
+  return s
+}
+
 function openRuns(runs) {
   let names = []
   try { names = readdirSync(runs) } catch { return [] }
@@ -576,7 +597,7 @@ function save(dir, state, events, now) {
     runId: state.runId, attempt: state.attempt, engine: 'conduct', project: state.project, meta: state.meta, startedAt: state.startedAt, updatedAt: at, status: state.status,
     ...(state.status === 'running' ? {} : { summary: { done: count(state, 'landed', 'reported'), failed: count(state, 'stopped'), blocked: count(state, 'waiting', 'asked'), stillRunning: count(state, 'running'), prs: openPrs(state).length, prUrls, halt: state.halt } }),
   }, null, 2)}\n`)
-  write(path.join(dir, 'conduct.json'), `${JSON.stringify(state, null, 2)}\n`)
+  write(path.join(dir, 'conduct.json'), `${JSON.stringify({ ...state, checked: undefined }, null, 2)}\n`)
 }
 
 function appendLanded(dir, state, t, at) {
@@ -606,6 +627,13 @@ function checkPick(root, file) {
   try { judge({ tool_name: 'Workflow', cwd: root, tool_input: { args: { specPath: file } } }, { ...process.env, CLAUDE_PROJECT_DIR: root }) } catch (e) { refuse(e.message) }
 }
 
+/** The folder of drawn screens: the one given, else the one beside the spec, else null. */
+function designOf(p, o) {
+  if (o.design !== undefined) return path.resolve(p.root, o.design)
+  const beside = o.spec && /\.md$/.test(o.spec) ? path.resolve(p.root, o.spec).replace(/(-design)?\.md$/, '.design') : null
+  return beside && existsSync(path.join(beside, 'design.json')) ? beside : null
+}
+
 export function init(p, o, now = Date.now()) {
   const mode = o.mode ?? 'checkpoint'
   if (!MODES.includes(mode)) badCall(`--mode: expected one of ${MODES.join(', ')}`)
@@ -616,6 +644,7 @@ export function init(p, o, now = Date.now()) {
   const runId = o.run ?? `${at.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${key}`
   if (!RUN_ID.test(runId)) badCall(`--run: ${JSON.stringify(runId)} cannot name a folder`)
   for (const k of ['spec', 'plan']) if (o[k] !== undefined && !existsSync(path.resolve(p.root, o[k]))) refuse(`--${k}: ${o[k]} does not exist`)
+  if (o.design !== undefined && !existsSync(path.resolve(p.root, o.design, 'design.json'))) refuse(`--design: no design.json in ${o.design}`)
   const raw = readJson(o.tasks ?? badCall('init needs --tasks'))
   if (o.spec !== undefined) checkPick(p.root, o.spec)
   // what the plan or the tasks say they build is checked all the same, however they write its path
@@ -644,7 +673,8 @@ export function init(p, o, now = Date.now()) {
   const tasks = {}
   for (const t of readTasks(raw, o.tasks)) tasks[t.id] = fresh(t)
   checkDag(tasks)
-  const targets = targetsOf(tasks, p.config, key, p.root)
+  const whole = picked !== null
+  const targets = targetsOf(tasks, p.config, key, p.root, whole)
   addFinals(tasks, targets)
   classify(tasks, p.config)
   const twin = openRuns(p.runs).find((s) => s.status === 'running' && s.key === key)
@@ -655,7 +685,7 @@ export function init(p, o, now = Date.now()) {
   const version = readJson(path.join(PLUGIN, '.claude-plugin', 'plugin.json')).version
   const state = {
     schema: 1, runId, project: name, key, mode, status: 'running', halt: null, attempt: 1, seq: 0, startedAt: at, updatedAt: at,
-    spec: o.spec ? path.resolve(p.root, o.spec) : null, plan: o.plan ? path.resolve(p.root, o.plan) : null, sigma: o.sigma === true, learnings: [], meta: { grimoireVersion: version, engine: 'conduct' },
+    spec: o.spec ? path.resolve(p.root, o.spec) : null, plan: o.plan ? path.resolve(p.root, o.plan) : null, design: designOf(p, o), whole, sigma: o.sigma === true, learnings: [], meta: { grimoireVersion: version, engine: 'conduct' },
     lanes: LANES, perRepo: PER_REPO, targets, approvals: [], workers: {}, tasks,
   }
   state.estimate = estimate(state, loadRuns(p.runs))
@@ -672,7 +702,7 @@ export function init(p, o, now = Date.now()) {
  */
 function change(p, run, fn, ask = null, now = Date.now()) {
   const dir = path.join(p.runs, findRun(p, run))
-  const read = () => JSON.parse(readFileSync(path.join(dir, 'conduct.json'), 'utf8'))
+  const read = () => readState(p, dir)
   const told = ask ? ask(read()) : null
   return locked(dir, () => {
     const state = read()
@@ -694,13 +724,13 @@ function putIn(p, s, read) {
   checkDag(s.tasks)
   // a repository keeps where it lands once one of its tasks has started
   const begun = new Set(Object.values(s.tasks).filter((t) => ((t.state !== 'waiting' && t.state !== 'dropped') || t.pr) && hasPr(t)).map((t) => t.repo))
-  s.targets = { ...targetsOf(s.tasks, p.config, s.key, p.root), ...Object.fromEntries(Object.entries(s.targets).filter(([repo]) => begun.has(repo))) }
+  s.targets = { ...targetsOf(s.tasks, p.config, s.key, p.root, s.whole), ...Object.fromEntries(Object.entries(s.targets).filter(([repo]) => begun.has(repo))) }
   addFinals(s.tasks, s.targets)
   classify(s.tasks, p.config)
 }
 
 /** A changed plan is not the one the owner said yes to: outside factory mode it is asked again. */
-function forgetApprovals(s, read) { s.approvals = s.approvals.filter((a) => a !== 'plan' && !read.some((t) => a === `start:${t.id}` || a === `land:${t.id}`)) }
+function forgetApprovals(s, read) { s.approvals = s.approvals.filter((a) => a !== 'plan' && a !== 'unfinished' && !read.some((t) => a === `start:${t.id}` || a === `land:${t.id}`)) }
 
 /** The pull requests into a base that wait for a person. */
 const openPrs = (s) => Object.values(s.tasks).filter((t) => t.state === 'reported' && intoBase(s, t)).map((t) => ({ repo: t.repo, pr: t.report.pr, after: mergesAfter(s, t).map((id) => s.tasks[id].repo) }))
@@ -711,13 +741,17 @@ function resultOf(s) {
   const finals = Object.values(s.tasks).filter(isFinal)
   return {
     engine: 'conduct', halt: s.halt,
+    inputs: { specPath: s.spec, planPath: s.plan, designPath: s.design ?? null, project: s.project },
     done: work.filter(isDone).map((t) => t.id),
+    claimedElsewhere: work.filter((t) => t.state === 'stopped' && t.held).map((t) => ({ id: t.id, by: t.held })),
     needsAttention: [...work, ...finals].filter((t) => ['stopped', 'asked', 'running'].includes(t.state) || (t.state === 'reported' && !awaitsPerson(s, t))).map((t) => ({ id: t.id, status: t.state.toUpperCase(), concerns: t.held ?? t.why ?? t.question ?? null })),
     blocked: work.filter((t) => t.state === 'waiting').map((t) => ({ id: t.id, dependsOn: t.blockedBy.filter((b) => s.tasks[b].state !== 'landed') })),
     prs: openPrs(s),
     ungatedRepos: finals.filter((t) => t.state !== 'landed' && t.state !== 'reported' && t.blockedBy.some((b) => s.tasks[b].state === 'landed')).map((t) => t.repo),
     learn: signalsOf(s),
-    advisoryNotes: work.flatMap((t) => (t.report?.concerns ?? []).map((issue) => ({ task: t.id, issue }))),
+    advisoryNotes: work.flatMap((t) => (t.report?.concerns ?? []).map((issue) => ({ task: t.id, repo: t.repo, severity: 'minor', issue }))),
+    followUps: work.flatMap((t) => (t.report?.followUps ?? []).map((issue) => ({ task: t.id, repo: t.repo, issue }))),
+    humanChecks: work.flatMap((t) => (t.report?.humanChecks ?? []).map((check) => ({ task: t.id, repo: t.repo, check }))),
   }
 }
 
@@ -868,7 +902,8 @@ export const commands = {
 
   approve: (p, [target], o) => change(p, o.run, (s, emit) => {
     isOpen(s)
-    const asked = next(s, p.models).ask.filter((a) => a.kind === 'approve').map((a) => a.target)
+    if (target === 'unfinished' && !next(s, p.models).check) refuse('nothing waits for that: `unfinished` sends a picked prototype to its final pull requests before all of it is built, when only the check holds them')
+    const asked = target === 'unfinished' ? [target] : next(s, p.models).ask.filter((a) => a.kind === 'approve').map((a) => a.target)
     if (!asked.includes(target)) refuse(`nothing waits for ${target ?? '(no target given)'}${asked.length ? `: what waits is ${asked.join(', ')}` : ''}`)
     s.approvals.push(target)
     emit({ type: 'claim', action: `approved ${target}`, by: 'owner' })
@@ -973,10 +1008,23 @@ export const commands = {
     return `${s.lanes} task(s) at once, ${s.perRepo} in one repository`
   }),
 
+  batch: (p, _, o) => change(p, o.run, (s, emit, { dir }) => {
+    isOpen(s)
+    if (!s.whole) refuse(`${s.runId} is built from no picked prototype: it is done when its tasks are`)
+    const why = next(s, p.models).check
+    if (!why) refuse(isPassed(s) ? 'what landed is checked already: go on with `next`' : 'work is still under way: check once it has landed')
+    // written only when it says something new: a file saved again is no other batch
+    const file = path.join(dir, 'result.json'), now = `${JSON.stringify(resultOf(s), null, 2)}\n`
+    if (!existsSync(file) || readFileSync(file, 'utf8') !== now) write(file, now)
+    emit({ type: 'claim', action: `check that everything is built: ${why}`, by: 'conductor' })
+    return `${dir}\n${why}`
+  }),
+
   end: (p, _, o) => change(p, o.run, (s, emit, { dir, at }) => {
     isOpen(s)
     const halted = o.halted === true
     const n = next(s, p.models)
+    if (!halted && n.check) refuse(`${s.runId} is not finished: ${n.check}. Run \`batch\`, then done.mjs, as the factory skill says ("Is it done?")`)
     if (!halted && !n.finished) refuse(`${s.runId} is not finished: ${Object.values(s.tasks).filter((t) => !over(t) && !awaitsPerson(s, t)).map((t) => `${t.id} (${t.state})`).join(', ')}. To stop it here, give --halted and --reason`)
     if (halted) { s.halt = { kind: null, reason: words(o.reason) ?? badCall('--halted needs --reason') }; emit({ type: 'halt', ...s.halt }) }
     // built, reviewed, and only a person's merge away: done, as the loop counts a ready pull request
@@ -984,7 +1032,7 @@ export const commands = {
     s.status = halted ? 'halted' : 'drained'
     writeResult(dir, s)
     emit({ type: 'run.end', status: s.status, done: count(s, 'landed', 'reported'), failed: count(s, 'stopped'), blocked: count(s, 'waiting', 'asked'), stillRunning: count(s, 'running'), prs: openPrs(s).length, tokens: null })
-    return `${s.runId} is ${s.status}`
+    return `${s.runId} is ${s.status}${s.whole && !halted ? '. The factory is not over: make video out now' : ''}`
   }),
 
   reopen: (p, _, o) => change(p, o.run ?? badCall('reopen needs --run'), (s, emit) => {
@@ -1028,7 +1076,8 @@ export function nextText(n) {
   for (const x of n.ask) out.push(x.kind === 'approve' ? `ask    ${x.target} (${x.tasks.join(', ')})` : x.kind === 'question' ? `ask    ${x.task} asks: ${x.question}` : `ask    ${x.task} is stopped: ${x.reason}`)
   for (const x of n.running) out.push(`runs   ${x.task} in ${x.worker}`)
   for (const x of n.waiting) out.push(`waits  ${x.task} for ${x.for.join(', ') || x.why}${x.for.length && x.why ? ` (${x.why})` : ''}`)
-  out.push(n.finished ? 'finished: end the run' : n.stuck ? 'stuck: nothing runs and nothing can start' : `${n.start.length} to start, ${n.land.length} to merge, ${n.ask.length} to ask, ${n.running.length} running`)
+  if (n.check) out.push(`check  is all of it built? ${n.check}. Run \`batch\`, then done.mjs (the factory skill, "Is it done?")`)
+  out.push(n.finished ? 'finished: end the run' : n.check ? 'not finished: the check comes first' : n.stuck ? 'stuck: nothing runs and nothing can start' : `${n.start.length} to start, ${n.land.length} to merge, ${n.ask.length} to ask, ${n.running.length} running`)
   return out.join('\n')
 }
 const COLORS = { waiting: '#8b949e', running: '#4493f8', asked: '#d29922', reported: '#a371f7', landed: '#3fb950', stopped: '#f85149', dropped: '#484f58' }
@@ -1069,7 +1118,7 @@ export function brief(p, s, id, file = 'brief.md') {
     HISTORY: list(t.history.map((h, i) => `try ${i + 1}, in \`${h.worker}\`: ${flat(h.why)}${h.branch ? ` (branch \`${h.branch}\`${h.pr ? `, ${h.pr}` : ''})` : ''}`)),
     AFTER: list(Object.values(s.tasks).filter((o) => !isFinal(o) && o.blockedBy.includes(t.id)).map((o) => `${o.id}, ${o.title}`)),
     TASKJSON: JSON.stringify([{ id: t.id, title: t.title, repo: t.repo, slice: t.slice, files: t.files, blockedBy: t.blockedBy, kind: t.kind, ...(t.complex ? { complex: true } : {}), note: '<what is done another way, and why the earlier tries failed>' }], null, 2),
-    DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``, delta && `what it changes in stored data, the delta: \`${delta}\`${writesDelta}`].filter(Boolean)),
+    DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``, delta && `what it changes in stored data, the delta: \`${delta}\`${writesDelta}`, s.design && hasPr(t) && `the drawn screens: \`${s.design}\`${t.screens ? `. This piece builds ${t.screens.map(code).join(', ')}` : '. When this piece builds one of them, its issue says which'}. Each one is built exactly as it is drawn, and compared with its drawing. See them with \`node ${PLUGIN}/scripts/design.mjs render ${s.design} <a folder of yours>\`, and give the builder and the reviewer this whole point, as their "Screens" section`].filter(Boolean)),
     FILES: list(t.files.map(code)),
     LANDED: list(t.blockedBy.filter((b) => s.tasks[b].state === 'landed').map((b) => `${b}, ${s.tasks[b].title}: ${s.tasks[b].report.pr ?? flat(s.tasks[b].report.result)}`)),
     OTHERS: list(Object.values(s.tasks).filter((o) => o.id !== t.id && o.repo === t.repo && hasPr(o) && ['running', 'asked', 'reported'].includes(o.state)).map((o) => `${o.id}, ${o.title}: ${o.files.map(code).join(', ') || 'files not declared'}`)),
@@ -1084,7 +1133,7 @@ export function brief(p, s, id, file = 'brief.md') {
     SIGMA: s.sigma ? 'the owner said yes to Sigma\'s gate for this project. Run it before the pull request when you change an app\'s UI, and say in its description what it checked.' : 'the owner was not asked for Sigma\'s gate, or said no. Do not ask, and do not run it. When you change an app\'s UI, the description says `Sigma: not run`.',
     REPORT: JSON.stringify(!hasPr(t) ? { task: t.id, status: 'DONE', summary: '<two or three sentences>', result: '<what was found, or what was done and where>', followUps: ['<work you found that is outside this piece>'] } : {
       task: t.id, status: 'DONE', summary: '<two or three sentences: what it does now, and what the next pieces must know>', pr: '<its URL, https://…/pull/<number>>', head: '<its head commit, 40 characters>', branch: final ? at.branch : '<your branch>',
-      checks: [{ command: '<as run on that head>', exit: 0 }], review: { verdict: 'PASS', policy: t.policy, by: '<the agent that reviewed>', open: [] }, followUps: ['<work you found that is outside this piece>'],
+      checks: [{ command: '<as run on that head>', exit: 0 }], review: { verdict: 'PASS', policy: t.policy, by: '<the agent that reviewed>', open: [] }, followUps: ['<work you found that is outside this piece>'], ...(final ? {} : { humanChecks: ['<a step only a person can do, and what they should see>'] }),
     }, null, 2),
   }
   return readFileSync(path.join(PLUGIN, 'skills', 'conduct', file), 'utf8').replace(/\{\{([A-Z]+)\}\}/g, (all, k) => (k in facts ? facts[k] : refuse(`${file} names ${all}, which is no fact of a task`)))
@@ -1149,7 +1198,7 @@ export async function heavy(command, { slots = 2, pollMs = 2000 } = {}) {
 
 // ─────────────────────────── the command line ───────────────────────────
 const FLAGS = new Set(['json', 'mermaid', 'halted', 'lost', 'sigma', 'unchecked', 'stall', 'replan', 'owner'])
-const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'worker', 'id', 'via', 'file', 'reason', 'note', 'slots', 'per-repo'])
+const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'design', 'worker', 'id', 'via', 'file', 'reason', 'note', 'slots', 'per-repo'])
 function parse(argv) {
   const o = {}, rest = []
   for (let i = 0; i < argv.length; i++) {
@@ -1176,7 +1225,7 @@ async function main(argv) {
   const { o, rest } = parse(args)
   const p = project(o.root ?? process.cwd())
   const say = (x) => process.stdout.write(`${typeof x === 'string' ? x : JSON.stringify(x, null, 2)}\n`)
-  const read = () => JSON.parse(readFileSync(path.join(p.runs, findRun(p, o.run), 'conduct.json'), 'utf8'))
+  const read = () => readState(p, path.join(p.runs, findRun(p, o.run)))
   if (cmd === 'init') {
     if (!o.unchecked) {
       // the plan is read first: a cycle is not worth a minute of checks

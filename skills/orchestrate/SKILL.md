@@ -241,7 +241,6 @@ The `factory` skill launches this skill after the owner picks A or B on a protot
 
 - That recorded pick counts as the clear yes to execute. Do not ask again.
 - The preview still runs first and is saved.
-- The factory stops and asks only when the preview's estimate is over 1.5 times video in's (its own skill says how).
 - The pick gate (`hooks/scripts/pick-gate.mjs`) refuses a launch on a prototype's spec until that pick names its variant. A refusal names the missing pick: hand it back to the factory, which asks the pick question again.
 
 ### Execute
@@ -500,7 +499,7 @@ Video out tells the run as a video, made from its files after the recap. Make it
    - Exit 0: go on.
    - Exit 1: the narration changed more than the words, or a slot is over its length. Send the narrator again, once, with the paths it printed in the header.
    - Exit 2: `reel.json` is missing or not JSON. Treat it like a refusal: send the narrator again, once, with the message it printed in the header.
-   - A second exit 1 or 2 stops video out. Report why: the paths, or the message.
+   - A second exit 1 or 2 never stops video out. Write it with plain words, taken from the files: `node <plugin root>/tools/reel/reel.mjs narrated --plain <dir>/skeleton.json <dir>/reel.json`. Go on, and report why: the paths, or the message.
 4. Run `node <plugin root>/tools/reel/reel.mjs render <dir>/reel.json <dir>/video-out.mp4` in the background.
    - It takes minutes. It first waits while a lock file named in `REEL_WAIT_LOCKS` exists.
    - Without Kitten (grimoire-voice's `/talk setup`), it renders silent, with captions.

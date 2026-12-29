@@ -234,11 +234,17 @@ const landedOf = (runDir) => {
   return readFileSync(file, 'utf8').split('\n').filter(Boolean).flatMap((l) => { try { const r = JSON.parse(l); return r && r.id ? [{ id: r.id, repo: text(r.repo), headSha: text(r.headSha), ...(r.replan === true ? { replan: true } : {}) }] : [] } catch { return [] } })
 }
 
+/** Built by conversations (scripts/conduct.mjs): its work lands in the project's branch, and is checked there. */
+const conducted = (result) => isObj(result) && result.engine === 'conduct'
+const CONDUCTED_WORK = ['inputs', 'done', 'blocked', 'deferred', 'claimedElsewhere', 'advisoryNotes', 'followUps', 'humanChecks']
 /** The batch the run folder holds now: one hash of what it returned and what landed, not of how the files are written. */
 export function batchOf(runDir) {
   const file = join(runDir, 'result.json')
   if (!existsSync(file)) refuse(`the run folder has no result.json: save the run's result first (${file})`)
-  return sha(`${canonical(readJson(file, 'the run\'s result'))}\n${landedOf(runDir).map(canonical).join('\n')}`)
+  const result = readJson(file, 'the run\'s result')
+  // a conducted run is checked before its final pull requests: what they add to the result is no new work
+  const work = conducted(result) ? Object.fromEntries(CONDUCTED_WORK.map((k) => [k, result[k]])) : result
+  return sha(`${canonical(work)}\n${landedOf(runDir).map(canonical).join('\n')}`)
 }
 
 // A launch that stopped on one of these with nothing landed, and no task that failed on its own, tried
@@ -265,7 +271,7 @@ function readRun(runDir, root) {
   // a launch that returned what the one before it did is another one all the same: its result was saved after that one's check
   const last = ledger.batches[ledger.batches.length - 1]
   const entry = { of, at: new Date().toISOString(), ...(isIdle(result) ? { idle: true } : {}), open: null }
-  if (!last || (last.open !== null && (last.of !== of || mtime(join(runDir, 'result.json')) > last.saved))) ledger.batches.push(entry)
+  if (!last || (last.open !== null && (last.of !== of || (!conducted(result) && mtime(join(runDir, 'result.json')) > last.saved)))) ledger.batches.push(entry)
   else if (last.of !== of) ledger.batches[ledger.batches.length - 1] = entry // never checked: it was saved again
   const at = ledger.batches.length - 1
   const batch = Math.max(1, ledger.batches.filter((b) => !b.idle).length)
@@ -431,11 +437,12 @@ export function judge({ result, landed, issues, prs, judged, items, ledger, at, 
   for (const x of list(result.blocked)) reasons.set(idOf(x.id), ['build', `it never ran: it waits for ${list(x.dependsOn).join(', ') || 'another issue'}`])
   for (const x of list(result.deferred)) reasons.set(idOf(x.id), x.person ? ['close', 'only a person\'s steps are left in it'] : ['build', `the run put it off: ${line(x.reason, 200) || 'no reason given'}`])
   for (const x of list(result.claimedElsewhere)) reasons.set(idOf(x.id), ['owner', `someone else has started it (${line(x.by, 60)})`])
-  const ungated = new Set(list(result.ungatedRepos))
+  const ungated = new Set(conducted(result) ? [] : list(result.ungatedRepos)) // its final pull requests wait for this very check
+  const inBranch = new Set(conducted(result) ? landed.map((l) => idOf(l.id)) : [])
   const built = new Map(landed.map((l) => [idOf(l.id), l.repo]))
   const ready = Object.entries(ledger.ready).flatMap(([repo, of]) => list(of).map((x) => ({ repo, ...x, now: prs.find((p) => (x.pr ? sameUrl(p.pr, x.pr) : p.repo === repo)) })))
-  const held = (id) => ready.some((r) => list(r.ids).includes(id))
-  const carried = (id) => ready.some((r) => r.now.state !== 'closed' && list(r.ids).includes(id)) // held by one that nobody closed
+  const held = (id) => ready.some((r) => list(r.ids).includes(id)) || inBranch.has(id)
+  const carried = (id) => (inBranch.has(id) && !ready.some((r) => list(r.ids).includes(id))) || ready.some((r) => r.now.state !== 'closed' && list(r.ids).includes(id)) // held by one that nobody closed
   const waiting = []
   const human = []
   /** Built: done in the tracker, or in a ready pull request. Cancelled is closed, and builds nothing. */
@@ -613,6 +620,17 @@ export function doneVerdict(runDir, root = '.') {
   }
 }
 
+/** May video out be made? The run is done, and one built by conversations has ended, its final pull requests with it: { ok, why }. */
+export function videoVerdict(runDir, root = '.') {
+  const said = doneVerdict(runDir, root)
+  if (!said.ok) return said
+  try {
+    const run = JSON.parse(readFileSync(join(runDir, 'run.json'), 'utf8'))
+    if (run.engine === 'conduct' && run.status !== 'drained') return { ok: false, why: `the run is ${line(run.status, 20) || 'not ended'}: its final pull requests come first (conduct.mjs next)` }
+  } catch { /* the loop's run folder may have none */ }
+  return said
+}
+
 function readIssues(runDir, since) {
   const file = join(runDir, 'done', 'issues.json')
   const raw = readJson(file, 'the project\'s issues')
@@ -719,7 +737,7 @@ function filed(o) {
   if (point && ['halt', 'unlink', 'close', 'wait'].includes(point.next)) refuse(`no issue settles ${key}: do what the check says of it`)
   const state = statesNow(o.runDir)(issue)
   if (['done', 'canceled'].includes(state)) refuse(`${issue} is already ${state === 'done' ? 'done' : 'cancelled'}, so it cannot hold a point that is open now: file another one`)
-  if (Object.values(ledger.ready).some((of) => list(of).some((x) => list(x.ids).includes(idOf(issue))))) refuse(`${issue} is already built, so it cannot hold a point that is open now: file another one`)
+  if ((conducted(run.result) && run.landed.some((l) => idOf(l.id) === idOf(issue))) || Object.values(ledger.ready).some((of) => list(of).some((x) => list(x.ids).includes(idOf(issue))))) refuse(`${issue} is already built, so it cannot hold a point that is open now: file another one`)
   ledger.filed[point ? point.track : key] = { issue, at, ...(point && point.asked ? { took: true } : {}) }
   run.save()
   console.log(`done: ${key} is ${issue}`)

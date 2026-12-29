@@ -4650,7 +4650,7 @@ const DONE_SCRIPT = fileURLToPath(new URL('../../scripts/done.mjs', import.meta.
 async function notDone(runDir, root, script = DONE_SCRIPT) {
   const done = (await import(pathToFileURL(script).href))
   if (!done.factoryRun(runDir, root)) return null
-  const { ok, why } = done.doneVerdict(runDir, root)
+  const { ok, why } = done.videoVerdict(runDir, root)
   return ok ? null : (why ?? 'its check gave no reason')
 }
 
@@ -8330,6 +8330,8 @@ async function filmMain(argv, deps) {
 // The brief's word limits hold here too (narrate.md): a `say` of at most 35 words, a `heading` of 8
 // and a `label` of 3; one word more is refused with its path, as a narration change is.
 // The storyboard must then hold as a reel (a word left empty is refused there).
+// `--plain` writes the storyboard itself, with no narrator: every empty word is filled from the scene's
+// own data and its chapter's title, so a narrator that fails twice never costs the owner their video.
 // Exit 0 when it holds, 1 when it is refused (each path on stderr), 2 on a bad call or a file that
 // does not read as JSON.
 
@@ -8443,10 +8445,61 @@ function narratedChanges(skeleton, narrated) {
   return [...paths, ...checkReel(narrated).problems]
 }
 
-const NARRATED_USAGE = 'reel narrated <skeleton.json> <reel.json>'
+/** What a scene shows, as texts a voice can read: its rows, items, steps, points or decision. */
+function shownIn(scene) {
+  const list = (v) => (Array.isArray(v) ? v : [])
+  const str = (v) => (typeof v === 'string' ? v.trim() : '')
+  if (scene.kind === 'decision') return [str(scene.question), str(scene.choice), ...list(scene.why).map(str)]
+  if (scene.kind === 'stats') return list(scene.items).map((i) => (isPlain(i) ? [str(i.value), str(i.unit), str(i.label)].filter(Boolean).join(' ') : ''))
+  if (scene.kind === 'stills' || scene.kind === 'compare') return [scene.a, scene.b].map((x) => (isPlain(x) ? str(x.label) : ''))
+  return [scene.rows, scene.items, scene.steps, scene.points, scene.notes].flatMap(list).map((x) => (isPlain(x) ? str(x.text) || str(x.title) || [str(x.label), typeof x.value === 'number' ? String(x.value) : ''].filter(Boolean).join(' ') : str(x)))
+}
+
+/** The first `most` words of a text, as wordCount counts them. */
+function firstWords(text, most) {
+  let out = ''
+  for (const part of text.trim().split(/(?<=\s)/)) {
+    if (wordCount(out + part) > most) break
+    out += part
+  }
+  return out.trim().replace(/[\s,;:·–—-]+$/, '')
+}
+
+/**
+ * The storyboard with no narrator: each empty word filled from the scene's own data and its chapter's
+ * title. It invents nothing, and it always holds.
+ */
+function plainStoryboard(skeleton) {
+  const reel = structuredClone(skeleton)
+  if (!isPlain(reel) || !Array.isArray(reel.chapters)) return reel
+  for (const chapter of reel.chapters) {
+    if (!isPlain(chapter) || !Array.isArray(chapter.scenes)) continue
+    const title = typeof chapter.title === 'string' && chapter.title.trim() ? chapter.title.trim() : 'This chapter'
+    for (const scene of chapter.scenes) {
+      if (!isPlain(scene)) continue
+      if (scene.sub === '') delete scene.sub
+      if (scene.heading === '') scene.heading = firstWords(title, WORD_LIMITS.heading.most) || 'This chapter'
+      if (scene.label === '') scene.label = firstWords(title, WORD_LIMITS.label.most) || 'Chapter'
+      if (scene.say !== '') continue
+      // whole texts only, as long as they fit: a sentence cut in two says nothing
+      let say = `${firstWords(title, 12).replace(/[.!?]+$/, '')}.`
+      for (const text of shownIn(scene).filter(Boolean)) {
+        const more = `${say} ${text.replace(/[.!?…]+$/, '')}.`
+        if (wordCount(more) > WORD_LIMITS.say.most) break
+        say = more
+      }
+      scene.say = say
+    }
+  }
+  return reel
+}
+
+const NARRATED_USAGE = 'reel narrated [--plain] <skeleton.json> <reel.json>'
 
 /** `reel narrated <skeleton> <reel>`. Resolves to the exit code. */
-function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+function narratedMain(args, { log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+  const plain = args.includes('--plain')
+  const argv = args.filter((a) => a !== '--plain')
   if (argv.length !== 2) {
     log(`reel: narrated takes the skeleton and the narrated storyboard\nusage: ${NARRATED_USAGE}`)
     return 2
@@ -8460,6 +8513,7 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
     }
   }
   const skeleton = read(argv[0])
+  if (plain && skeleton !== undefined) writeFileSync(argv[1], `${JSON.stringify(plainStoryboard(skeleton), null, 2)}\n`)
   const narrated = skeleton === undefined ? undefined : read(argv[1])
   if (skeleton === undefined || narrated === undefined) return 2
   const changes = narratedChanges(skeleton, narrated)
@@ -8467,7 +8521,7 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
     log(`reel: ${argv[1]} is refused: ${changes.length} change${changes.length === 1 ? '' : 's'} outside the words, or a storyboard that does not hold:\n${changes.map((c) => `  ${c}`).join('\n')}`)
     return 1
   }
-  console.log(`reel: ${argv[1]} holds: only the words changed`)
+  console.log(plain ? `reel: ${argv[1]} is written with plain words, taken from the files` : `reel: ${argv[1]} holds: only the words changed`)
   return 0
 }
 
@@ -10002,4 +10056,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 9a8afa0a9c537730d6e78a8f7d85fff4c32eae9cf9df407abb264736a0edcf71 · body 406716c68cedddaaf5eeea6148164568fc3aef46bdda3d572039988de1bde82b · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 5814ce30a23ab5713262b1d4358a771f21c24fb0a03d83f1bd861bec253f8594 · body b410f0271312787b25ad02bdb8e63ec7df9741c36e3758657c1bb1514813d8a4 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

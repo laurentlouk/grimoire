@@ -1,6 +1,6 @@
 # The factory is done when everything is done
 
-Date: 2026-12-16. Version: 0.130.0. Delta: `docs/specs/2026-12-16-factory-done.delta.json`.
+Date: 2026-12-16, revised 2026-12-29 for `conduct`. Version: 0.137.0. Delta: `docs/specs/2026-12-16-factory-done.delta.json`.
 
 ## Problem
 
@@ -54,6 +54,12 @@ The video was then made on the run as it stood.
 | D21 | An issue is cancelled on the owner's word only. It closes nothing it was filed for, a person's test included | Counting it as built |
 | D22 | "I will do it" counts only when it is recorded after the check gave the point to the owner. An old point beside new work was not given to them | Reading it from a person's issue filed for a stuck point: one filed there by mistake hid work nobody had taken on |
 | D23 | A list of issues or of pull requests that leaves out one the run knows is refused. The run names the tasks a replan wrote (`invented`), which no tracker has | Reading what is there: a list cut at its first page hides the rest |
+| D24 | In a run led by `conduct`, the check comes before the final pull requests: `next` says `check`, and nothing else starts. What is missing is added to the same run | Checking after the run, as with the loop: the project's branch is closed by then, and half a feature may be on the base |
+| D25 | Every repository of such a run has a branch of the project, a single task's too | Letting it go straight to the base: a part of the feature would ship before the rest |
+| D26 | For a conducted run, a batch is known by its work alone. The final pull requests are no new batch, and video out asks that the run has ended | A second judge after the final pull requests: they add no work, and their own review is strict |
+| D27 | A narrator refused twice is replaced by words taken from the files (`reel narrated --plain`) | Stopping the video: the owner decides on it |
+| D28 | `factory.mjs next` reads the files, and names the one step left. A video counts when its file is whole and newer than what it tells | The conversation's memory: the end of a run reads like the end |
+| D29 | The owner may take it unfinished, in their own words. It holds for what had landed, and the video says so | No way out: a point that cannot be closed would hold the rest for good |
 
 ## Slices
 

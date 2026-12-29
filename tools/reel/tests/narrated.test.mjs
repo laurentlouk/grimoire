@@ -131,7 +131,7 @@ test('a bad call exits 2', async () => {
   const broken = path.join(path.dirname(skeleton), 'broken.json')
   writeFileSync(broken, '{ not json')
   const cases = [
-    [['narrated', skeleton], /narrated takes the skeleton and the narrated storyboard\nusage: reel narrated <skeleton\.json> <reel\.json>/],
+    [['narrated', skeleton], /narrated takes the skeleton and the narrated storyboard\nusage: reel narrated \[--plain\] <skeleton\.json> <reel\.json>/],
     [['narrated', skeleton, path.join(path.dirname(skeleton), 'nope.json')], /nope\.json: no such file/],
     [['narrated', skeleton, broken], /broken\.json: does not read as JSON/],
   ]
@@ -140,4 +140,43 @@ test('a bad call exits 2', async () => {
     assert.equal(r.code, 2, args.join(' '))
     assert.match(r.stderr, message)
   }
+})
+
+test('--plain: a video needs no narrator. Every empty word comes from the scene, within the limits, and nothing else changes', async () => {
+  const { root, skeleton } = await skeletonFile()
+  const file = path.join(path.dirname(skeleton), 'plain.json')
+  const r = await runCli(['narrated', '--plain', skeleton, file], process.env)
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /plain\.json is written with plain words/)
+  assert.equal((await runCli(['narrated', skeleton, file], process.env)).code, 0, 'it holds as a narrator\'s does')
+  const said = JSON.parse(readFileSync(file, 'utf8')).chapters.flatMap((c) => c.scenes.map((x) => [c.title, x]))
+  for (const [title, x] of said) {
+    for (const key of WORDS) assert.notEqual(x[key], '', `${x.id}.${key}`)
+    if (x.say !== undefined) assert.ok(x.say.startsWith(title.split(' ')[0]), `${x.id}: ${x.say}`)
+  }
+  const stats = said.find(([, x]) => x.kind === 'stats')[1]
+  assert.ok(stats.say.includes(`${stats.items[0].value} ${stats.items[0].label}`), stats.say)
+  assert.equal((await runCli(['narrated', '--plain', path.join(root, 'none.json'), file], process.env)).code, 2)
+})
+
+test('--plain holds on every kind of scene, a text too long for a line left out whole', async () => {
+  const long = Array.from({ length: 40 }, (_, i) => `w${i}`).join(' ')
+  const base = { persona: 'team', say: '' }
+  const scenes = [
+    { kind: 'title', id: 't', ...base, tab: 'Video in', heading: '', sub: '' },
+    { kind: 'decision', id: 'd', ...base, label: '', question: 'Which store?', choice: 'One table', why: [long] },
+    { kind: 'status', id: 's', ...base, label: '', heading: '', rows: [{ mark: 'done', text: 'Cards are sold.' }, { mark: 'stop', text: long }] },
+    { kind: 'ask', id: 'a', ...base, heading: '', items: ['Pick A, B or neither'] },
+  ]
+  const skeleton = JSON.parse(readFileSync((await skeletonFile()).skeleton, 'utf8'))
+  const persona = skeleton.chapters[0].scenes[0].persona
+  const at = path.join(temp('plain'), 'skeleton.json')
+  writeFileSync(at, JSON.stringify({ ...skeleton, chapters: [{ id: 'c', title: 'What you get, in ten words or in a few more than that', scenes: scenes.map((x) => ({ ...x, persona })) }] }))
+  const file = at.replace('skeleton', 'reel')
+  const r = await runCli(['narrated', '--plain', at, file], process.env)
+  assert.equal(r.code, 0, r.stderr)
+  const got = JSON.parse(readFileSync(file, 'utf8')).chapters[0].scenes
+  assert.equal(got[1].say, 'What you get, in ten words or in a few more than. Which store. One table.')
+  assert.equal(got[2].say, 'What you get, in ten words or in a few more than. Cards are sold.')
+  assert.equal(got[0].sub, undefined)
 })
