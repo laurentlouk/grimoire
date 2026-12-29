@@ -754,40 +754,60 @@ function putIn(p, s, read) {
 /** What the conductor does with a part put aside by a report: it is no question for the owner. */
 const SETTLE = (id) => `Read the issue and what was built, then \`drop ${id} --reason "<why>"\`, or \`retry ${id} --note "<why>"\` to have it built`
 const sameTitle = (a, b) => flat(a).toLowerCase() === flat(b).toLowerCase()
-/** A declared entry as a path: one with a wildcard up to it, any other as it is written, `[id]` and `(tabs)` too. */
-const pathOf = (entry) => (/[*?]/.test(entry) ? footprint(entry) : entry.replace(/`/g, '').split(/ [—-] |\s\(/)[0].trim().replace(/^\.\//, '').replace(/\/$/, '')).toLowerCase()
+/**
+ * The path a declared entry surely covers, or null when it is not sure: the owner's yes goes no further than
+ * what they could read. A whole folder (`src/orders/**`), a path as it is, a file with a note after it.
+ */
+function covers(entry) {
+  const e = entry.replace(/`/g, '').trim().replace(/^\.\//, ''), folder = /^(?:(.*)\/)?\*\*?(?:\/\*)?$/.exec(e)
+  if (folder) return /[*?]/.test(folder[1] ?? '') ? null : folder[1] ?? ''
+  if (/[*?]/.test(e)) return null
+  const noted = /^(.*?\.\w+)(?: [—-] |\s\().*$/.exec(e) // `src/a.ts (new)`: a file, then a note
+  return (noted ? noted[1] : e).replace(/\/$/, '')
+}
 /**
  * What is left of an issue that goes out in several small pull requests: one task per part, one after the
  * other, in the repository and the slice of the first. What waits for the issue waits for them (needs).
  *
  * A report only adds: each part it names goes to the end of the row, after all that is left. One whose
- * title is there already, in whatever state, is that one, and nothing about it changes. A part it says is
- * not needed any more, by its id, is put aside for the conductor to settle. So no report can lose a part,
- * change one, start one early or have one built twice. → { added, there, aside, doubt }.
+ * title is there already, in whatever state, is that one, and nothing about it changes: under other files it
+ * is other work, and is sent back for a title of its own. A part it says is not needed any more, by its id,
+ * is put aside for the conductor to settle. So no report can lose a part, change one or start one early, and
+ * one that may be there under another name is said. → { added, there, aside, doubt, near, kept }.
  */
 function addParts(p, s, t, parts = [], notNeeded = []) {
   const issue = issueOf(t), all = [s.tasks[issue] ?? t, ...partsOf(s.tasks, issue)].filter((x, i, l) => l.indexOf(x) === i)
   for (const id of notNeeded) if (!all.some((x) => x.id === id && x.issue)) refuse(`notNeeded: ${id} is no part of ${issue}`)
   const aside = all.filter((x) => notNeeded.includes(x.id) && x.state === 'waiting')
   for (const x of aside) Object.assign(x, { state: 'stopped', aside: true, replan: false, held: `${t.id} says it is not needed any more` })
-  const there = [], added = [], doubt = []
+  // one that is not waiting stays as it is, and the conductor hears what was said of it
+  const kept = all.filter((x) => notNeeded.includes(x.id) && !aside.includes(x)).map((x) => x.id)
+  const there = [], added = [], doubt = [], near = [], known = [...all]
+  const shares = (x, files) => x.files.some((f) => files.some((g) => f.toLowerCase() === g.toLowerCase()))
   let n = 2
   for (const y of parts) {
     const x = all.find((z) => sameTitle(z.title, y.title))
-    if (x) { there.push(x.id); continue }
+    if (x) {
+      if ((y.files ?? []).some((f) => !x.files.includes(f))) refuse(`parts: ${x.id} is "${x.title}" already, ${x.state}, on ${x.files.join(', ') || 'no file declared'}. On ${y.files.join(', ')} it is other work: give it a title of its own`)
+      there.push(x.id)
+      continue
+    }
     while (own(s.tasks, `${issue}.${n}`)) n++
     const id = `${issue}.${n}`, before = [...all.filter((z) => !over(z) && z.id !== t.id && (!z.held || z.aside)).map((z) => z.id), ...added]
     // the files of one that a person left out or put aside: other work, or that one again under another name
-    const like = all.find((z) => (z.state === 'dropped' || (z.held && !z.aside)) && z.files.some((f) => (y.files ?? []).some((g) => pathOf(f) === pathOf(g))))
+    const like = all.find((z) => (z.state === 'dropped' || (z.held && !z.aside)) && shares(z, y.files ?? []))
     s.tasks[id] = { ...fresh(readTask({ id, title: y.title, repo: t.repo, slice: t.slice, files: y.files ?? [], blockedBy: [t.id, ...before], ...(t.uses ? { uses: t.uses } : {}) }, `parts: ${id}`)), issue, from: t.id, left: y.note ? mask(flat(y.note)) : null }
     if (like) { Object.assign(s.tasks[id], { state: 'stopped', aside: true, held: `it touches the files of ${like.id} (${like.title}), which was ${like.state === 'dropped' ? 'left out' : 'put aside'}` }); doubt.push(id) }
+    else for (const z of known) if (z.id !== t.id && z.state !== 'dropped' && shares(z, y.files ?? [])) near.push([id, z.id])
     added.push(id)
+    known.push(s.tasks[id])
   }
   putIn(p, s, [])
   // the owner's yes was to the issue: a part that goes outside its files, or names none, is asked for
-  const files = (s.tasks[issue] ?? t).files.map(pathOf), inside = (f) => files.some((y) => y === '' || f === y || f.startsWith(`${y}/`))
-  if (added.some((x) => !s.tasks[x].files.length || !s.tasks[x].files.map(pathOf).every(inside))) forgetApprovals(s, added.map((x) => s.tasks[x]))
-  return { added, there, aside: aside.map((x) => x.id), doubt }
+  // a part's own files are read as they are written, to the letter: nothing in them is a note
+  const files = (s.tasks[issue] ?? t).files.map(covers).filter((y) => y !== null), inside = (f) => files.some((y) => y === '' || f === y || f.startsWith(`${y}/`))
+  if (added.some((x) => !s.tasks[x].files.length || !s.tasks[x].files.every(inside))) forgetApprovals(s, added.map((x) => s.tasks[x]))
+  return { added, there, aside: aside.map((x) => x.id), doubt, near, kept }
 }
 
 /** A changed plan is not the one the owner said yes to: outside factory mode it is asked again. */
@@ -904,12 +924,12 @@ export const commands = {
       // a yes to merge was for what was reported before
       s.approvals = s.approvals.filter((a) => a !== `land:${id}`)
       Object.assign(t, { state: 'reported', policy, report: { ...r, files }, pr: r.pr, known: r.pr, branch: r.branch, why: null, byPerson: null })
-      const { added: parts, there, aside, doubt } = r.parts || r.notNeeded ? addParts(p, s, t, r.parts, r.notNeeded) : { added: [], there: [], aside: [], doubt: [] }
+      const { added: parts, there, aside, doubt, near, kept } = r.parts || r.notNeeded ? addParts(p, s, t, r.parts, r.notNeeded) : { added: [], there: [], aside: [], doubt: [], near: [], kept: [] }
       if (aside.length + doubt.length) emit({ type: 'claim', action: `put aside ${[...aside, ...doubt].join(', ')}`, by: 'conductor' })
       if (parts.length) emit({ type: 'replan', n: 1, decision: 'ADD', reason: `${parts.join(', ')}: what is left of ${t.issue ?? id}`, requeued: parts.length })
       emit({ type: 'review', task: id, stage: 'quality', persona: r.review.by, verdict: 'PASS', gating: 0, polish: 0, round: t.tries })
       if (intoBase(s, t)) { emit({ type: 'ship', repo: t.repo, pushed: true, head: r.head, prUrl: r.pr, draft: false }); emit({ type: 'gate', repo: t.repo, status: 'DONE', applies: true, prUrl: r.pr }) }
-      return `${id} is reported: ${r.pr} at ${r.head.slice(0, 7)}, for ${merger(s, t) === 'owner' ? 'a person' : 'you'} to merge into ${landsIn(s, t)}${parts.length ? `. The issue goes on in ${parts.map((x) => `${x} (${s.tasks[x].title})`).join(', ')}` : ''}${there.length ? `. In the plan already, and left as they are: ${there.map((x) => `${x} (${s.tasks[x].title}, ${s.tasks[x].state})`).join(', ')}` : ''}${[...aside, ...doubt].map((x) => `. ${x} (${s.tasks[x].title}) is put aside: ${s.tasks[x].held}. ${SETTLE(x)}`).join('')}${news}`
+      return `${id} is reported: ${r.pr} at ${r.head.slice(0, 7)}, for ${merger(s, t) === 'owner' ? 'a person' : 'you'} to merge into ${landsIn(s, t)}${parts.length ? `. The issue goes on in ${parts.map((x) => `${x} (${s.tasks[x].title})`).join(', ')}` : ''}${there.length ? `. In the plan already, and left as they are: ${there.map((x) => `${x} (${s.tasks[x].title}, ${s.tasks[x].state})`).join(', ')}` : ''}${[...aside, ...doubt].map((x) => `. ${x} (${s.tasks[x].title}) is put aside: ${s.tasks[x].held}. ${SETTLE(x)}`).join('')}${near.map(([x, z]) => `. ${x} (${s.tasks[x].title}) touches the files of ${z} (${s.tasks[z].title}, ${s.tasks[z].state}): when it is the same work under another name, \`drop\` one`).join('')}${kept.map((x) => `. It says that ${x} (${s.tasks[x].title}) is not needed any more: it is ${s.tasks[x].held ? `put aside already (${s.tasks[x].held})` : s.tasks[x].state}, and stays so`).join('')}${news}`
     }, (s) => {
       isOpen(s)
       const t = taskOf(s, id)

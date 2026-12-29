@@ -66,7 +66,7 @@ console.log('whatever happens to an issue in parts')
       const others = all.filter((o) => (o.issue ?? o.id) === issue), gone = !t.final && mine.length && rnd(3) === 0 ? [pick(mine).id] : []
       if (gone.length) count('not needed')
       // new ones, and any that is there: itself, one that is merged, one left out, one still to come, in other letters
-      const fresh = Array.from({ length: rnd(3) }, (_, i) => ({ title: `part ${k}.${i}`, files: [`p${k}-${i}.ts`] })), again = others.filter(() => rnd(3) === 0).map((o) => ({ title: o.title.toUpperCase(), files: rnd(2) ? o.files : ['other.ts'] }))
+      const fresh = Array.from({ length: rnd(3) }, (_, i) => ({ title: `part ${k}.${i}`, files: [`p${k}-${i}.ts`] })), again = others.filter(() => rnd(3) === 0).map((o) => ({ title: o.title.toUpperCase(), ...(rnd(2) ? { files: o.files } : {}) }))
       const renamed = others.filter((o) => o.issue && rnd(6) === 0).map((o) => ({ title: `${o.title} renamed ${k}`, files: o.files }))
       const parts = !t.final && k < 40 && rnd(3) === 0 ? [...again, ...fresh, ...renamed] : null
       if (parts) { count('split'); if (mine.length) count('split again'); if (again.length) count('listed again'); if (renamed.length) count('renamed'); for (const y of [...fresh, ...renamed]) told.set(`${issue} / ${y.title}`, 1) }
@@ -83,7 +83,7 @@ console.log('whatever happens to an issue in parts')
       }
     }
   }
-  eq(wrong.slice(0, 3), [], `it is never stuck, never early, and no part is ever lost, changed or built twice (${Object.entries(did).map(([k, v]) => `${v} ${k}`).join(', ')})`)
+  eq(wrong.slice(0, 3), [], `it is never stuck, never early, and no part is ever lost, changed or listed twice (${Object.entries(did).map(([k, v]) => `${v} ${k}`).join(', ')})`)
   eq(['yes', 'taken up again', 'left out', 'planned another way', 'put aside', 'failed', 'split', 'split again', 'sent back', 'added', 'put before a part', 'not needed', 'settled: built', 'settled: dropped', 'listed again', 'renamed'].filter((k) => !(did[k] > 2)), [], 'and each of those really happened')
 }
 

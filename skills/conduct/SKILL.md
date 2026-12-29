@@ -163,6 +163,7 @@ A conversation that ends its turn wakes you with its last words. Its report is a
 | What came back | Do |
 | --- | --- |
 | `NEEDS_OWNER` | Look for the answer in the design and the code first. When it is there, `answer` the task and send it. Otherwise ask the owner, with what the conversation recommends. |
+| `BLOCKED`, because another piece built it already | Check that it is there, then `drop` it. |
 | `BLOCKED` | `report` records it as a failed try. Read why before you give it out again: a cause outside the task is fixed first. |
 | a conversation that is gone, or answers nothing | `conduct.mjs fail <task> --reason "<what you saw>" --lost`. Check its branch: the next one goes on from it. |
 | nothing for a long time | Look (`list_events`). A conversation that waits for the owner's approval is the owner's to unblock: say which one. |

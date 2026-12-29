@@ -436,8 +436,9 @@ console.log('a big issue in small pull requests')
   const redo = p.run('brief', 'SHOP-1').out
   has(redo, '- SHOP-1.2, Orders index: to come, `src/orders/index.ts`', 'a second try is told what is in the plan')
   has(redo, 'Put in `parts` only what none of them holds', 'and what to say of it')
-  p.report('SHOP-1', 1, { parts: [{ title: 'orders  INDEX', files: ['other.ts'] }] })
-  eq([at('SHOP-1.2').files, at('SHOP-1.3').state], [index.files, 'waiting'], 'a shorter list, or other files, change nothing of what is there')
+  has(p.report('SHOP-1', 1, { parts: [{ title: 'orders  INDEX', files: ['other.ts'] }] }).err, 'SHOP-1.2 is "Orders index" already, waiting, on src/orders/index.ts. On other.ts it is other work', 'other work under a title that is taken is sent back, never dropped')
+  p.report('SHOP-1', 1, { parts: [{ title: 'orders  INDEX' }] })
+  eq([at('SHOP-1.2').files, at('SHOP-1.3').state], [index.files, 'waiting'], 'a shorter list changes nothing of what is there')
   has(p.report('SHOP-1', 1, { notNeeded: ['SHOP-2'] }).err, 'SHOP-2 is no part of SHOP-1', 'only a part of the issue can be said to be needless')
   has(p.report('SHOP-1', 1, { notNeeded: ['SHOP-1.3'] }).out, 'SHOP-1.3 (Orders history) is put aside: SHOP-1 says it is not needed any more. Read the issue', 'one it needs no more is put aside, by its number')
   eq([p.next().settle.map((x) => x.task), p.next().ask, waits('SHOP-2').includes('SHOP-1.3')], [['SHOP-1.3'], [], true], "it is the conductor's to settle, not the owner's, and nothing goes past it meanwhile")
@@ -460,12 +461,14 @@ console.log('a big issue in small pull requests')
   p.begin('SHOP-1.2', 'w')
   const more = p.report('SHOP-1.2', 2, { parts: [index, { title: 'The orders history', files: history.files }, { title: 'Page', files: ['app/(tabs)/[id]/My Screen (v2).tsx'] }] }).out
   has(more, 'left as they are: SHOP-1.2 (Orders index, reported)', 'a part that lists itself is not built twice')
+  has(more, 'SHOP-1.4 (The orders history) touches the files of SHOP-1.3 (Orders history, waiting): when it is the same work under another name, `drop` one', 'and one that may be there under another name is said')
+  has(p.report('SHOP-1.2', 2, { notNeeded: ['SHOP-1.2'] }).out, 'It says that SHOP-1.2 (Orders index) is not needed any more: it is reported, and stays so', 'what is not put aside is said too')
   eq([at('SHOP-1.4').blockedBy, at('SHOP-1.5').blockedBy, at('SHOP-1.3').blockedBy], [['SHOP-1.2', 'SHOP-1.3'], ['SHOP-1.2', 'SHOP-1.3', 'SHOP-1.4'], ['SHOP-1.2', 'Z']], 'a new one goes to the end of the row, after what the others need')
   p.merged(2, 'SHOP-1.2'); p.run('land', 'SHOP-1.2')
   has(p.run('drop', 'SHOP-1.3', '--reason', 'not now').out, 'SHOP-2, SHOP-1.4, SHOP-1.5, SHOP-8 no longer wait for it'.replace('SHOP-2, SHOP-1.4, SHOP-1.5, SHOP-8', Object.keys(p.state().tasks).filter((x) => ['SHOP-2', 'SHOP-1.4', 'SHOP-1.5', 'SHOP-8'].includes(x)).join(', ')), 'a part left out says whom that sets free') // in the order of the plan
   eq(at('SHOP-1.4').blockedBy, ['SHOP-1.2', 'Z'], 'the next one follows what it followed')
   p.build('Z', 9); p.begin('SHOP-1.4', 'w')
-  const back = p.report('SHOP-1.4', 4, { parts: [{ title: 'ORDERS history', files: ['x.ts'] }, { title: 'History, at last', files: history.files }] }).out
+  const back = p.report('SHOP-1.4', 4, { parts: [{ title: 'ORDERS history' }, { title: 'History, at last', files: history.files }] }).out
   has(back, 'left as they are: SHOP-1.3 (Orders history, dropped)', 'what was left out does not come back')
   has(back, 'SHOP-1.6 (History, at last) is put aside: it touches the files of SHOP-1.3 (Orders history), which was left out', 'nor under another name, unless the conductor says so')
   has(p.report('SHOP-9', 4).err, 'not running', 'nothing else has moved')
@@ -474,9 +477,12 @@ console.log('a big issue in small pull requests')
   let nth = 0
   const asked = (files) => { yes.report('SHOP-1', 1, { parts: [{ title: `More ${++nth}`, ...(files ? { files } : {}) }] }); return yes.next().ask.map((x) => x.target) }
   eq(asked(['src/Orders/Table.ts']), [], "a part inside the issue's files needs no other yes")
-  eq(asked(['src/ledger/pay.ts']), ['plan'], 'one that goes outside them does')
-  yes.run('approve', 'plan')
+  for (const f of ['src/ledger/pay.ts', 'src/Orders (admin)/pay.ts', 'src/orders/pay.ts', 'src/Orders — also src/ledger/pay.ts']) { eq(asked([f]), ['plan'], `one that goes outside them does: ${f}`); yes.run('approve', 'plan') }
   eq(asked(null), ['plan'], 'and so does one that names none')
+  for (const [entry, f, sure] of [['src/orders', 'src/orders (admin)/pay.ts', false], ['src/orders', 'src/orders/pay.ts', true], ['a.ts (new)', 'a.ts', true], ['src/orders (admin)', 'src/orders/pay.ts', false], ['src/ord*', 'src/pay.ts', false], ['**', 'any/thing.ts', true]]) {
+    const q = shop([{ ...TASKS[0], files: [entry] }]); q.init(); q.run('approve', 'plan'); q.run('approve', 'slice:1'); q.begin('SHOP-1', 'w'); q.report('SHOP-1', 1, { parts: [{ title: 'More', files: [f] }] })
+    eq(q.next().ask.length === 0, sure, `a yes to ${entry} is ${sure ? 'one' : 'none'} to ${f}`)
+  }
   const taken = shop([{ id: '1', title: 'a', repo: 'api', files: ['a.ts'] }, { id: '1.2', title: 'b', repo: 'api', files: ['b.ts'] }]); taken.init('--mode', 'factory'); taken.begin('1', 'w')
   has(taken.report('1', 1, { parts: [{ title: 'c', files: ['c.ts'] }] }).out, 'goes on in 1.3 (c)', 'a number the plan uses already is passed over')
   eq(taken.report('1', 1, { parts: [{ title: 'c', files: ['c.ts'] }] }).code, 0, 'its own parts do not raise its review')

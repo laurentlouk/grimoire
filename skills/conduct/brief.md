@@ -43,7 +43,7 @@ You are one of several, and each of you can write to the others (`SendMessage`, 
 - **Model and effort:** this piece runs on `{{MODEL}}`, at `{{EFFORT}}` effort. An agent you send to write or review code runs on `opus`, at `high` effort or above. Never use Haiku, and never `low` effort: what is built here has to be checked, edge cases included.
 - **Small pull requests, each whole.** One concern, small enough to read in one go, with its tests, and nothing broken when it is merged alone. When the issue is bigger than that:
   1. Build its first part, have it reviewed, and open its pull request.
-  2. Report it, and list what is left in `parts`, in order: a title and the files of each. A list only adds, at the end of the row: a part already in the plan stays as it is.
+  2. Report it, and list what is left in `parts`, in order: a title and the files of each. A list only adds, at the end of the row: a part already in the plan stays as it is. Other work gets a title of its own, never one that is taken.
   3. Each part comes back as a piece of its own, to you when you are free. What waits for the issue waits for the last one.
   4. Keep the parts inside the files the issue names. One that goes outside them may have to wait for the owner's yes.
 - **Who builds:** {{AGENT}}, with its memory, as `launch-agent` says. An agent that did not write the code reviews it.
@@ -100,6 +100,7 @@ You are done when the work is whole. With a pull request, that means it is open 
 | `BLOCKED` | you cannot finish, whatever the reason | the reason in `summary` |
 
 - Leave out each list that has nothing in it: `parts`, `notNeeded`, `followUps`, `humanChecks`, `ownerSaid`.
+- When nothing is left to do of this piece, because another one built it, say `BLOCKED` with that and where it is. The conductor takes it out.
 - `NEEDS_OWNER` and `BLOCKED` need only `task`, `status`, `summary` and `question`. Add `branch` and `pr` when they exist, so the work is found again.
 - The conductor reads the pull request on the forge. A report that does not match it comes back.
 - Report what is true. A check that failed, or that you did not run, is never written as green.
