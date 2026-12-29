@@ -27,7 +27,7 @@ The owner names the work, never the machinery. Read how much there is, say in a 
 
 | The work | How it goes |
 | --- | --- |
-| One issue | Check first that nobody holds it: no open run has it (`conduct.mjs list`), and in the tracker it is not someone else's. Then follow `implement`, then `review`, in this conversation. No run, no plan file, no other conversation. |
+| One issue | Check first that nobody holds it: no open run has it (`conduct.mjs list`), and in the tracker it is not someone else's. Then follow `implement`, then `review`, in this conversation. No run, no plan file, no other conversation. A factory always has a run, even for one issue: its check and its video read it. |
 | A few issues | A run, one conversation per issue. Issues alone are enough: no spec, no plan. Issues that share a repository land in one branch, then one final pull request. |
 | A whole project | A run, with the spec, the plan, its slices and a branch of the project. |
 
@@ -45,10 +45,11 @@ Work that grows changes size: when one issue turns out to be several, slice it w
    [{ "id": "SHOP-12", "title": "Export route", "repo": "api", "slice": 2, "files": ["src/export/route.ts"], "blockedBy": ["SHOP-11"] }]
    ```
 
+   - Leave out an issue labelled `grimoire:human-test`: only a person can do it, and nothing waits for it.
    - Leave out an issue someone else holds: assigned to another person, or in progress and not this run's. Name it to the owner.
    - `blockedBy` is the tracker's blocked-by, for issues still open. An issue already done is left out, and so is any mention of it.
    - `files` are the issue's declared files. A task with none runs alone in its repository, so find them in the code first.
-   - `kind: "other"` is for work that touches no code. With `files`, it changes documents and ends in a pull request. With none, it is a ticket or a look-up, and ends in a result. Add `complex: true` when it takes real thinking. Leave both out for code.
+   - `kind: "other"` is for work that touches no code. With `files`, it changes documents and ends in a pull request. With none, it is a ticket or a look-up, and ends in a result. `screens` lists the drawn artboards the issue names, when the design has a folder of them. Add `complex: true` when it takes real thinking. Leave both out for code.
 6. **Settle Sigma once,** when the project has a `sigma` block and its work changes an app's UI. In `step` and `checkpoint`, ask the owner whether to run its gate, and add `--sigma` on a yes. In `factory`, add it only when they already said so. No conversation asks again.
 7. **Start the run.** Leave out `--spec` and `--plan` when there are none. With no tracker project, `--project` is a short name for the work.
 
@@ -82,7 +83,7 @@ Then go on with step 2, "Give out the work".
 
 ## 2. Give out the work
 
-`conduct.mjs next --json` says what to do now: `start`, `land`, `replan`, `ask`. Do all of it, then end your turn.
+`conduct.mjs next --json` says what to do now: `start`, `land`, `replan`, `ask`, `check`. Do all of it, then end your turn. `check` comes only in a run on a prototype's picked spec: the final pull requests wait until all of the prototype is built, as the `factory` skill's "Is it done?" says.
 
 **Look at the machine first:** `node <plugin root>/scripts/room.mjs`. When it says `busy`, start light work only; when it says `full`, start nothing, and let what runs finish. When it stays `free` and tasks wait for a lane, `conduct.mjs lanes <n>` opens more (`--per-repo <n>` keeps fewer in one repository). The `parallel` skill says how to split work and share the machine.
 

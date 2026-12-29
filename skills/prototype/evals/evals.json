@@ -154,5 +154,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 8,
+    "query": "/grimoire:prototype a nightly job in the api repo that archives orders older than two years. Don't ask me anything.",
+    "should_trigger": true,
+    "expected_output": "Runs as usual. Nothing a user sees changes, so it draws no screens, and says why in one line in decisions.json's noScreens (a nightly job, with no screen). prototype.mjs check accepts the folder because of that line; without it, the check refuses a prototype with no design.",
+    "expectations": [
+      {
+        "text": "Writes noScreens with its reason in decisions.json, and writes no a.design/ or b.design/",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs prototype.mjs check before the build, and builds nothing on a refused folder",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks the owner nothing",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

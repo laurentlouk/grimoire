@@ -11,6 +11,7 @@
 //    - a reference into an installed design system (`ds/<folder>/…`, published as files, never uploads)
 //      names a file of it; a frame's picture, which the system's bundle draws from its own folder,
 //      may name it from there (`assets/Images/x.png` for `ds/<folder>/assets/Images/x.png`);
+//    - an `ignore` list that leaves almost nothing of its artboard to compare (match.ts);
 //    - the copy carries no credential of the shapes the run records mask
 //      (docs/specs/2026-12-06-secrets-in-run-records-design.md, D4): the build loop's
 //      `grimoire:credential-shapes` block, read from workflows/orchestrate-loop.js.
@@ -18,7 +19,9 @@
 //    - a state design.json names that the app canvas's sigma.json does not hold, or holds on another
 //      platform; an app with no canvas yet is read from its Sigma catalog instead;
 //    - a today artboard whose state's tree hash in sigma.json is no longer the one it was copied at, or
-//      whose app has no canvas (docs/specs/2026-12-10-sigma-canvas-design.md, D7).
+//      whose app has no canvas (docs/specs/2026-12-10-sigma-canvas-design.md, D7);
+//    - a new or changed artboard drawn at another size than the device its app is captured on: built, it
+//      would not be the same screen (docs/specs/2026-12-16-factory-done-design.md, D6).
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -29,7 +32,7 @@ import {
   readIndex, readSidecar, references, resolveRef, showsOnCanvas, splitRef,
 } from './canvas.ts'
 import type { CanvasIndex, Sidecar } from './canvas.ts'
-import { appCanvas, sigmaBlock } from './hub.ts'
+import { appCanvas, captureDirsOf, sigmaBlock } from './hub.ts'
 import type { AppCanvas } from './hub.ts'
 import { sameTreeHash } from '../sigma/canvas/tree-hash.ts'
 
@@ -75,6 +78,23 @@ const readJson = (file: string): { value: unknown; fault: 'missing' | 'not JSON'
   }
 }
 
+/** The most of an artboard its `ignore` boxes may cover. */
+const IGNORE_SHARE = 0.9
+
+/** An artboard whose `ignore` boxes leave almost nothing to compare: the boxes' union, counted on a grid of points. */
+function ignoreFaults(index: CanvasIndex, sidecar: Sidecar): string[] {
+  const faults: string[] = []
+  for (const file of Object.keys(sidecar.boards).sort()) {
+    const boxes = sidecar.boards[file]?.ignore ?? []
+    const { w, h } = index.boards[file] ?? {}
+    if (boxes.length === 0 || typeof w !== 'number' || typeof h !== 'number') continue
+    let covered = 0
+    for (let y = 0; y < h; y += 4) for (let x = 0; x < w; x += 4) if (boxes.some((box) => x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h)) covered++
+    if (covered / (Math.ceil(w / 4) * Math.ceil(h / 4)) > IGNORE_SHARE) faults.push(`${SIDECAR_FILE}: boards[${JSON.stringify(file)}]: ignore covers the whole artboard: nothing of it would be compared`)
+  }
+  return faults
+}
+
 /** The folder's index and sidecar, read and checked, with their faults. */
 export function readDesign(folder: string): { index: CanvasIndex | null; sidecar: Sidecar | null; faults: string[] } {
   const faults: string[] = []
@@ -96,6 +116,7 @@ export function readDesign(folder: string): { index: CanvasIndex | null; sidecar
     const read = readSidecar(sidecarJson.value, index === null ? null : new Set(Object.keys(index.boards)))
     sidecar = read.sidecar
     faults.push(...read.faults)
+    if (sidecar !== null && index !== null) faults.push(...ignoreFaults(index, sidecar))
     if (sidecar !== null) for (const file of Object.keys(sidecar.assets).sort()) if (!existsSync(join(folder, file))) faults.push(`${SIDECAR_FILE}: assets[${JSON.stringify(file)}]: missing`)
   }
   return { index, sidecar, faults }
@@ -197,6 +218,45 @@ function hubWarnings(sidecar: Sidecar, hub: string): string[] {
   return warnings
 }
 
+/** A phone's artboard is no wider than this: a new screen with no state yet is held to the phones' sizes. */
+const PHONE_WIDTH = 500
+
+/** The window each app of the hub is captured in on a phone platform, by `<app>/<platform>`, from one captured tree of each. */
+function capturedWindows(hub: string): Map<string, { width: number; height: number }> {
+  const windows = new Map<string, { width: number; height: number }>()
+  const dirs = captureDirsOf(hub)
+  if (typeof dirs === 'string') return windows
+  for (const [app, dir] of dirs) {
+    const manifest = readJson(join(dir, 'manifest.json')).value
+    const stories = isRecord(manifest) && Array.isArray(manifest['stories']) ? manifest['stories'].filter(isRecord) : []
+    for (const platform of ['ios', 'android']) {
+      const story = stories.find((entry) => entry['platform'] === platform && typeof entry['tree'] === 'string')
+      const tree = story === undefined ? null : readJson(join(dir, story['tree'] as string)).value
+      const window = isRecord(tree) && isRecord(tree['window']) ? tree['window'] : null
+      if (window !== null && typeof window['width'] === 'number' && typeof window['height'] === 'number') windows.set(`${app}/${platform}`, { width: Math.round(window['width']), height: Math.round(window['height']) })
+    }
+  }
+  return windows
+}
+
+/** A warning per new or changed phone artboard drawn at a size its app is not captured at. */
+function sizeWarnings(index: CanvasIndex, sidecar: Sidecar, hub: string): string[] {
+  const windows = capturedWindows(hub)
+  const warnings: string[] = []
+  for (const file of Object.keys(sidecar.boards).sort()) {
+    const meta = sidecar.boards[file]
+    const { w, h } = index.boards[file] ?? {}
+    if (meta === undefined || meta.role === 'today' || typeof w !== 'number' || typeof h !== 'number') continue
+    const ref = meta.state === null || meta.state === undefined ? null : STATE_REF.exec(meta.state)
+    const own = ref === null ? undefined : windows.get(`${decodeURIComponent(ref[1] ?? '')}/${ref[2] ?? ''}`)
+    const sizes = own !== undefined ? [own] : ref === null && w <= PHONE_WIDTH ? [...windows.values()] : []
+    if (sizes.length === 0 || sizes.some((size) => size.width === w && Math.abs(size.height - h) <= 1)) continue
+    const at = [...new Set(sizes.map((size) => `${size.width}×${size.height}`))].join(' or ')
+    warnings.push(`${file} is drawn at ${w}×${h}, and the app is captured at ${at}: draw it at that size, so the built screen can be compared with it`)
+  }
+  return warnings
+}
+
 /**
  * Check a design folder; `hub` adds the catalog's warnings. The changes canvas inside it (`changes/`)
  * is a design folder of its own: checked as one, its faults and warnings named from the outer folder.
@@ -204,9 +264,9 @@ function hubWarnings(sidecar: Sidecar, hub: string): string[] {
 export function checkFolder(folderArg: string, hub: string | null = null): CheckResult {
   const folder = resolve(folderArg)
   if (!existsSync(folder) || !statSync(folder).isDirectory()) return { folder, faults: [`${folder}: not a folder`], warnings: [] }
-  const { sidecar, faults } = readDesign(folder)
+  const { index, sidecar, faults } = readDesign(folder)
   faults.push(...copyFaults(folder))
-  const warnings = hub !== null && sidecar !== null ? hubWarnings(sidecar, resolve(hub)) : []
+  const warnings = hub !== null && sidecar !== null ? [...hubWarnings(sidecar, resolve(hub)), ...(index === null ? [] : sizeWarnings(index, sidecar, resolve(hub)))] : []
   const changes = join(folder, CHANGES_DIR)
   if (existsSync(changes) && statSync(changes).isDirectory()) {
     const inner = checkFolder(changes, hub)

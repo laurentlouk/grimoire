@@ -368,7 +368,7 @@ export type PreviewSelection = RecaptureSelection & { states: PreviewState[]; le
 
 /**
  * The preview of a change on `platform`: at most `max` states, in the order above. `named`: the
- * states a design names. `catalogCurrent`: false when the catalog could not be rebuilt from the
+ * states a design names, taken whatever the cap, since each drawing is compared with its state. `catalogCurrent`: false when the catalog could not be rebuilt from the
  * code, so it may not place the changed files: every one then goes through file reach.
  */
 export function previewSelection(input: {
@@ -416,12 +416,14 @@ export function previewSelection(input: {
     if (via.length > 0) take(state.id, via, 'file reach')
   }
   const onPlatform = (id: string): boolean => manifest.stories.some((story) => story.id === id && story.platform === platform)
-  const taken = candidates.slice(0, input.max)
+  const asked = new Set(input.named)
+  const past = candidates.filter((candidate, at) => at >= input.max && !asked.has(candidate.id))
+  const taken = candidates.filter((candidate) => !past.includes(candidate))
   const states: PreviewState[] = taken.map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why, ...(onPlatform(candidate.id) ? {} : { added: true as const }) }))
-  const left: LeftState[] = [...candidates.slice(input.max).map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why })), ...unknown.map((id): LeftState => ({ id, platforms: [platform], via: [], why: 'not in the catalog' }))]
+  const left: LeftState[] = [...past.map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why })), ...unknown.map((id): LeftState => ({ id, platforms: [platform], via: [], why: 'not in the catalog' }))]
   // Reached and not captured again, on each platform it was captured on: kept off the new board.
   const staleVia = new Map<string, Set<string>>()
-  for (const state of [...reachedStates, ...candidates.slice(input.max)]) staleVia.set(state.id, new Set([...(staleVia.get(state.id) ?? []), ...state.via]))
+  for (const state of [...reachedStates, ...past]) staleVia.set(state.id, new Set([...(staleVia.get(state.id) ?? []), ...state.via]))
   const stale = [...staleVia]
     .flatMap(([id, via]): SelectedState[] => {
       const isTaken = taken.some((candidate) => candidate.id === id)

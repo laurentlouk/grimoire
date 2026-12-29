@@ -4643,6 +4643,17 @@ async function readRunCost(runId, events, { root, runDir, script = ECONOMY_SCRIP
   }
 }
 
+/** scripts/done.mjs, beside the engine: what says that a factory's feature is done. */
+const DONE_SCRIPT = fileURLToPath(new URL('../../scripts/done.mjs', import.meta.url))
+
+/** Why a factory's run is not done yet (its last `done.mjs check`), or null: done, or no factory's run. */
+async function notDone(runDir, root, script = DONE_SCRIPT) {
+  const done = (await import(pathToFileURL(script).href))
+  if (!done.factoryRun(runDir, root)) return null
+  const { ok, why } = done.videoVerdict(runDir, root)
+  return ok ? null : (why ?? 'its check gave no reason')
+}
+
 const realOr = (p) => {
   try {
     return realpathSync(p)
@@ -5852,7 +5863,7 @@ function flowClipScenes(flows, items, placed, persona, max) {
 // script, never a model), skeleton.json (the storyboard with every data field filled and the words
 // empty, for the narrator) and cards.json (every item under its chapter, for the review page).
 //
-//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]
+//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]
 //      → <root>/.grimoire/reels/<runId>-out/{facts,skeleton,cards}.json (root: the cwd by default; the
 //        recap: <root>/.grimoire/changes/<runId>/recap.json when it exists). Each item keeps its cause
 //        and the file it came from. What the run folder lacks (result.json, preview.json, the recap,
@@ -5863,8 +5874,10 @@ function flowClipScenes(flows, items, placed, persona, max) {
 //        printed (`reel: to draw:`): once the model pass drew it, --drawn writes the canvas and the
 //        facts again from the frames as drawn, and captures nothing. When the recap holds the run's
 //        design, the chapter opens on each designed screen beside what was built (designed.ts, spec
-//        2026-12-09 D9), a state the capture lacks shown missing. Exit 0 when written, 2 on a bad
-//        call or a folder that is no run.
+//        2026-12-09 D9), a state the capture lacks shown missing. A factory's run is told once its
+//        feature is done (scripts/done.mjs check, spec 2026-12-16-factory-done D15): before that it is
+//        refused, unless --unfinished, which says in the video that it is not. Exit 0 when written, 1
+//        when the feature is not done, 2 on a bad call or a folder that is no run.
 //
 // The classification (spec D10) is outFacts, one pure function of the folder as read. Each task's
 // start and end are its implementer's first and last message (its impl and fix dispatches, from the
@@ -6288,7 +6301,7 @@ function tasksOf(f) {
  */
 function outFacts(
   f,
-  { flows = null, screens = sigmaNotGiven(), drawings = [], designed = [] } = {},
+  { flows = null, screens = sigmaNotGiven(), drawings = [], designed = [], unfinished = null } = {},
 ) {
   const items = []
   // each item's id is given once its group is in order, at the end
@@ -6511,6 +6524,7 @@ function outFacts(
     }
   }
   // ordered by what each one needs from the owner: the decisions first, then the pull requests, then the rest
+  if (unfinished) push('call', 'unfinished', { text: 'The feature is not done: finish it, or drop what is open', cause: unfinished, from: 'done/done.json' })
   if (needsAttention.length) push('call', 'decide', { text: `Decide on ${needsAttention.map((n) => n.id).join(', ')}: resume, replan or drop`, from: needsAttention[0].from })
   if (halt) push('call', 'resume', { text: "Fix the halt's cause, then resume the run", cause: haltCause(halt.reason, halt.kind), from: halt.from, seq: halt.seq })
   const theN = (n, one, many) => (n === 1 ? `the ${one}` : `the ${n} ${many}`)
@@ -6813,22 +6827,23 @@ const writeJsonAtomic = (file, value) => {
   renameSync(`${file}.part`, file)
 }
 
-const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]'
+const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]'
 
 /** `reel facts out …` (argv after `facts out`). `wait`: the wait on the machine before a recapture. Resolves to the exit code. */
 async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process.stderr.write(`${line}\n`), wait } = {}) {
   const opts = {}
-  let drawn = false
+  const switches = new Set()
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]
     const value = argv[i + 1]
-    // --drawn is a switch: the frames the model pass drew since the last facts out with --sigma
-    if (flag === '--drawn') {
-      if (drawn) {
-        log(`reel: --drawn is given twice\nusage: ${FACTS_USAGE}`)
+    // --drawn: the frames the model pass drew since the last facts out with --sigma; --unfinished: the
+    // owner asked for the video of a factory's run that is not done
+    if (flag === '--drawn' || flag === '--unfinished') {
+      if (switches.has(flag)) {
+        log(`reel: ${flag} is given twice\nusage: ${FACTS_USAGE}`)
         return 2
       }
-      drawn = true
+      switches.add(flag)
       i -= 1
       continue
     }
@@ -6858,6 +6873,7 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
     log(`reel: --design is read with --sigma: the changes canvas comes from Sigma's recapture\nusage: ${FACTS_USAGE}`)
     return 2
   }
+  const drawn = switches.has('--drawn')
   if (drawn && !design) {
     log(`reel: --drawn is read with --sigma and --design: it draws the changes canvas again from the frames the model pass drew\nusage: ${FACTS_USAGE}`)
     return 2
@@ -6872,6 +6888,11 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
   } catch (error) {
     log(`reel: ${(error).message}`)
     return 2
+  }
+  const unfinished = await notDone(resolve(cwd, opts['--run']), root)
+  if (unfinished && !switches.has('--unfinished')) {
+    log(`reel: the feature this run was built for is not done, so there is no video out yet: ${unfinished}. Finish it (the factory skill, "Is it done?"). --unfinished makes the video all the same, when the owner asks for it`)
+    return 1
   }
   const dir = outDir(root, folder.runId)
   // a clip filmed before the run's last landing shows the app as it was: landed.jsonl's time says when
@@ -6890,7 +6911,7 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
   // the design's screens, beside what was built: paired again after the recapture when a hub is given
   // (with no recap, readDesigned still removes an earlier run's designed/)
   const designed = readDesigned(folder.recap ? (recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json')) : null, { reelDir: dir, root, hub })
-  const facts = outFacts(folder, { flows, screens, drawings, designed })
+  const facts = outFacts(folder, { flows, screens, drawings, designed, unfinished })
   const { skeleton, placed } = outStoryboard(facts, drawingSvgs(drawings))
   const cards = outCards(facts, skeleton, placed)
   mkdirSync(dir, { recursive: true })
@@ -8309,6 +8330,8 @@ async function filmMain(argv, deps) {
 // The brief's word limits hold here too (narrate.md): a `say` of at most 35 words, a `heading` of 8
 // and a `label` of 3; one word more is refused with its path, as a narration change is.
 // The storyboard must then hold as a reel (a word left empty is refused there).
+// `--plain` writes the storyboard itself, with no narrator: every empty word is filled from the scene's
+// own data and its chapter's title, so a narrator that fails twice never costs the owner their video.
 // Exit 0 when it holds, 1 when it is refused (each path on stderr), 2 on a bad call or a file that
 // does not read as JSON.
 
@@ -8422,10 +8445,67 @@ function narratedChanges(skeleton, narrated) {
   return [...paths, ...checkReel(narrated).problems]
 }
 
-const NARRATED_USAGE = 'reel narrated <skeleton.json> <reel.json>'
+/** A row whose mark says that something is wrong, missing or final. The mark is drawn, never heard: read aloud, its text alone would say the opposite. */
+const warns = (row) => isPlain(row) && ['missing', 'stop', 'hard'].includes(String(row.mark))
+/** What a scene shows, as texts a voice can read: its rows, items, steps, points or decision. */
+function shownIn(scene) {
+  const list = (v) => (Array.isArray(v) ? v : [])
+  const str = (v) => (typeof v === 'string' ? v.trim() : '')
+  if (scene.kind === 'decision') return [str(scene.question), str(scene.choice), ...list(scene.why).map(str)]
+  if (scene.kind === 'stats') return list(scene.items).map((i) => (isPlain(i) ? [str(i.value), str(i.unit), str(i.label)].filter(Boolean).join(' ') : ''))
+  if (scene.kind === 'stills' || scene.kind === 'compare') return [scene.a, scene.b].map((x) => (isPlain(x) ? str(x.label) : ''))
+  return [scene.rows, scene.items, scene.steps, scene.points, scene.notes].flatMap(list).map((x) => (isPlain(x) ? (warns(x) ? '' : str(x.text)) || str(x.title) || [str(x.label), typeof x.value === 'number' ? String(x.value) : ''].filter(Boolean).join(' ') : str(x)))
+}
+
+/** The first `most` words of a text, as wordCount counts them. */
+function firstWords(text, most) {
+  let out = ''
+  for (const part of text.trim().split(/(?<=\s)/)) {
+    if (wordCount(out + part) > most) break
+    out += part
+  }
+  return out.trim().replace(/[\s,;:·–—-]+$/, '')
+}
+
+/**
+ * The storyboard with no narrator: each empty word filled from the scene's own data and its chapter's
+ * title. It invents nothing, and it always holds.
+ */
+function plainStoryboard(skeleton) {
+  const reel = structuredClone(skeleton)
+  if (!isPlain(reel) || !Array.isArray(reel.chapters)) return reel
+  for (const chapter of reel.chapters) {
+    if (!isPlain(chapter) || !Array.isArray(chapter.scenes)) continue
+    const title = typeof chapter.title === 'string' && chapter.title.trim() ? chapter.title.trim() : 'This chapter'
+    for (const scene of chapter.scenes) {
+      if (!isPlain(scene)) continue
+      if (scene.sub === '') delete scene.sub
+      if (scene.heading === '') scene.heading = firstWords(title, WORD_LIMITS.heading.most) || 'This chapter'
+      if (scene.label === '') scene.label = firstWords(title, WORD_LIMITS.label.most) || 'Chapter'
+      if (scene.say !== '') continue
+      // whole texts only, as long as they fit: a sentence cut in two says nothing
+      const look = Array.isArray(scene.rows) && scene.rows.some(warns) ? ' Look at the marked rows.' : ''
+      let say = `${firstWords(title, 12).replace(/[.!?]+$/, '')}.`
+      let read = false
+      for (const text of shownIn(scene)) {
+        if (!text || text.endsWith('…')) continue // cut for the screen: half a sentence says nothing
+        const more = `${say} ${text.replace(/[.!?]+$/, '')}.`
+        if (wordCount(`${more}${look} too`) > WORD_LIMITS.say.most) break
+        say = more
+        read = true
+      }
+      scene.say = say + (read ? look.replace('rows.', 'rows too.') : look)
+    }
+  }
+  return reel
+}
+
+const NARRATED_USAGE = 'reel narrated [--plain] <skeleton.json> <reel.json>'
 
 /** `reel narrated <skeleton> <reel>`. Resolves to the exit code. */
-function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+function narratedMain(args, { log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+  const plain = args.includes('--plain')
+  const argv = args.filter((a) => a !== '--plain')
   if (argv.length !== 2) {
     log(`reel: narrated takes the skeleton and the narrated storyboard\nusage: ${NARRATED_USAGE}`)
     return 2
@@ -8439,6 +8519,7 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
     }
   }
   const skeleton = read(argv[0])
+  if (plain && skeleton !== undefined) writeFileSync(argv[1], `${JSON.stringify(plainStoryboard(skeleton), null, 2)}\n`)
   const narrated = skeleton === undefined ? undefined : read(argv[1])
   if (skeleton === undefined || narrated === undefined) return 2
   const changes = narratedChanges(skeleton, narrated)
@@ -8446,7 +8527,7 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
     log(`reel: ${argv[1]} is refused: ${changes.length} change${changes.length === 1 ? '' : 's'} outside the words, or a storyboard that does not hold:\n${changes.map((c) => `  ${c}`).join('\n')}`)
     return 1
   }
-  console.log(`reel: ${argv[1]} holds: only the words changed`)
+  console.log(plain ? `reel: ${argv[1]} is written with plain words, taken from the files` : `reel: ${argv[1]} holds: only the words changed`)
   return 0
 }
 
@@ -9228,7 +9309,7 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //  node tools/reel/reel.mjs film ios --project <path> --scheme <name> --test <flow test> --device <name> --out <clip.mp4>
 //      → a native iOS app's user flow, filmed on the simulator while its UI test replays it (film.ts).
 //
-//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder>]
+//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]
 //      → video out's facts.json, skeleton.json and cards.json, from a finished run (facts-out.ts). With
 //        --sigma, its screens come from Sigma's recapture on the run branch (sigma-screens.ts), after
 //        the wait on the machine and on Sigma's gate lock: the changes canvas, written into the design
@@ -9981,4 +10062,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 383ab0f9c9933e3c7f19bf50f9290ebcf59554eb6d04bd84e934920d84b475a5 · body 19c17671f70089bea6a00977eaaafadba61a4bd29c35af5b382bed84ace406e4 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 6c967a832629009d8d0a5470bd28b109da593e14c2f8c03f65b5758fbf5934b7 · body 83a410dc39caf83c524a397942093a04e263097c463b26867f64f85da62a53e8 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

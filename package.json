@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
+    "test:factory": "node scripts/run-tests.mjs workflows/tests/factory-done.test.mjs scripts/done.test.mjs scripts/factory.test.mjs scripts/design-match.test.mjs scripts/prototype.test.mjs tools/reel/tests/facts-out.test.mjs tools/reel/tests/narrated.test.mjs",
     "check": "node scripts/check-drift.mjs",
     "build": "node scripts/build-ts.mjs",
     "build:check": "node scripts/build-ts.mjs --check",

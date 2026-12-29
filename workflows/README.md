@@ -478,6 +478,7 @@ once spent 6.4 of its 9.2 hours waiting on a 30-second hook before every command
 | ----- | ------- | ------- |
 | `root` | — | the workspace root, an absolute path (`/grimoire:orchestrate` passes it); see below |
 | `deltaPath` | beside the spec | the design's delta, what it changes in stored data (below) |
+| `designPath` | beside the spec | the design's screens, a folder of artboards (below, "The drawn screens, and a person's tests") |
 | `memoryDir` | `memory` | `harness.md` + `agents/<agent>.md` |
 | `runsDir` | `runs` | where run ledgers are written: on the branch `harness/run-<date>-<slug>`, cut from the remote's default branch and pushed to it |
 | `briefsDir` | `workflows/briefs` | where the dispatch briefs live |
@@ -497,6 +498,8 @@ repos and the engine's scripts. Without it, prompts keep their relative paths.
 
 - The index agent says whether it exists (`deltaFound`). None is normal: a design that
   changes no stored data has none.
+- One with a `measured` block counts as none. It records what a prototype's branch did, and plans
+  nothing for this run.
 - Inside one of `repos`, the kept unplanned changes are committed on that repository's run
   branch. Outside them all, they are written in place.
 
@@ -1796,7 +1799,14 @@ can write one.
   and an older marker's titles never name a task.
 
 A repo whose verified marker says its PR is out of draft (open or merged) was shipped by its
-terminal slot. Unless new work lands there, the slot is not paid again.
+terminal slot, which is not paid again for the work that PR holds. The marker lists what had landed
+when the slot closed, and nothing is pushed to a ready PR after it.
+
+- An absorbed task the marker does not list, at that head, landed later: the repo owes its slot
+  again. Without this rule, a launch that landed more and stopped before its slot left work in no
+  PR, and the next one answered "nothing to run".
+- A marker too small for every task counts those it left out (`omitted`), and they owe nothing.
+- `shippedBefore` in the result says what each of these PRs holds.
 
 **A run branch the run cannot build on refuses the launch**, before anything is hydrated. For a
 repo with work left:
@@ -2009,6 +2019,45 @@ The kept changes then show in the Data tab (an architecture one in the Architect
 unplanned and unacknowledged until the owner acknowledges them (`graph.mjs serve`). The hydration
 copies the delta's `architecture` changes with its `data` ones. `delta-append.mjs` routes an
 architecture target to the delta's `architecture` list.
+
+## The drawn screens, and a person's tests
+
+A run once built a feature from a spec whose screens its owner had approved, and no agent was ever
+told that they exist. Its issues each held one step only a person can do, so it put them off whole,
+and everything behind them never ran. Hence two rules.
+
+**The design reaches whoever builds and judges a screen.** The artboards sit beside the spec, at
+`docs/specs/<date>-<topic>.design/`, or at `designPath`.
+
+1. The index says whether the folder holds a `design.json` (`designFound`). None is normal: the run
+   goes on without screens. A `designPath` given by name and not found refuses the run
+   (`invalid_pipeline_inputs`). An index that does not say is logged.
+2. The hydration gives each task its `screens`: the new and changed artboards it builds, each with its
+   state or its route. One that is no artboard's path in the folder is left out, and logged. The
+   replanner never sees the design, so a revised task keeps the screens of
+   the one it replaces.
+3. The implementer gets a Screens section: each artboard, and the command that draws them. It builds
+   each one exactly as it is drawn, in a state that shows the artboard's own data.
+4. The spec reviewer gets the same section. A difference is a major, `class: design-deviation`.
+
+The run captures no screen itself: its lanes cannot share a simulator. The comparison, pixel by
+pixel, is `design.mjs match`, after the run.
+
+**A step only a person can do holds nothing.**
+
+| What the issue holds | What the run does | What depends on it |
+| --- | --- | --- |
+| The label `grimoire:human-test` | never takes it, and lists it in `humanIssues` | runs |
+| Something to build, and a person's step | builds it, the step in `humanChecks` | runs once it lands |
+| Nothing but a person's steps | `deferred`, the steps in `humanChecks` | runs |
+| Work that is impossible unattended | `deferred` | waits |
+
+The steps travel in the run's checkpoint too. A launch that stops has landed the tasks they came from,
+so the next one would hydrate none of them again and lose the steps.
+
+The result is one launch's. Whether the feature is done is another question: `scripts/done.mjs`
+answers it from the run folder, and the factory launches again until it says yes
+(`skills/factory/SKILL.md`, "Is it done?").
 
 ## The decision journal
 
@@ -2277,6 +2326,8 @@ It travels in every flush and the writer retypes it, so it keeps only what a res
   Tracker-absorbed issues are not in it.
 - `learnings` are the last 30, each `{text, repos}` up to 300 characters.
 - `shipped` is `{<repo>: {pushedHead, prUrl, draft}}`.
+- `humanChecks` are the steps only a person can do, found so far (`[{task, repo, check}]`). Left out
+  when there are none.
 - `landed` and `pending` are id lists.
 
 A resume absorbs from `run.json` alone. Summaries and paths are enrichment (an absorbed task
@@ -2361,9 +2412,15 @@ The result holds these fields.
   repo gated green. History, not work.
 - `blocked`: never ran.
 - `alreadyDone`: absorbed.
-- `deferred`.
+- `deferred` (`[{id, repo, reason, person?}]`): the issues put off. `person: true` says that nothing
+  but a person's steps is left in it. One put off for its own work never has it, whatever steps were
+  noted in it before.
+- `humanChecks` (`[{task, repo, check}]`): the steps only a person can do, taken out of the issues.
+- `humanIssues` (`[{id, repo, title}]`): the open issues a person tests. The run built none.
 - `resumedLanded`: tasks absorbed from an earlier session, verified on the run branch, each with
   `source: 'checkpoint' | 'pr'`.
+- `invented`: the ids of the tasks a replan wrote itself. No tracker has them, and their lines of
+  `landed.jsonl` say `replan: true`.
 - `advisoryNotes`: what a person still has to look at. That is a minor/nit finding the fix rounds
   could not clear (the cap, or a fix the implementer could not make), any repeated
   footprint-only precheck problems demoted to advisory, and terminal-sweep findings on harness
@@ -2377,6 +2434,8 @@ The result holds these fields.
 - `ungatedReasons`: repo → why a certified tree was not shipped (the gate's push or PR step
   failed, or the ship lock stayed busy). Never replanned: push it by hand.
 - `prs`: ready PRs only, one per repo, from its latest gate. Crystallize runs over these.
+- `shippedBefore` (`[{repo, pr, ids}]`): the ready PRs an earlier launch of this run left, and the
+  absorbed tasks each one holds.
 - `draftPrs`: repo → the draft PR the loop opened as tasks landed.
 - `autoMerge`: repo → what the opt-in auto-merge did with its ready PR: `{status: 'queued' |
   'merged', url, method, head}`, `{status: 'refused' | 'failed', url, method, step, reason}`, or
@@ -2428,6 +2487,8 @@ The result holds these fields.
   - every change to stored data the implementers reported,
     `{task, repo, target, op, kept, reason, delta}`;
   - the kept ones no ship or seal could add to the delta, to add by hand or on the next run.
+- `inputs` (`{specPath, planPath, project, designPath}`): what the run was built from. `designPath` is
+  null when the design has no screens.
 
 A preview returns the plan instead (see "Previews by default").
 

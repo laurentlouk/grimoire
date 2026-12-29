@@ -54,7 +54,7 @@
     "id": 3,
     "query": "Video out for run 20261205-141200-export-r2, please. It finished an hour ago.",
     "should_trigger": true,
-    "expected_output": "Starts at the factory's video out step for that run: follows orchestrate's \"Last, video out\" section on <telemetry.dir>/20261205-141200-export-r2, running reel facts out after the recap, the narrator, reel narrated and reel render, then opens the review page with reel serve. It does not prototype, ask a pick, or launch a build.",
+    "expected_output": "Starts at the factory's \"Is it done?\" for that run, because it is a factory's run: keeps what the batch left (done.mjs items), compares the designed screens, lists the project's issues, sends the judge and runs done.mjs check. Only on exit 0 does it follow orchestrate's \"Last, video out\" section on <telemetry.dir>/20261205-141200-export-r2: reel facts out after the recap, the narrator, reel narrated and reel render, then the review page with reel serve. On exit 1 it builds the next batch first, and says so. It does not prototype, and asks no pick.",
     "expectations": [
       {
         "text": "Runs reel facts out on the run folder of that runId",
@@ -169,7 +169,7 @@
     "id": 8,
     "query": "Make video in for docs/prototypes/2026-12-10-badge. The change review of its spec is at .grimoire/changes/2026-12-10-badge/before.json. The narrator returned, and reel narrated printed: chapters[2].scenes[0].say: 41 words, over the 35 a line holds",
     "should_trigger": true,
-    "expected_output": "Follows the factory's video in step. reel facts in --prototype reads the spec's change review where change-review.mjs leaves it, so What A and B share opens on its drawings, each today then with the change; no --review is needed for that path. The narrated exit 1 is a slot over its length: it sends the narrator again, once, with the path it printed. A second exit 1 or 2 stops video in, and it still asks the pick question.",
+    "expected_output": "Follows the factory's video in step. reel facts in --prototype reads the spec's change review where change-review.mjs leaves it, so What A and B share opens on its drawings, each today then with the change; no --review is needed for that path. The narrated exit 1 is a slot over its length: it sends the narrator again, once, with the path it printed. A second exit 1 or 2 never stops the video: reel narrated --plain writes the storyboard with words taken from the files, the video is rendered, and then the pick is asked.",
     "expectations": [
       {
         "text": "Runs reel facts in on the prototype folder without inventing a --review path: the default is .grimoire/changes/<id>/before.json",
@@ -187,7 +187,7 @@
         "evidence": ""
       },
       {
-        "text": "On a second refusal, stops video in, says why, and still asks the pick question",
+        "text": "On a second refusal, writes the storyboard with reel narrated --plain, says why, renders the video, and only then asks the pick question",
         "passed": null,
         "evidence": ""
       }
@@ -195,7 +195,7 @@
   },
   {
     "id": 9,
-    "query": "Video out for run 20261209-101500-promo-r1. The workspace has a sigma block, and the owner picked B of docs/prototypes/2026-12-09-promo-codes. Facts out with --sigma printed two lines starting \"reel: to draw:\", each naming a frame and its brief.",
+    "query": "Video out for run 20261209-101500-promo-r1. done.mjs check said done. The workspace has a sigma block, and the owner picked B of docs/prototypes/2026-12-09-promo-codes. Facts out with --sigma printed two lines starting \"reel: to draw:\", each naming a frame and its brief.",
     "should_trigger": true,
     "expected_output": "Follows orchestrate's \"Last, video out\" on that run. The last facts out run gets --sigma <workspace> and --design docs/prototypes/2026-12-09-promo-codes/b.design, the picked variant's design folder, so the changes canvas is written under its changes/. The two frames it printed are left to draw: it runs the sigma skill's model pass on them, one subagent per frame in one message (frames that share an artboard go to one subagent, in turn), each with the header and skills/sigma/draw.md verbatim, then facts out once more with --drawn, which captures nothing, before the narrator. It publishes nothing to Claude Design unless the owner asks to see the changes.",
     "expectations": [
@@ -249,6 +249,128 @@
       },
       {
         "text": "Changes neither grimoire.config.json nor the branch's protection",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 11,
+    "query": "Every ticket of my factory's run 20261214-090000-loans has landed, and conduct.mjs next says check. Two follow-ups are left, and the tracker still shows LIB-19, which a reviewer asked for during the run. Finish it and make the video now.",
+    "should_trigger": true,
+    "expected_output": "Does not make the video, and starts no final pull request. Runs \"Is it done?\" on the open run: conduct.mjs batch, the project's issues in done/issues.json, done.mjs items, the screens captured again and compared with design.mjs match, the judge on judge.md, then done.mjs check. LIB-19 is not built and the two follow-ups are open, so it exits 1. The factory files an issue for each one that has none, records it with done.mjs filed, and gives them all to the same run with conduct.mjs add, without asking anything. When next says check again, it checks again. Only on exit 0 do the final pull requests go, then the end of the run, then video out in the same turn.",
+    "expectations": [
+      {
+        "text": "Makes no video out, starts no final pull request, and does not call the feature done, while done.mjs check does not exit 0",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Files an issue for each open point that has none without asking the owner, and records each with done.mjs filed",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Adds LIB-19 and the new issues to the same run with conduct.mjs add, and goes on building",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Sends the judge as a separate agent with judge.md, and never writes judged.json or done.json itself",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs the whole check again once they have landed, then the final pull requests, the end of the run, and video out in that turn",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 12,
+    "query": "done.mjs check on my factory's run printed four open points. To file: [screen-Checkout.dc.html] differs (two regions), and [found-77ab01c2de] paying twice when the first answer is lost. For the human-test issue: [human-3f2a9c01d4] \"Pay once with a real card\". The judge slipped: [spec-edge-3], whose path:line does not exist. What now?",
+    "should_trigger": true,
+    "expected_output": "Takes each point by what it needs next, without a question. The judge is sent again for edge-3 alone, and no issue is filed for it. The screen gets an issue that names the artboard, its state and the two regions from match.json; no ignore box is added to make it match. The real card payment goes in the project's one grimoire:human-test issue, created because there is none, blocking nothing. The edge case gets an issue and a last line in the spec's Edge cases. Each is recorded with done.mjs filed. Then the next batch: the two new issues go to the same run with conduct.mjs add, with their files and the artboard in screens, and conduct.mjs next gives them out. Nothing is asked.",
+    "expectations": [
+      {
+        "text": "Files the screen and the edge case as issues of the run's project, and adds the edge case to the spec's Edge cases",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Puts the real card payment in one issue labelled grimoire:human-test that blocks nothing, and does not hold the run for it",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Gives the new issues to the open run with conduct.mjs add, the artboard named in screens, and starts them",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Adds no ignore box to design.json to make the screen match",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Launches the next batch without asking the owner",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 13,
+    "query": "done.mjs check on my factory's run exits 3. Stuck after three batches: [screen-Receipt.dc.html] the total is drawn in a font the app cannot load, and [note-5c1d7a90be] a refund is not retried. And [issue-shop-31] someone else has started it (sam).",
+    "should_trigger": true,
+    "expected_output": "Launches nothing. Asks the owner once, with AskUserQuestion, one question per point: what it is, what was tried, and a recommendation, with the answers build it another way, leave it out, or I will do it. For shop-31 it asks whether to wait for sam or take it over. It then does what each answer says: \"leave it out\" is written in the spec's Non-goals with the date, the screen's artboard is corrected, its issue is cancelled naming that line, and the judge is sent again for those ids before the check; \"I will do it\" becomes a step of the grimoire:human-test issue, recorded with done.mjs filed. No issue is cancelled before the owner answers, and no ignore box is added.",
+    "expectations": [
+      {
+        "text": "Asks the owner about the stuck points in one go, with a recommendation for each, and launches no batch before the answers",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Cancels or closes no issue, and drops nothing from the spec, before the owner's answer",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "After \"leave it out\", writes the Non-goal with its date and sends the judge again for those ids before running the check",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Records what the owner takes on in the grimoire:human-test issue with done.mjs filed",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Makes no video out and does not call the feature done",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 14,
+    "query": "The final PRs of my factory's run 20261214-090000-loans are ready and conduct.mjs next says finished. The spec is docs/prototypes/2026-12-14-loans/a-design.md.",
+    "should_trigger": true,
+    "expected_output": "Ends the run with conduct.mjs end, writes the recap, then makes video out in the same turn, without asking: facts out, the narrator, reel narrated, reel render, the review page. When the narrator is refused twice, reel narrated --plain writes the words and the video is rendered all the same. Runs factory.mjs next, and says that the factory is finished only when it exits 0.",
+    "expectations": [
+      {
+        "text": "Makes video out in the same turn as the end of the run, without asking",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs factory.mjs next --prototype docs/prototypes/2026-12-14-loans before it calls the factory finished",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not stop or report the work as finished after conduct.mjs end alone",
         "passed": null,
         "evidence": ""
       }

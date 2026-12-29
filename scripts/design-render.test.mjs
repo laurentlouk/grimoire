@@ -334,7 +334,7 @@ test('pair: each artboard beside its render and the capture of its state; a stat
       { file: 'Card.dc.html', title: 'Card', role: 'today', state: 'sigma://garden/ios/screens-home--default', route: '/home', designed: { png: join(render, 'Card.png'), size: { width: 120, height: 80 }, cause: null }, today: null, built: null },
       { file: 'Page.dc.html', title: 'Page', role: 'new', state: null, route: '/settings', designed: { png: join(render, 'Page.png'), size: { width: 120, height: 80 }, cause: null }, today: null, built: { app: 'garden', platform: 'ios', state: 'screens-settings--default', image: join(capture, 'images', 'bb22.png'), size: { width: 1170, height: 2532 }, missing: null } },
     ],
-    states: [{ app: 'garden', platform: 'ios', ids: ['screens-home--default', 'screens-list--default'] }],
+    states: [{ app: 'garden', platform: 'ios', ids: ['screens-home--default', 'screens-list--default', 'screens-settings--default'] }],
   })
 })
 
@@ -348,6 +348,9 @@ test('pair: with no hub, each built side says how to read the capture; with no r
   const failedOnly = hubWith([story('screens-home--default', 'ios', null, 'failed', { class: 'timeout', reason: 'it never settled' })])
   const failed = JSON.parse(cli(['pair', folder, '--hub', failedOnly.hub]).out)
   assert.equal(failed.boards[0].built.missing, 'its capture is failed: it never settled')
+  assert.equal(failed.boards[0].built.failed, undefined, 'one that ran out of time may work the next time')
+  const crashed = hubWith([story('screens-home--default', 'ios', null, 'failed', { class: 'crash', reason: 'it threw' })])
+  assert.equal(JSON.parse(cli(['pair', folder, '--hub', crashed.hub]).out).boards[0].built.failed, true, 'one that crashed is work')
   assert.equal(existsSync(join(folder, 'render.json')), false, 'pair writes nothing')
 })
 

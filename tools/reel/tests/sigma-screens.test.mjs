@@ -42,7 +42,7 @@ const TO_DRAW_MARK = 'data-sigma-draw="to draw"'
 const DESIGN = path.join('docs', 'specs', '2026-12-10-shop.design')
 const DESIGN_CLI = path.join(ROOT, 'scripts', 'design.mjs')
 const RUN_BRANCH = 'grimoire/shop-run'
-const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]'
+const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]'
 const NO_HUB = 'no Sigma hub was given: facts out reads the screens with --sigma <hub>'
 const KIND_NONE = 'its kind is none: Sigma captures React Native, Next and Vite apps only'
 const SHOP = { name: 'shop', repo: 'shop', kind: 'react-native', build: 'sigma/shop.build.json', capture: 'sigma/shop.capture.json' }

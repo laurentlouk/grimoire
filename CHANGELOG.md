@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.137.0 — The factory ends when the whole prototype is built, with both videos
+
+A build said that it was finished once its tickets had landed. Nobody asked whether the prototype was built: a ticket added on the way, a page of the spec with no ticket, a note left by a review, a screen that is not the one drawn. The owner then finished the feature by hand.
+
+- **Done is a script's answer** (`scripts/done.mjs`). It reads the tracker's issues, every line of the spec and of its delta, every designed screen, and what each piece left: concerns, follow-ups. An agent that did not build the feature judges the spec, line by line (`skills/factory/judge.md`). Each of its answers cites a `path:line`, and the script opens it. One open point and it is not done.
+- **`conduct` waits for that answer.** In a run on a picked prototype, `next` says `check` once every ticket has landed. No final pull request starts, and the run does not end, before the script says yes. Every repository of such a run has a branch of the project, so nothing reaches the base before all of it is built.
+- **What is open gets built.** The factory files an issue for each gap, edge cases the judge found included, and adds it to the same run. It asks nothing between batches. It asks only about points that two batches could not close. From the fourth batch on, a new minor note is reported and holds nothing.
+- **Two videos, every time.**
+  - A narrator that failed twice stopped the video. Now `reel narrated --plain` writes the words from the files, and the video is rendered.
+  - `reel facts out` refuses a run that is not done, or whose work, spec or design changed since, and one whose final pull requests are not in. `--unfinished` is for an owner who asks to see it as it stands.
+- **Where a factory stands is read from its files:** `scripts/factory.mjs next` names the next step. It says that the factory is over only when everything is built and both videos are whole.
+- **The build gets the drawn screens.** Each brief names the design folder and the artboards the piece builds. The builder is told to build them exactly, and the reviewer judges against them. The loop does the same, with `designPath`.
+- **Each built screen is compared with its drawing, pixel by pixel** (`design.mjs match`). It leaves out what two text engines draw differently, and catches a radius, a point of spacing, a missing icon, a dot of 5 points, or a pale card on a paler page. What the app does not control is named in `design.json` as an `ignore` box, with its reason.
+- **A step only a person can do blocks nothing.** The rest is built, and the step comes back in `humanChecks`. `to-issues` puts every such step in one last issue, labelled `grimoire:human-test`. No build takes it, and nothing waits for it.
+- **The owner may take it as it is:** `conduct.mjs approve unfinished`, on their own words. The video then says that it is not finished.
+- **A ready pull request no longer hides later work,** in the loop: a repository is gated again for what landed after it.
+- **A prototype with no drawn screens is refused** by `prototype.mjs check`, unless `noScreens` in `decisions.json` says why nothing a user sees changes.
+- **Sigma's preview takes every state a design names,** past its cap. A designed screen left out could never be compared.
+
+Tests: `npm run test:factory` runs the seven files behind these rules, in a CI job of its own. `scripts/factory.test.mjs`, 105 checks, walks a factory from its prototypes to its last video, with the real scripts. New too are `scripts/done.test.mjs`, `scripts/design-match.test.mjs` and `workflows/tests/factory-done.test.mjs`. The new cases in the skills' evals have not been run against a model.
+
 ## 0.136.0 — A project built by conversations, a workflow for what the tests can judge, and Opus for code
 
 The build loop is one closed run. Nobody can talk to a task while it goes, a change of plan means a halt, and it picks small models. A project led by one conversation, with one conversation per piece of work, is faster and can be steered. `orchestrate` is unchanged, so the two can be compared.

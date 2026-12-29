@@ -231,7 +231,10 @@ Before writing an artboard, read the type's own rules: `list_types` finds the De
    - When `today` says to run `sigma init`, the app has no canvas yet. Its first capture is a full one, which only the owner can ask for (the sigma skill, "A full capture"). Tell them. Until then, draw no `today` artboard and say why in a note on the canvas.
    - When `today` says a state is still to draw, `sigma init` wrote its frame and no model drew it yet. Run the model pass on it, as the sigma skill says, then `today` again. It copies no empty box.
    - With no Sigma in the project, there is no `today` artboard. A note on the canvas says why.
-2. **New and changed.** Edit each `changed` copy into the change. Draw each `new` artboard with the app's installed system: the same `ds/<folder>/` links as today's artboard, and its components mounted with `<x-import>`. A phone screen is 390×844.
+2. **New and changed.** Edit each `changed` copy into the change. Draw each `new` artboard with the app's installed system: the same `ds/<folder>/` links as today's artboard, and its components mounted with `<x-import>`.
+   - **Size.** Draw each one at the size of the device Sigma captures on: the size `today` gave the first artboard. `check --hub` warns about another one. Use 390×844 only for a phone app with no capture.
+   - **Draw it whole.** The built screen is compared with it pixel by pixel (`design.mjs match`). So every word, size, space and icon is the one you want, and the data is what the screen's story will show.
+   - **What the app does not control.** A map, a photo or a live number cannot match. Name its box on the artboard in `design.json`, with the reason: `"ignore": [{ "x": 0, "y": 120, "w": 390, "h": 200, "why": "a live map" }]`. Keep it as small as what changes.
 3. **`design.json`.** `today` writes the `today` and `changed` entries. Add `spec` and each `new` artboard by hand, in this shape:
 
    ```json

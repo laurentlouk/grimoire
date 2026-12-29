@@ -33,17 +33,28 @@
 //       each artboard beside its render and, for a new or changed one, the picture the hub's Sigma
 //       capture holds of its state, or why it is missing (D9); and the states the design names, for
 //       sigma recapture --preview --states.
-// pack, record, today, unpack, render and pair print JSON. Exit 2: a usage error, or a crash (an error that
+//   node scripts/design.mjs match <folder> <out> (--hub <hub> | --shots <dir>) [--render <dir>] [--insets <top>,<bottom>]
+//       each new or changed artboard compared with what was built, at one pixel per point: the hub's last
+//       Sigma capture of its state, or <shots>/<Name>.png. <out>/match.json holds one verdict each (match,
+//       differs, size, not-drawn, not-captured, broken), and <out>/<Name>.match.png shows what differs. --render: the
+//       pictures an earlier render drew; without it, they are drawn now. --insets: the rows the device draws,
+//       when the capture does not say. Exit 0 when every one matches, 1 when one does not.
+// pack, record, today, unpack, render, pair and match print JSON. Exit 2: a usage error, or a crash (an error that
 // is not one of the command's refusals), said in one line on stderr. Plain Node and Chrome, no dependencies.
 
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkFolder } from './check.ts'
+import { designHash, matchDesign } from './match.ts'
+import type { Insets } from './match.ts'
 import { pairDesign } from './pair.ts'
 import { renderDesign } from './render.ts'
 import { DesignError, pack, record, unpack } from './pack.ts'
 import { today } from './today.ts'
 import { stopOnSignals } from '../reel/held.ts'
+
+// what scripts/done.mjs compares a match.json with
+export { designHash }
 
 const USAGE = [
   'usage: node scripts/design.mjs check <folder> [--hub <hub>] [--json]',
@@ -53,10 +64,11 @@ const USAGE = [
   '       node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs]',
   '       node scripts/design.mjs render <folder> <out>',
   '       node scripts/design.mjs pair <folder> [--hub <hub>] [--render <dir>]',
+  '       node scripts/design.mjs match <folder> <out> (--hub <hub> | --shots <dir>) [--render <dir>] [--insets <top>,<bottom>]',
 ].join('\n')
 
 type Parsed = { positional: string[]; values: Map<string, string>; switches: Set<string> }
-const VALUED = new Set(['--hub', '--blobs', '--live', '--slug', '--version', '--app', '--state', '--as', '--changed', '--render'])
+const VALUED = new Set(['--hub', '--blobs', '--live', '--slug', '--version', '--app', '--state', '--as', '--changed', '--render', '--shots', '--insets'])
 const SWITCHES = new Set(['--json', '--theirs'])
 
 /** The arguments, or a usage error: a flag's value never starts with "-". */
@@ -76,9 +88,18 @@ function parseArgs(argv: readonly string[]): Parsed {
   return parsed
 }
 
+/** `--insets <top>,<bottom>[,<left>,<right>]`, in points. */
+function insetsOf(text: string | undefined): Insets | null {
+  if (text === undefined) return null
+  const parts = text.split(',').map((part) => (part.trim() === '' ? NaN : Number(part)))
+  if ((parts.length !== 2 && parts.length !== 4) || parts.some((part) => !Number.isFinite(part) || part < 0)) throw new DesignError('--insets takes <top>,<bottom>[,<left>,<right>], in points', 2)
+  const [top = 0, bottom = 0, left = 0, right = 0] = parts
+  return { top, right, bottom, left }
+}
+
 const print = (value: unknown): void => { process.stdout.write(`${JSON.stringify(value, null, 2)}\n`) }
 
-/** Run one command; the exit code (a promise for render, which drives Chrome). */
+/** Run one command; the exit code (a promise for render and match, which drive Chrome). */
 export function main(argv: readonly string[]): number | Promise<number> {
   const [command = '', ...rest] = argv
   try {
@@ -146,6 +167,21 @@ export function main(argv: readonly string[]): number | Promise<number> {
       allowed(1, ['--hub', '--render'])
       print(pairDesign(first ?? '', { hub: args.values.get('--hub') ?? null, render: args.values.get('--render') ?? null }))
       return 0
+    }
+    if (command === 'match') {
+      allowed(2, ['--hub', '--shots', '--render', '--insets'])
+      const options = { hub: args.values.get('--hub') ?? null, shots: args.values.get('--shots') ?? null, render: args.values.get('--render') ?? null, insets: insetsOf(args.values.get('--insets')) }
+      return matchDesign(first ?? '', second ?? '', { ...options, log: (line) => process.stderr.write(`${line}\n`) }).then((result) => {
+        print(result)
+        return result.boards.every((board) => board.verdict === 'match') ? 0 : 1
+      }, (error: unknown) => {
+        // as for render: exit 1 says a screen does not match, and nothing else
+        if (error instanceof DesignError && error.code === 1) {
+          process.stderr.write(`design match: ${error.message}\n`)
+          return 2
+        }
+        return fail(command, error)
+      })
     }
     throw new DesignError(command === '' ? 'no command' : `unknown command ${command}`, 2)
   } catch (error) {

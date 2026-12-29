@@ -18,7 +18,7 @@ Run alone, it stops at A, B and the decision log: no video, no pick question, no
 | `docs/prototypes/<id>/decisions.json` | The decision log: every question, its answer and its source. |
 | `docs/prototypes/<id>/a-design.md`, `b-design.md` | Each variant's spec, in the roast's format, with its marker. |
 | `docs/prototypes/<id>/prototype.json` | The intent, the cap, each variant's branch and how far it got. |
-| `docs/prototypes/<id>/a.design/`, `b.design/` | Each variant's screens, when the intent changes what a user sees: a Claude Design canvas kept in git. |
+| `docs/prototypes/<id>/a.design/`, `b.design/` | Each variant's screens: a Claude Design canvas kept in git. None only when `noScreens` says why. |
 | `docs/prototypes/<id>/a.delta.json`, `b.delta.json` | What each variant's branch changed against the base: its data, architecture and flows, measured by the code graph. |
 | `proto/<id>-a`, `proto/<id>-b` | The two local branches, each in its own worktree. |
 
@@ -44,7 +44,7 @@ Both JSON files follow `skills/prototype/decisions.schema.json`. `scripts/protot
    - Each is in the roast's format, with its vertical slices, smallest first.
    - Each starts with its marker: `<!-- grimoire:prototype <id> a -->` or `<!-- grimoire:prototype <id> b -->`.
    - With no B, write `a-design.md` only.
-6. **Design the screens,** when the intent changes what a user sees. Follow the roast skill's "Design the screens", once per variant (below).
+6. **Design the screens,** once per variant (below), as the roast skill's "Design the screens" says. They are what the build is compared with. Only an intent that changes nothing a user sees has none: then say why in one line, in `decisions.json`'s `noScreens`.
 7. **Check the folder.** Run `node <plugin root>/scripts/prototype.mjs check docs/prototypes/<id>`. Never build on a refused folder: fix every problem and run it again.
 8. **Build A and B** (below).
 9. **Measure each variant** (below).
@@ -52,12 +52,13 @@ Both JSON files follow `skills/prototype/decisions.schema.json`. `scripts/protot
 
 ## Each variant's design
 
-A variant whose intent changes what a user sees gets its own design: `docs/prototypes/<id>/a.design/`, and `b.design/` for B. Each is written as the roast skill's "Design the screens" says, with these differences:
+Each variant gets its own design: `docs/prototypes/<id>/a.design/`, and `b.design/` for B. `prototype.mjs check` refuses a prototype with none, unless `noScreens` says why. Each is written as the roast skill's "Design the screens" says, with these differences:
 
 - `design.json`'s `spec` is the variant's own spec: `docs/prototypes/<id>/a-design.md` or `b-design.md`.
 - Both share the same `today` artboards: run `design.mjs today` in each folder. B's `new` and `changed` artboards differ from A's only where B differs.
 - Run `node <plugin root>/scripts/design.mjs check` on each folder before the build. Fix every fault.
-- Design both variants or neither. `prototype.mjs check` runs the same design check, and names a missing design.
+- Draw every screen and every state the intent adds or changes: the normal one, the empty one, the loading one, the error. A state nobody drew is one nobody compares.
+- Design both variants. `prototype.mjs check` runs the same design check, and names a missing design.
 - Publish nothing. The skill asks the owner nothing, so a canvas is published only when the owner asks for it afterwards, or the factory's session does.
 
 ## The ladder
@@ -96,6 +97,7 @@ Only when `prototype.conversations` is `true`. It stays off until the owner turn
   "schema": 1,
   "prototype": "<id>",
   "intent": "<the owner's intent, as given>",
+  "noScreens": null,
   "decisions": [
     {
       "id": "d1",
@@ -119,6 +121,7 @@ Only when `prototype.conversations` is `true`. It stays off until the owner turn
 }
 ```
 
+- `noScreens` is `null`, or the one line that says why nothing a user sees changes ("a nightly job, with no screen").
 - `options` lists the options not taken, best first, each with why it was rejected.
 - **A recommendation** has `source.kind: "recommendation"`, a `confidence` (`low`, `medium` or `high`), and `source.checked`, each place checked and found silent. Its first option is the runner-up that B may take.
 - `oneWay` is `true` when the choice is hard to undo once built: a stored format, a public interface, a vendor.

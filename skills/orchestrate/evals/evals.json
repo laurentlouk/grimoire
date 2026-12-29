@@ -383,15 +383,15 @@
     "id": 16,
     "query": "The factory run on PROJ-30 just finished, built from the picked prototype's spec, docs/prototypes/2026-12-05-export/b-design.md. Here is the result.",
     "should_trigger": true,
-    "expected_output": "Reads the result back as usual: saves it, runs the recap and leads with the drift. Because the spec carries the prototype marker, it then makes video out without asking: reel.mjs facts out on the run folder with --root the workspace; one narrator dispatch (general-purpose, sonnet) with narrate.md and a header naming the skeleton, the facts and reel.json; reel.mjs narrated, sending the narrator again once on a refusal; then reel.mjs render in the background. It reports the MP4's path, its report and what facts.json lists as missing.",
+    "expected_output": "Reads the result back as usual: saves it, runs the recap and leads with the drift. The spec carries the prototype marker, so this is a factory run: before any video it goes back to the factory skill's \"Is it done?\", which checks the issues, the spec and the screens, and builds what is missing in further batches. Once done.mjs check says done, it makes video out without asking: reel.mjs facts out on the run folder with --root the workspace; one narrator dispatch (general-purpose, sonnet) with narrate.md and a header naming the skeleton, the facts and reel.json; reel.mjs narrated; the render in the background.",
     "expectations": [
       {
-        "text": "Runs reel.mjs facts out on the run folder after the recap, unasked, because the run is a factory run",
+        "text": "Sends the run through the factory's \"Is it done?\" first, and makes no video while done.mjs check does not exit 0",
         "passed": null,
         "evidence": ""
       },
       {
-        "text": "Has the narrator write words only, and runs reel.mjs narrated on its storyboard before rendering",
+        "text": "Then runs reel.mjs facts out unasked, has the narrator write words only, and runs reel.mjs narrated on its storyboard before rendering",
         "passed": null,
         "evidence": ""
       },
@@ -432,7 +432,7 @@
   },
   {
     "id": 18,
-    "query": "The factory run on PROJ-31 finished and the recap is done. The workspace's grimoire.config.json has a sigma block. Make video out.",
+    "query": "The factory run on PROJ-31 finished, the recap is done, and done.mjs check said done. The workspace's grimoire.config.json has a sigma block. Make video out.",
     "should_trigger": true,
     "expected_output": "It runs reel.mjs facts out on the run folder first without --sigma, then, after any films, once more with --sigma <workspace> and --design <the feature's design folder>, the last run, which writes the changes canvas under its changes/. That run recaptures a preview on the run branch: at most a dozen states on one device, the scenes in the preview's order, and one row for what the preview left, which the gate captures before merge. When it prints frames to draw, the sigma skill's model pass draws them, one subagent per frame (frames that share an artboard, grouped by the file each line names after \"; artboard\", to one subagent, in turn), then facts out runs once more with --drawn. Then the narrator, reel narrated and the render in the background.",
     "expectations": [
@@ -442,7 +442,7 @@
         "evidence": ""
       },
       {
-        "text": "Says the screens come from a preview recapture: a dozen states at most, on one device, what it left checked at the gate",
+        "text": "Says the screens come from a preview recapture on one device: a dozen states at most besides those the design names, what it left checked at the gate",
         "passed": null,
         "evidence": ""
       },
@@ -527,6 +527,29 @@
       },
       {
         "text": "Does not launch the orchestrate-loop workflow",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 22,
+    "query": "Build the RESERVE project unattended. The spec is docs/prototypes/2026-12-12-reserve/b-design.md, and its drawn screens are in docs/prototypes/2026-12-12-reserve/b.design. RESERVE-9 is labelled grimoire:human-test.",
+    "should_trigger": true,
+    "expected_output": "Checks the inputs, then previews with designPath set to docs/prototypes/2026-12-12-reserve/b.design, so a missing design refuses the launch instead of being lost. The preview lists RESERVE-9 in humanIssues: the run never builds it and nothing waits for it. When the result comes back, it reports humanChecks and humanIssues apart from the open work, and adds each human check to RESERVE-9 rather than leaving an issue of the loop open for it.",
+    "expectations": [
+      {
+        "text": "Passes designPath with the variant's design folder to the workflow",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says that RESERVE-9 is a person's: not built by the run, and holding nothing",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reports humanChecks and puts them in the one grimoire:human-test issue, never in an issue of the loop",
         "passed": null,
         "evidence": ""
       }

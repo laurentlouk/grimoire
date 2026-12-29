@@ -21,7 +21,7 @@ const rec = (id, confidence, oneWay, extra = {}) => ({
   confidence, oneWay, ...extra,
 })
 const LOG = {
-  schema: 1, prototype: ID, intent: 'Export a month of rows as CSV',
+  schema: 1, prototype: ID, intent: 'Export a month of rows as CSV', noScreens: 'the export is a command',
   decisions: [
     sourced('d1', 'doc', 'docs/export.md:12'),
     sourced('d2', 'code', 'src/export/csv.ts:40', { oneWay: true }),
@@ -235,18 +235,26 @@ const DELTAS = { 'a.delta.json': MEASURED('a'), 'b.delta.json': MEASURED('b') }
     writeFileSync(file, JSON.stringify(edit({ ...JSON.parse(readFileSync(file, 'utf8')), spec: `docs/prototypes/${ID}/${v}-design.md` }), null, 2))
     return dir
   }
-  const both = design(design(folder(), 'a'), 'b')
+  const DRAWN = { ...LOG, noScreens: null }
+  const both = design(design(folder(DRAWN), 'a'), 'b')
   const r = cli('check', both)
   eq([r.code, r.out], [0, `ok: ${ID}: 5 decisions (3 sourced, 2 recommendations); a-design.md and b-design.md carry their markers; a.design/ and b.design/ pass\n`], 'two designs that pass design check and name their specs: ok')
-  eq(checkDir(design(folder(), 'a')).problems, ["b.design/: missing; A has a design, so B's screens are designed too (each variant's design: skills/prototype/SKILL.md)"], 'A designed and B not: the missing design is named')
-  const broken = design(design(folder(), 'a', (d) => ({ ...d, spec: 'docs/specs/x-design.md' })), 'b')
+  eq(checkDir(design(folder(DRAWN), 'a')).problems, ["b.design/: missing; A has a design, so B's screens are designed too (each variant's design: skills/prototype/SKILL.md)"], 'A designed and B not: the missing design is named')
+  const broken = design(design(folder(DRAWN), 'a', (d) => ({ ...d, spec: 'docs/specs/x-design.md' })), 'b')
   rmSync(join(broken, 'b.design', 'Main.dc.html'))
   eq(checkDir(broken).problems, [
     `a.design/design.json: spec "docs/specs/x-design.md" is not docs/prototypes/${ID}/a-design.md`,
     'b.design/: Main.dc.html: listed in canvas.json and missing',
   ], "a design naming another spec, and one design check refuses: each said")
-  eq(checkDir(design(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'] }), 'b')).problems, ['b.design/: there is no B without a recommendation; remove it'], 'a design of a B that does not exist is refused')
-  eq(checkDir(design(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'] }), 'a')).problems, [], 'A alone, designed: ok')
+  eq(checkDir(design(folder({ ...SOURCED_ONLY, noScreens: null }, { 'a-design.md': SPECS['a-design.md'] }), 'b')).problems.slice(0, 1), ['b.design/: there is no B without a recommendation; remove it'], 'a design of a B that does not exist is refused')
+  eq(checkDir(design(folder({ ...SOURCED_ONLY, noScreens: null }, { 'a-design.md': SPECS['a-design.md'] }), 'a')).problems, [], 'A alone, designed: ok')
+
+  // a build with no drawn screen has nothing to be compared with: none only when the log says why
+  eq(checkDir(folder(DRAWN)).problems, ["a.design/: missing; draw each variant's screens (skills/prototype/SKILL.md), or say in decisions.json's noScreens why nothing a user sees changes"], 'no design, and no reason: refused')
+  eq(checkDir(folder({ ...SOURCED_ONLY, noScreens: ' ' }, { 'a-design.md': SPECS['a-design.md'] })).problems, ['noScreens: why nothing a user sees changes, in one line, or null', "a.design/: missing; draw its screens (skills/prototype/SKILL.md), or say in decisions.json's noScreens why nothing a user sees changes"], 'a blank reason is none')
+  eq(checkDir(design(design(folder(), 'a'), 'b')).problems, ['decisions.json: noScreens says nothing a user sees changes, and a design is there: remove one of the two'], 'a reason beside a design: refused')
+  const still = design(folder({ ...SOURCED_ONLY, noScreens: null }, { 'a-design.md': SPECS['a-design.md'] }), 'a', (d) => ({ ...d, boards: Object.fromEntries(Object.entries(d.boards).map(([f, b]) => [f, { ...Object.values(d.boards).find((x) => x.role === 'today') }])) }))
+  eq(checkDir(still).problems, ['a.design/: it draws no new or changed screen: nothing to build to'], 'a design of today alone: refused')
 }
 
 // 14. usage

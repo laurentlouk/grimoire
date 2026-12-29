@@ -92,12 +92,12 @@
     },
     {
       "id": "preview", "label": "Preview shown: order, how long, what it will change", "group": "loop",
-      "sources": ["skills/orchestrate/SKILL.md:76-98", "skills/orchestrate/SKILL.md:187-232", "skills/orchestrate/SKILL.md:275-287"],
+      "sources": ["skills/orchestrate/SKILL.md:76-99", "skills/orchestrate/SKILL.md:188-233", "skills/orchestrate/SKILL.md:275-287"],
       "note": "When the project has an earlier run, the preview also proves what it will absorb as landed and builds only the rest."
     },
     {
       "id": "loop-stopped", "label": "Run stopped, with its reason and the fix", "group": "loop",
-      "sources": ["skills/orchestrate/SKILL.md:289-299", "skills/orchestrate/SKILL.md:332-340", "skills/orchestrate/SKILL.md:388-397"],
+      "sources": ["skills/orchestrate/SKILL.md:289-299", "skills/orchestrate/SKILL.md:332-340", "skills/orchestrate/SKILL.md:391-400"],
       "note": "Refused at start (a diverged or stale run branch, an agent that does not resolve, a machine check), or halted on the way (the machine, a writer still running, the loop itself, a cost cap). The reason is in the draft pull request's status comment."
     },
     {
@@ -178,17 +178,17 @@
     },
     {
       "from": "issues-filed", "to": "preview", "label": "you run `/grimoire:conduct` on the project, or `/grimoire:orchestrate` by name",
-      "sources": ["skills/conduct/SKILL.md:38-63", "skills/orchestrate/SKILL.md:76-98", "skills/orchestrate/SKILL.md:100-104", "skills/orchestrate/SKILL.md:187-191"]
+      "sources": ["skills/conduct/SKILL.md:38-64", "skills/orchestrate/SKILL.md:76-99", "skills/orchestrate/SKILL.md:101-105", "skills/orchestrate/SKILL.md:188-192"]
     },
     {
       "from": "preview", "to": "loop-result", "label": "you say yes, and it is built: in conversations you can open, or as one closed run",
       "when": "it starts and nothing stops it",
-      "sources": ["skills/conduct/SKILL.md:83-184", "skills/orchestrate/SKILL.md:243-245", "skills/orchestrate/SKILL.md:301-307", "skills/orchestrate/SKILL.md:348-356"]
+      "sources": ["skills/conduct/SKILL.md:84-185", "skills/orchestrate/SKILL.md:244-245", "skills/orchestrate/SKILL.md:301-307", "skills/orchestrate/SKILL.md:348-356"]
     },
     {
       "from": "preview", "to": "loop-stopped", "label": "the run refuses to start, or halts on the way", "by": "app",
       "when": "a branch, an agent or a machine check fails, the loop itself fails, or a cost cap is hit",
-      "sources": ["skills/orchestrate/SKILL.md:289-299", "skills/orchestrate/SKILL.md:388-397"]
+      "sources": ["skills/orchestrate/SKILL.md:289-299", "skills/orchestrate/SKILL.md:391-400"]
     },
     {
       "from": "loop-stopped", "to": "preview", "label": "you fix what it names and run the same skill again: it resumes from its saved state",

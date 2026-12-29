@@ -460,6 +460,15 @@ test('a token file reaches every state, capped like the rest', () => {
   ])
 })
 
+test('a state a design names is captured whatever the cap: a drawn screen is compared with it, so none may be left out', () => {
+  const root = nativeApp()
+  const all = preview(root, ['components/atoms/button/button.tsx']).states.map((state) => state.id)
+  const named = ['screens-profile--default', all[0]]
+  const selection = preview(root, ['components/atoms/button/button.tsx'], { max: 1, named })
+  assert.deepEqual(selection.states.map((state) => state.id).sort(), [...named].sort())
+  assert.ok(!selection.left.some((state) => named.includes(state.id)) && !(selection.stale ?? []).some((state) => named.includes(state.id) && state.platforms.includes('ios')))
+})
+
 test('the states a design names come after the screens; one the catalog does not know is left out, and says so', () => {
   const root = nativeApp()
   const selection = preview(root, ['components/molecules/card.tsx'], { named: ['screens-profile--default', 'molecules-card--basic', 'screens-nowhere--default'] })

@@ -176,12 +176,13 @@ You give an intent. The factory takes it to a built feature, and you decide twic
 2. **Video in pitches them.** Its chapters: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, and your call. With Sigma set up, it shows the screens each prototype reaches, still and in motion. The bill estimates each variant from this machine's past runs.
 3. **You pick: A, B or neither.** A hook records your answer. Another refuses any build on a variant you did not pick, and no setting turns either off. Neither starts a new round, with your notes as its sources.
 4. **It builds the pick, unattended.** It runs `to-plan` and `to-issues`, then `conduct` in `factory` mode: each issue in a conversation of its own, test-first, gated by the review panel. You can open any of them, and it waits for none of your answers unless only you can decide.
-5. **Video out shows what you got.** Its chapters include what you got, the app running, what changed on screen (before and after), the changes to the plan, what was added that the design did not ask for, what was hard, the quality, and the bill.
-6. **You leave notes on the review page.** It plays each video by chapter, with that chapter's cards under it. A cosmetic or functional note becomes an issue, on your yes. An architectural one goes back to `roast`, then to a new video in.
+5. **It goes on until everything is done.** After each batch, a script checks every issue, every line of the spec and every designed screen, compared pixel by pixel with the built one. What is missing, edge cases included, becomes the next batch. No final pull request opens before that check says yes. Only what a person must test stays open, in an issue of its own that blocks nothing.
+6. **Video out shows what you got.** Its chapters include what you got, the app running, what changed on screen (before and after), the changes to the plan, what was added that the design did not ask for, what was hard, the quality, and the bill.
+7. **You leave notes on the review page.** It plays each video by chapter, with that chapter's cards under it. A cosmetic or functional note becomes an issue, on your yes. An architectural one goes back to `roast`, then to a new video in.
 
 How the videos are made (`tools/reel`):
 
-- **From the files, by scripts.** A script turns the prototype or the run into facts and a storyboard, never a model. A narrator agent writes only the words. A check refuses its storyboard if anything else changed.
+- **From the files, by scripts.** A script turns the prototype or the run into facts and a storyboard, never a model. A narrator agent writes only the words. A check refuses its storyboard if anything else changed. When it fails twice, the words come from the files, so there is always a video.
 - **Rendered on your machine.** Chrome draws each chapter as a stage the camera moves across, with no network. FFmpeg places the recorded clips and writes the MP4. The voices are Kitten's (grimoire-voice's natural voice), on your machine too.
 - **In your product's look.** Once Sigma has built a board, the videos can take an app's colours and fonts from its design system (`videos.look`). Where it lacks one, grimoire's fills the gap, and the render's report names it.
 - **The same every time.** The tools' versions are pinned. When Chrome, FFmpeg, Node or Kitten changes, a reference reel renders again, and its frames are compared with the stored ones before any video renders.
@@ -423,7 +424,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/setup`](skills/setup/SKILL.md) | First run: explore the project, propose agents, memory, roster, loop config; write on approval. A re-run shows one diff and writes only what is approved |
 | [`skills/roast`](skills/roast/SKILL.md) | Stress-test a design: docs and code recon in parallel, self-answer ladder, open-source references, one question at a time |
 | [`skills/prototype`](skills/prototype/SKILL.md) | Two throwaway prototypes, A and B, to pick from: a self-roast that asks nothing, each answer sourced or marked as a recommendation, then both built under a cap |
-| [`skills/factory`](skills/factory/SKILL.md) | The dark factory: prototype A and B, pitch them in video in, build the one the owner picks (a hook holds the build until then), then video out and the review page |
+| [`skills/factory`](skills/factory/SKILL.md) | The dark factory: prototype A and B, pitch them in video in, build the one the owner picks (a hook holds the build until then), in batches until every issue, every line of the spec and every screen is done, then video out and the review page |
 | [`skills/to-plan`](skills/to-plan/SKILL.md) · [`skills/to-issues`](skills/to-issues/SKILL.md) | Spec → plan → vertical-slice issues |
 | [`skills/tdd`](skills/tdd/SKILL.md) | Red, green, refactor, one behaviour at a time |
 | [`skills/debug`](skills/debug/SKILL.md) | A bug whose cause is not clear: reproduce, narrow down, state the root cause with its `path:line`, pin it with a failing test, fix only the cause |
