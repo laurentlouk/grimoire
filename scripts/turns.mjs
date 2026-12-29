@@ -71,8 +71,8 @@ export function readBook(dir = heavyDir(), now = Date.now()) {
   try { b = lstatSync(file).isFile() ? JSON.parse(readFileSync(file, 'utf8')) : EMPTY } catch { b = EMPTY }
   const list = (v) => (Array.isArray(v) ? v : [])
   const jobs = list(b.jobs).filter((j) => !gone(j.held))
-  // a hold lasts as long as a command of its holder runs, whatever its time
-  return { jobs, leases: list(b.leases).filter((l) => l.until > now || jobs.some((j) => j.at && !j.hold && j.who === l.who)), first: list(b.first), seen: b.seen && typeof b.seen === 'object' ? b.seen : {} }
+  // a hold lasts as long as a command of its holder runs or waits, whatever its time
+  return { jobs, leases: list(b.leases).filter((l) => l.until > now || jobs.some((j) => !j.hold && j.who === l.who)), first: list(b.first), seen: b.seen && typeof b.seen === 'object' ? b.seen : {} }
 }
 /** Changes the book, alone: `fn(book)` returns what this returns. */
 export function withBook(fn, dir = heavyDir()) {
@@ -189,13 +189,13 @@ export function lease(job, { minutes = LEASE } = {}, dir = heavyDir()) {
 }
 /** Leaves the queue. */
 export const stopWaiting = (held, dir = heavyDir()) => withBook((book) => { book.jobs = book.jobs.filter((j) => j.held !== held) }, dir)
-/** Gives back `name`, or all that `who` holds, its place before the others with it. Returns the names. */
-export function giveBack(who, name = null, dir = heavyDir()) {
+/** Gives back `name`, or all that `who` holds. `over`: its piece is, so its place before the others goes too. Returns the names. */
+export function giveBack(who, name = null, { over = false } = {}, dir = heavyDir()) {
   if (!existsSync(path.join(dir, 'turns.json'))) return []
   return withBook((book) => {
     const mine = book.leases.filter((l) => l.who === who && (name === null || l.name === name))
     book.leases = book.leases.filter((l) => !mine.includes(l))
-    if (name === null) book.first = book.first.filter((f) => f !== who)
+    if (over) book.first = book.first.filter((f) => f !== who)
     return mine.map((l) => l.name)
   }, dir)
 }

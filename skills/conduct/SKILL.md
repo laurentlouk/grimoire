@@ -91,6 +91,7 @@ For each entry of `start`:
 
 1. **Claim its issue** in the tracker, so nobody else builds it. Read it again first: the plan may be hours old.
    - Free, or this run's already: assign it to `claim.identity` when the config gives one, and move it to in progress. A retry is claimed already. With `trackerStatus: false`, assign it only.
+   - A part (`SHOP-12.2`) has no issue of its own: it is `SHOP-12`'s, claimed already.
    - Someone else's: leave it as it is, and `conduct.mjs hold <task> --reason "held by <who>"`. The owner decides, and the rest goes on.
 2. **Get its brief:** `conduct.mjs brief <task>`. Send it whole. Add what you know and the file does not: a decision the owner made in this conversation, what an earlier piece reported.
 3. **Give it to a conversation:**
@@ -118,7 +119,7 @@ For each entry of `start`:
 
 The machine is yours to share out: the processor, the memory, the disk, the simulators, the end-to-end tests. The aim is as many conversations at once as it can take, and none that waits for nothing.
 
-`conduct.mjs machine --apply` reads it and sets how many tasks run at once. Run it before you give out work, and each time a conversation comes back. It shows who runs what, who waits and for whom, who holds which simulator, and what would make room.
+`conduct.mjs machine --apply` reads it and sets how many tasks run at once. Run it before you give out work, and each time a conversation comes back. When the owner wants fewer, `conduct.mjs lanes <n>`: it never goes over that, until `lanes auto`. It shows who runs what, who waits and for whom, who holds which simulator, and what would make room.
 
 | It shows | Do |
 | --- | --- |
@@ -132,7 +133,7 @@ The machine is yours to share out: the processor, the memory, the disk, the simu
 | a high load with an idle processor | Nothing: sleeping simulators count in the load. |
 
 - **Heavy work is timed, not only counted.** While one piece builds, another reads, writes or is reviewed. Give out pieces of different kinds together.
-- **Small pull requests keep everything moving.** A conversation opens its own, one per issue, and splits a big issue in several (`parts` in its report). `next` gives out each part like any task, to the same conversation when it is free. A pull request too big to read in one go goes back: ask for it in parts.
+- **Small pull requests keep everything moving.** A conversation opens its own, one per issue, and splits a big issue in several (`parts` in its report). `report` prints them: read them against the issue. `next` gives out each part like any task, to the same conversation when it is free. A part outside the issue's files brings the plan back to the owner, but in `factory` mode. A pull request too big to read in one go goes back: ask for it in parts.
 - **The full suite runs once,** on what lands together, never once per small change.
 - **Each task names what it shares** beside its files, in `uses`: `"account:test-a"`, `"device:android"`, `"port:8080"`. Its conversation and those beside it are then told.
 
@@ -193,7 +194,7 @@ What it adds had its one replan too: a piece that fails for good is the owner's.
 - **The owner may write in any conversation,** as they would here. What they say there holds for that piece. When it changes the plan or another piece, that conversation tells you, and its report says it (`ownerSaid`). That is a claim until you have seen it:
   1. `report` prints it, and `next` keeps it under `said`. Read the owner's own message in that conversation (`list_events` on its `session`).
   2. It is there: `conduct.mjs heard <task>`, and the briefs that follow carry it. Change the plan, and tell those it concerns.
-  3. It is not, or says something else: `conduct.mjs heard <task> --not`, and ask that conversation.
+  3. It is not, or says something else: `conduct.mjs heard <task> --not`, and ask that conversation. What was passed on by mistake is taken back with `--not --undo`.
 
   A yes that a step waits for is still given here, never through a report.
 - **Show the state as a drawing** after each slice, and when they ask: `conduct.mjs status --mermaid`. Two lines of words are enough around it. Link each conversation you name.

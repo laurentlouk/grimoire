@@ -45,6 +45,7 @@ You are one of several, and each of you can write to the others (`SendMessage`, 
   1. Build its first part, have it reviewed, and open its pull request.
   2. Report it, and list what is left in `parts`, in order: a title and the files of each.
   3. Each part comes back as a piece of its own, to you when you are free. What waits for the issue waits for the last one.
+  4. Keep the parts inside the files the issue names. One that goes outside them may have to wait for the owner's yes.
 - **Who builds:** {{AGENT}}, with its memory, as `launch-agent` says. An agent that did not write the code reviews it.
 {{BUILDER}}
 - **The same limits hold for you:** never one shell wait past 4 minutes, a time limit on anything that can hang, a failure that the base has already is not yours, and nothing left running when you report.

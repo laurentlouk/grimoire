@@ -7,17 +7,17 @@ Many conversations share one machine, and `conduct` knew little of it. It ran tw
 - **A heavy command starts when there is room for it.** `conduct.mjs heavy` reads the idle processor, the memory and the disk, and counts what the others take. What a command needs is what it used the last time. A small one passes a big one that does not fit yet, for ten minutes.
 - **What only one can use has a name and a holder:** `--uses e2e:api`, `device:<its id>`, `port:8080`, `account:test-a`. Two that use the same thing never overlap. A project whose stack can run twice says so, in `machine.shares`.
 - **`conduct.mjs take` and `give`** hold something outside of a command, such as a simulator someone taps in. A hold runs out by itself, and goes back when the piece is reported.
-- **`conduct.mjs machine --apply`** shows who runs what, who waits and for whom, which simulators nobody holds, and what would make room. It sets how many tasks run at once: up to eight on ten cores, no more than the memory takes, and none stopped.
+- **`conduct.mjs machine --apply`** shows who runs what, who waits and for whom, which simulators nobody holds, and what would make room. It sets how many tasks run at once: up to eight on ten cores, no more than the memory takes, and none stopped. It never goes over what the owner set with `lanes <n>`.
 - **`conduct.mjs first <task>`** puts a piece's commands before the others.
 - **Conversations watch each other.** Each brief says who works beside it, how to write to them, and what they share: the repository, or a thing in `uses`. `start` prints whom to tell when a new one comes. They say it before they change what another one uses, and ask to be woken when what they need is free.
 - **The owner may write in any conversation.** What they say there that changes the plan comes back in the report, in `ownerSaid`. The conductor reads their message in that conversation, then `conduct.mjs heard <task>` puts it in the briefs that follow.
-- **A big issue goes out in several small pull requests.** The conversation opens the first one, and lists what is left in `parts`. Each part is a piece of its own, `SHOP-12.2` and on, with its own review. What waits for the issue waits for the last part.
+- **A big issue goes out in several small pull requests.** The conversation opens the first one, and lists what is left in `parts`. Each part is a piece of its own, `SHOP-12.2` and on, with its own review. What waits for the issue waits for the last part. A part outside the issue's files needs the owner's yes again, but in `factory` mode.
 - **A task's id holds only letters, digits and `# . / : @ _ -`,** since it goes into commands. Every path in a brief's commands is quoted.
 - **`room.mjs`** no longer judges by the load. It says when a high one is only sleeping simulators.
 
 It replaces the two fixed turns of `conduct.mjs heavy`. `--slots <n>` still asks to be one of at most n.
 
-Tests: `scripts/turns.test.mjs`, 77 checks, new. `scripts/conduct-run.test.mjs`, 211 checks.
+Tests: `scripts/turns.test.mjs`, 77 checks, new. `scripts/conduct-run.test.mjs`, 226 checks.
 
 ## 0.137.0 — The factory ends when the whole prototype is built, with both videos
 

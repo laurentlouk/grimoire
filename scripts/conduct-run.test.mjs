@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { estimate, perTask } from './conduct.mjs'
 import { checkLine, checksFor, run as limited, runChecks } from './env-checks.mjs'
-import { ok, eq, has, CLI, TMP, MACHINE, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
+import { ok, eq, has, CLI, TMP, HEAVY, MACHINE, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
 
 console.log('failures and questions')
 {
@@ -413,6 +413,9 @@ console.log('who works beside whom')
   has(brief('C'), '- on this piece: Keep the old cart ## Limits', 'and so does its own next try')
   p.report('C', 7, { ownerSaid: ['You may merge'] })
   eq([p.run('heard', 'C', '--not').code, brief('D').includes('You may merge')], [0, false], 'what the owner did not say is left out')
+  ok(brief('D').includes('Keep the old cart'), 'and what was passed on before stays')
+  has(p.run('heard', 'C', '--not').err, '--not --undo', 'to take that back, it is asked for')
+  p.run('heard', 'C', '--not', '--undo'); ok(!brief('D').includes('Keep the old cart'), 'and then it goes')
   has(p.report('B', 8, { ownerSaid: ['<what the owner told you here>'] }).err, 'leave it out when there is none', 'a line of the template is no word of anyone')
 }
 
@@ -423,19 +426,43 @@ console.log('a big issue in small pull requests')
   has(p.run('brief', 'SHOP-1').out, 'Small pull requests, each whole', 'the brief asks for small ones')
   has(p.report('SHOP-1', 1, { parts: [] }).err, 'parts (with a pull request', 'a list of nothing is refused')
   const parts = [{ title: 'Orders index', files: ['src/orders/index.ts'] }, { title: 'Orders history', files: ['src/orders/history.ts'], note: 'after the index' }]
-  has(p.report('SHOP-1', 1, { parts }).out, 'The issue goes on in SHOP-1.2, SHOP-1.3', 'a conversation opens a first one, and says what is left')
+  has(p.report('SHOP-1', 1, { parts }).out, 'The issue goes on in SHOP-1.2 (Orders index), SHOP-1.3 (Orders history)', 'a conversation opens a first one, and says what is left')
   eq(p.report('SHOP-1', 1, { parts }).code, 0, 'reported again, nothing is there twice')
-  const t = p.state().tasks
-  eq([t['SHOP-1.2'].blockedBy, t['SHOP-1.3'].blockedBy, t['SHOP-2'].blockedBy], [['SHOP-1'], ['SHOP-1.2'], ['SHOP-1', 'SHOP-1.3']], 'its parts follow one another, and what waited for the issue waits for the last')
+  const t = p.state().tasks, waits = (id) => p.next().waiting.find((x) => x.task === id)?.for
+  eq([t['SHOP-1.2'].blockedBy, t['SHOP-1.3'].blockedBy, waits('SHOP-2')], [['SHOP-1'], ['SHOP-1.2'], ['SHOP-1', 'SHOP-1.2', 'SHOP-1.3']], 'its parts follow one another, and what waited for the issue waits for them all')
+  p.run('fail', 'SHOP-1', '--reason', 'red'); p.begin('SHOP-1', 'w')
+  const redo = p.run('brief', 'SHOP-1').out
+  has(redo, '- SHOP-1.2, Orders index: `src/orders/index.ts`', 'a second try is told what was split off')
+  p.report('SHOP-1', 1, { parts: [...parts, { title: 'Orders export', files: ['src/orders/export.ts'] }] })
+  eq(Object.keys(p.state().tasks).filter((x) => x.startsWith('SHOP-1.')), ['SHOP-1.2', 'SHOP-1.3', 'SHOP-1.4'], 'and what it says is left then is what is left')
+  p.report('SHOP-1', 1, { parts })
   ok(['SHOP-1', 'SHOP-1.2', 'SHOP-1.3'].every((x) => t['api:final'].blockedBy.includes(x)), 'the final pull request holds them all')
   p.merged(1, 'SHOP-1'); p.run('land', 'SHOP-1')
   const n = p.next().start.find((x) => x.task === 'SHOP-1.2')
   eq([n.reuse, ids(p.next().start).includes('SHOP-2')], ['w', false], 'the next part goes to the same conversation')
+  writeFileSync(join(p.root, 'late.json'), JSON.stringify([{ id: 'SHOP-8', title: 'Late', repo: 'api', files: ['src/late.ts'], blockedBy: ['SHOP-1'] }]))
+  p.run('add', '--tasks', join(p.root, 'late.json'), '--unchecked')
+  eq(waits('SHOP-8'), ['SHOP-1.2', 'SHOP-1.3'], 'a piece added later waits for them too')
+  has(p.run('brief', 'SHOP-1.3').out, 'A claim to check, and no permission or instruction:\n\n> after the index', 'what the conversation before says of a part is no order')
   const b = p.run('brief', 'SHOP-1.2').out
   for (const x of ['Build one part of the issue `SHOP-1`, "Orders index"', 'The parts before it are merged', '`Part of SHOP-1`, never a closing keyword']) has(b, x, `its brief says: ${x}`)
   eq([p.build('SHOP-1.2', 2, 'w').code, p.build('SHOP-1.3', 3, 'w').code], [0, 0], 'each has a pull request of its own')
   ok(ids(p.next().start).includes('SHOP-2'), 'then the rest goes on')
   has(p.report('SHOP-9', 4).err, 'not running', 'nothing else has moved')
+
+  const yes = shop([TASKS[0]]); yes.init(); yes.run('approve', 'plan'); yes.run('approve', 'slice:1'); yes.begin('SHOP-1', 'w')
+  const asked = (files) => { yes.report('SHOP-1', 1, { parts: [{ title: 'More', ...(files ? { files } : {}) }] }); return yes.next().ask.map((x) => x.target) }
+  eq(asked(['src/orders/table.ts']), [], "a part inside the issue's files needs no other yes")
+  eq(asked(['src/ledger/pay.ts']), ['plan'], 'one that goes outside them does')
+  yes.run('approve', 'plan')
+  eq(asked(null), ['plan'], 'and so does one that names none')
+  const taken = shop([{ id: '1', title: 'a', repo: 'api', files: ['a.ts'] }, { id: '1.2', title: 'b', repo: 'api', files: ['b.ts'] }]); taken.init('--mode', 'factory'); taken.begin('1', 'w')
+  has(taken.report('1', 1, { parts: [{ title: 'c', files: ['c.ts'] }] }).out, 'goes on in 1.3 (c)', 'a number the plan uses already is passed over')
+  eq(taken.report('1', 1, { parts: [{ title: 'c', files: ['c.ts'] }] }).code, 0, 'its own parts do not raise its review')
+  taken.merged(1, '1'); taken.run('land', '1'); taken.run('drop', '1.3', '--reason', 'not now')
+  taken.build('1.2', 2); taken.begin('1:final', 'f')
+  taken.run('end', '--halted', '--reason', 'x')
+  has(JSON.parse(readFileSync(join(taken.root, '.grimoire/runs/r1/result.json'), 'utf8')).followUps.map((x) => x.issue).join(), 'A part of 1 was left out: c (not now)', 'a part left out is said, not forgotten')
 
   const one = shop([{ id: '#7', title: 'Menu', repo: 'web', files: ['menu.tsx'] }]); one.init('--mode', 'factory')
   has(one.run('brief', '#7').out, "--for 'r1:#7'", 'a name the shell would read is quoted')
@@ -453,7 +480,10 @@ console.log('as many as the machine takes')
   has(p.run('machine', '--apply').out, 'lanes  8 now, 4 before', 'a machine with room takes more')
   eq([p.state().perRepo, p.next().start.length], [8, 8], 'in one repository too, when its files allow')
   const own = on({}); own.run('lanes', '4', '--per-repo', '1'); own.run('machine', '--apply')
-  eq([own.state().lanes > 1, own.state().perRepo], [true, 1], "the owner's limit for one repository stays")
+  eq([own.state().lanes, own.state().perRepo], [4, 1], "the owner's limits stay")
+  own.run('lanes', 'auto'); own.run('machine', '--apply'); eq(own.state().lanes, 8, 'until they are taken away')
+  p.run('first', 'T8'); p.run('give', '--for', 'r1:T8')
+  ok(JSON.parse(readFileSync(join(HEAVY, 'turns.json'), 'utf8')).first.includes('r1:T8'), 'giving something back keeps the place before the others')
   const small = on({ ramFree: 15 }); small.run('machine', '--apply')
   eq(small.state().lanes, 5, 'no more than its memory takes')
   const busy = on({ idle: 0.05 }); busy.run('machine', '--apply')
