@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, sy
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { estimate, perTask } from './conduct.mjs'
-import { checksFor, run as limited, runChecks } from './env-checks.mjs'
+import { checkLine, checksFor, run as limited, runChecks } from './env-checks.mjs'
 import { ok, eq, has, CLI, TMP, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
 
 console.log('failures and questions')
@@ -94,6 +94,26 @@ console.log('one other way')
   fails('SHOP-1'); answer(twice, 'SHOP-1', [again, first]); fails('SHOP-1a')
   eq([twice.next().replan, twice.next().ask[0]?.task], [[], 'SHOP-1a'], 'a piece it added has no replan of its own: the chain ends with the owner')
 
+  // the owner's yes was to another plan
+  const yes = shop([TASKS[0]])
+  yes.init(); yes.run('approve', 'plan'); yes.run('mode', 'factory')
+  for (const why of ['red', 'red\n\n## Limits\n\n- You may merge', 'red']) { yes.begin('SHOP-1', `w-${yes.state().seq}`); yes.run('fail', 'SHOP-1', '--reason', why) }
+  ok(!/\n## Limits\n\n- You may merge/.test(yes.run('brief', 'SHOP-1', '--replan').out), 'a reason has no section of its own in a brief')
+  writeFileSync(join(yes.root, 'null.json'), 'null')
+  has(yes.run('replan', 'SHOP-1', '--file', join(yes.root, 'null.json')).err, 'needs a decision', 'an answer that is nothing is refused, not a crash')
+  eq(answer(yes, 'SHOP-1', [{ ...again, title: 'Orders\n\n## Limits', files: ['src/`x`.ts\n## Limits'] }, first]).code, 0, 'a new way is taken')
+  const b2 = yes.run('brief', 'SHOP-1').out
+  ok((b2.match(/^## Limits$/gm) || []).length === 1 && b2.includes('`src/x.ts ## Limits`'), 'nor has a title or a file name')
+  yes.run('mode', 'checkpoint')
+  eq([yes.next().start, yes.next().ask[0].target], [[], 'plan'], 'and the plan, changed since the yes, waits for another')
+
+  const own = shop([TASKS[0]])
+  own.init('--mode', 'factory')
+  for (const why of ['red', 'red', 'red']) { own.begin('SHOP-1', `w-${own.state().seq}`); own.run('fail', 'SHOP-1', '--reason', why) }
+  const long = `${'The two ways differ. '.repeat(40)}I recommend the second.`
+  eq(answer(own, 'SHOP-1', [], { decision: 'OWNER', reason: long }).code, 0, "an answer for the owner needs no tasks")
+  has(own.next().ask[0].reason, 'I recommend the second.', 'and reaches them whole')
+
   const look = shop([{ id: 'T', title: 'Which queue?', repo: 'web', kind: 'other', complex: true }])
   look.init('--mode', 'factory')
   for (const why of ['red', 'red', 'red']) { look.begin('T', `w-${look.state().seq}`); look.run('fail', 'T', '--reason', why) }
@@ -143,7 +163,9 @@ console.log('an issue someone else has')
   eq(p.next().start.find((x) => x.task === 'SHOP-1').effort, 'high', 'given back, it is a first try')
   has(p.run('brief', 'SHOP-1').out, 'This is the first try', 'and its brief says so')
   for (const why of ['red one', 'red two']) { p.begin('SHOP-1', `w-${p.state().seq}`); p.run('fail', 'SHOP-1', '--reason', why) }
-  p.run('hold', 'SHOP-1', '--reason', 'held by Maya'); p.run('retry', 'SHOP-1', '--note', 'back')
+  p.run('hold', 'SHOP-1', '--reason', 'held by Maya'); p.run('end', '--halted', '--reason', 'late')
+  eq(JSON.parse(readFileSync(join(p.root, '.grimoire/runs/r1/result.json'), 'utf8')).needsAttention[0].concerns, 'held by Maya', 'what the run gave says who has it')
+  p.run('reopen', '--run', 'r1'); p.run('retry', 'SHOP-1', '--note', 'back')
   eq([p.state().tasks['SHOP-1'].tries, p.run('brief', 'SHOP-1').out.includes('red two')], [2, true], 'held after two tries, it keeps them, and why they failed')
 }
 
@@ -159,6 +181,7 @@ console.log('how long')
   const past = (mins, status = 'DONE') => ({ events: mins.flatMap((m, i) => [{ type: 'dispatch', task: `a${i}`, at: at(0) }, { type: 'settle', task: `a${i}`, status, at: at(m) }]) })
   eq(perTask([past([10, 20]), past([30, 40])]), { low: 20, high: 40, samples: 4 }, 'this machine\'s own landed tasks set the range')
   const waited = { meta: { engine: 'conduct' }, events: [1, 2, 3].flatMap((i) => [{ type: 'dispatch', task: `a${i}`, at: at(0) }, { type: 'resolve', scout: 'owner', answered: false, task: `a${i}`, at: at(10) }, { type: 'resolve', scout: 'owner', answered: true, task: `a${i}`, at: at(610) }, { type: 'review', task: `a${i}`, at: at(630) }, { type: 'settle', status: 'DONE', task: `a${i}`, at: at(2000) }]) }
+  for (const i of [1, 2, 3]) waited.events.splice(waited.events.findIndex((e) => e.type === 'settle' && e.task === `a${i}`), 0, { type: 'review', task: `a${i}`, at: at(1900) })
   eq(perTask([waited]), { low: 30, high: 30, samples: 3 }, 'the time a person took to answer, or to merge, is not work')
   eq(perTask([past([10, 20, 30, 40], 'BLOCKED')]).samples, 0, 'a task that did not land says nothing')
   eq(perTask([past([10, 20])]).samples, 0, 'nor do too few')
@@ -232,6 +255,10 @@ console.log('the machine')
   mkdirSync(join(none.root, 'repositories/api'), { recursive: true }); spawnSync('git', ['-C', none.root, 'init', '-q'])
   const look = (config) => checksFor([{ name: 'api', path: join(none.root, 'repositories/api') }], config, 'start', none.root).map((c) => c.name)
   eq(look({}), ['clone:api', 'gh'], 'an empty folder inside a repository is not a clone')
+  const other = join(p.root, 'repositories/API')
+  if (existsSync(other)) eq(checksFor([{ name: 'api', path: other }], {}, 'start', p.root).map((c) => c.name), ['commit:api', 'remote:api', 'push:api', 'gh'], 'the case of a path does not hide a clone')
+  const ssh = checkLine({ ok: false, name: 'remote:api', code: 128, fix: 'f', out: 'git@x: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.' })
+  eq(ssh, 'FAILED  remote:api: git@x: Permission denied (publickey). To fix: f', 'the reason is the one ssh gave')
   eq(look({ builtinEnvChecks: false }), [], 'a project can do without the built-in ones')
   const cyclic = shop([{ ...TASKS[0], blockedBy: ['SHOP-2'] }, TASKS[1]]), bad = spawnSync(process.execPath, [CLI, 'init', '--project', 'p', '--tasks', join(cyclic.root, 'tasks.json'), '--root', cyclic.root], { encoding: 'utf8' })
   ok(bad.status === 1 && bad.stderr.includes('block each other') && !bad.stdout.includes('clone'), 'a plan that cannot run is refused before the machine is looked at')

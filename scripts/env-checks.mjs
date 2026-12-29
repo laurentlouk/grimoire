@@ -14,7 +14,7 @@
 // inside the two minutes a shell call has. One that fails is run once more when there is time: a blip is
 // no failure. What a check started is stopped with it, and so is everything when this is interrupted.
 // Used by scripts/conduct.mjs (`check`, `init`, `add`, `replan`). Plain Node, no dependencies.
-import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { constants, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -25,6 +25,7 @@ export const DEADLINE = 90 // and all of them together
 const BUILT_IN = /^(clone:|commit:|remote:|push:|shell:|power$|gh$|hook$)/
 
 const groups = new Set() // what runs now, by the pid of its group
+const outputs = new Set() // the folders their output goes to
 const scratch = new Map() // folder → the repository its worktree is registered in
 const kill = (pid) => { try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ } }
 
@@ -35,7 +36,8 @@ const kill = (pid) => { try { process.kill(-pid, 'SIGKILL') } catch { /* gone */
  */
 export function run(cmd, args, seconds, { cwd, env = {} } = {}) {
   return new Promise((resolve) => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'grimoire-env-out-')), file = path.join(dir, 'out'), fd = openSync(file, 'w')
+    const dir = mkdtempSync(path.join(tmpdir(), 'grimoire-env-out-')), file = path.join(dir, 'out'), fd = openSync(file, 'w', 0o600)
+    outputs.add(dir)
     const child = spawn(cmd, args, { cwd, detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', ...env } })
     closeSync(fd)
     if (child.pid) groups.add(child.pid)
@@ -47,6 +49,7 @@ export function run(cmd, args, seconds, { cwd, env = {} } = {}) {
       if (child.pid) { kill(child.pid); groups.delete(child.pid) }
       const out = said ?? readFileSync(file, 'utf8').slice(-4000)
       rmSync(dir, { recursive: true, force: true })
+      outputs.delete(dir)
       resolve({ code, out: out.trim() })
     }
     const timer = setTimeout(() => end(142), seconds * 1000)
@@ -59,18 +62,18 @@ const drop = (dir) => { const repo = scratch.get(dir); scratch.delete(dir); rmSy
 async function signedCommit(repo, seconds) {
   const dir = mkdtempSync(path.join(tmpdir(), 'grimoire-env-')), tree = path.join(dir, 'wt')
   scratch.set(dir, repo)
+  const until = Date.now() + seconds * 1000
   try {
     const made = await run('git', ['-C', repo, 'worktree', 'add', '--detach', '--no-checkout', '-q', tree, 'HEAD'], seconds)
-    return made.code ? made : await run('git', ['-C', tree, '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-q', '-m', 'grimoire-env-probe'], seconds)
+    return made.code ? made : await run('git', ['-C', tree, '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-q', '-m', 'grimoire-env-probe'], Math.max(1, (until - Date.now()) / 1000))
   } finally { drop(dir) }
 }
 
 /** Why a checkout cannot be used, or null. An empty folder inside another repository would answer as that one. */
 function noClone(dir) {
   const git = (...a) => { const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : null }
-  const real = (p) => { try { return realpathSync(p) } catch { return null } }
-  const top = git('rev-parse', '--show-toplevel')
-  if (top === null || real(top) !== real(dir)) return 'there is no clone there'
+  // at a repository's top, the way down to here is empty: no path is compared, so its case does not matter
+  if (git('rev-parse', '--show-prefix') !== '') return 'there is no clone there'
   return git('rev-parse', '-q', '--verify', 'HEAD') === null ? 'the clone has no commit' : null
 }
 
@@ -105,6 +108,7 @@ export async function runChecks(checks, deadline = DEADLINE) {
   const stop = (signal) => {
     for (const pid of groups) kill(pid)
     for (const dir of [...scratch.keys()]) drop(dir)
+    for (const dir of outputs) rmSync(dir, { recursive: true, force: true })
     process.exit(128 + constants.signals[signal])
   }
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
@@ -118,8 +122,12 @@ export async function runChecks(checks, deadline = DEADLINE) {
   } finally { for (const s of signals) process.off(s, stop) }
 }
 
-/** The line that says why: git's own "fatal:" one, never the advice it ends on. */
-const reason = (out) => { const l = out.split('\n').map((x) => x.trim()).filter(Boolean); return l.find((x) => /^(fatal|error|gpg):/i.test(x)) ?? l.at(-1) }
+/** The line that says why: git's own "fatal:" one, never the advice it ends on, and ssh's above it when git only says that it could not read. */
+const reason = (out) => {
+  const l = out.split('\n').map((x) => x.trim()).filter(Boolean), at = l.findIndex((x) => /^(fatal|error|gpg):/i.test(x))
+  const said = at < 0 ? l.at(-1) : at > 0 && /could not read from remote/i.test(l[at]) ? l[at - 1] : l[at]
+  return said?.replace(/\.+$/, '')
+}
 export const checkLine = (r) => (r.ok ? `ok      ${r.name}${r.transient ? ' (on the second try)' : ''}`
   : `FAILED  ${r.name}: ${r.code === 142 ? 'it did not answer in time' : reason(r.out) || `exit ${r.code}`}. To fix: ${r.fix}`)
 

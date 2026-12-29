@@ -104,8 +104,9 @@ export function mask(v) {
   return isObj(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mask(x)])) : v
 }
 const words = (v) => { const t = text(v); return t && mask(t) }
-/** One line of someone's text: it goes into later briefs, where a heading of its own would read as ours. */
-const line = (v) => { const t = words(v); return t && t.replace(/\s+/g, ' ').slice(0, 500) }
+/** Someone's text on one line: it goes into later briefs, where a heading of its own would read as ours. */
+const flat = (v) => String(v).replace(/\s+/g, ' ').trim()
+const line = (v) => { const t = words(v); return t && flat(t) }
 
 // ─────────────────────────── models and effort ───────────────────────────
 // A model is named by its family: Claude Code resolves `opus` to the newest Opus, so a new version
@@ -159,7 +160,7 @@ function readTask(raw, at) {
   if (!id || !TASK_ID.test(id)) badCall(`${at}: id ${JSON.stringify(raw.id)} must be 1 to 80 characters, with no space, and not start with ":"`)
   if (FINAL.test(id)) badCall(`${id}: ids ending with ":final" are the script's own`)
   if (id in {}) badCall(`${id}: this id is reserved`)
-  const title = text(raw.title), repo = text(raw.repo)
+  const title = line(raw.title), repo = text(raw.repo)
   if (!title) badCall(`${id}: no title`)
   if (!repo) badCall(`${id}: no repo`)
   for (const k of ['files', 'blockedBy']) if (raw[k] !== undefined && !strings(raw[k])) badCall(`${id}: ${k} must be a list of strings`)
@@ -168,7 +169,7 @@ function readTask(raw, at) {
   if (raw.note !== undefined && !text(raw.note)) badCall(`${id}: note must be a text`)
   const slice = raw.slice === undefined ? 1 : raw.slice
   if (!Number.isInteger(slice) || slice < 0) badCall(`${id}: slice must be a whole number`)
-  return { id, title, repo, slice, files: [...new Set((raw.files || []).map((f) => f.trim()))], blockedBy: [...new Set((raw.blockedBy || []).map((b) => b.trim()))], kind: raw.kind || 'code', complex: raw.complex === true, ...(raw.note === undefined ? {} : { note: mask(raw.note.trim()) }) }
+  return { id, title, repo, slice, files: [...new Set((raw.files || []).map(line))], blockedBy: [...new Set((raw.blockedBy || []).map((b) => b.trim()))], kind: raw.kind || 'code', complex: raw.complex === true, ...(raw.note === undefined ? {} : { note: mask(raw.note.trim()) }) }
 }
 
 /** A list of tasks, each read, none there twice. */
@@ -240,7 +241,7 @@ function classifyOne(t, tasks, config, declared, changed = [], router = loadRout
 }
 function classify(tasks, config) {
   const router = loadRouter()
-  for (const t of Object.values(tasks)) if (t.state === 'waiting') { const c = classifyOne(t, tasks, config, t.files, [], router); t.policy = c.policy; t.docsOnly = c.docsOnly }
+  for (const t of Object.values(tasks)) if (t.state === 'waiting') { const c = classifyOne(t, tasks, config, t.files, [], router); t.policy = t.pr ? POLICIES[Math.max(POLICIES.indexOf(c.policy), POLICIES.indexOf(t.policy))] : c.policy; t.docsOnly = c.docsOnly } // what its pull request raised stays
 }
 
 // ─────────────────────────── where a repository's work lands ───────────────────────────
@@ -354,6 +355,8 @@ export function next(state, models = DEFAULT_MODELS) {
     const w = fits.find((x) => x.name === t.lastWorker) || fits[0] || null
     start.push({ task: t.id, title: t.title, repo: t.repo, ...m, reuse: w ? w.name : null, session: w ? w.id : null })
   }
+  // a changed plan is asked for at once, while the owner is there, and not when the next task is ready
+  if (state.mode === 'checkpoint' && !state.approvals.includes('plan') && !gates.has('plan')) { const left = all.filter((t) => t.state === 'waiting' && !isFinal(t)).map((t) => t.id); if (left.length) gates.set('plan', left) }
   for (const [target, tasks] of gates) ask.push({ kind: 'approve', target, tasks })
   const land = [], replan = []
   for (const t of all) {
@@ -386,10 +389,10 @@ export function perTask(runs) {
     const at = new Map(), took = new Map()
     for (const e of run.events) {
       const now = Date.parse(e.at), t = at.get(e.task)
-      if (e.type === 'dispatch') at.set(e.task, { from: now, waited: 0, asked: null })
+      if (e.type === 'dispatch') { at.set(e.task, { from: now, waited: 0, asked: null }); took.delete(e.task) }
       else if (!t) continue
       else if (e.type === 'resolve' && e.scout === 'owner') { if (e.answered) { t.waited += now - (t.asked ?? now); t.asked = null } else t.asked = now }
-      else if (e.type === 'review' && run.meta?.engine === 'conduct') took.set(e.task, now - t.from - t.waited)
+      else if (e.type === 'review' && run.meta?.engine === 'conduct') { if (!took.has(e.task)) took.set(e.task, now - t.from - t.waited) } // reported again, it was built the first time
       else if (e.type === 'settle' && LANDED.includes(e.status)) mins.push((took.get(e.task) ?? now - t.from - t.waited) / 60000)
     }
   }
@@ -709,7 +712,7 @@ function resultOf(s) {
   return {
     engine: 'conduct', halt: s.halt,
     done: work.filter(isDone).map((t) => t.id),
-    needsAttention: [...work, ...finals].filter((t) => ['stopped', 'asked', 'running'].includes(t.state) || (t.state === 'reported' && !awaitsPerson(s, t))).map((t) => ({ id: t.id, status: t.state.toUpperCase(), concerns: t.why ?? t.question ?? null })),
+    needsAttention: [...work, ...finals].filter((t) => ['stopped', 'asked', 'running'].includes(t.state) || (t.state === 'reported' && !awaitsPerson(s, t))).map((t) => ({ id: t.id, status: t.state.toUpperCase(), concerns: t.held ?? t.why ?? t.question ?? null })),
     blocked: work.filter((t) => t.state === 'waiting').map((t) => ({ id: t.id, dependsOn: t.blockedBy.filter((b) => s.tasks[b].state !== 'landed') })),
     prs: openPrs(s),
     ungatedRepos: finals.filter((t) => t.state !== 'landed' && t.state !== 'reported' && t.blockedBy.some((b) => s.tasks[b].state === 'landed')).map((t) => t.repo),
@@ -887,7 +890,7 @@ export const commands = {
     const t = taskOf(s, id)
     if (t.state !== 'stopped' || !t.replan) refuse(`${id} is not to be replanned: ${t.replanned ? 'it was, once' : `it is ${t.state}`}`)
     if (s.mode !== 'factory') refuse(`the run is in ${s.mode} mode: ${id} is the owner's, and so is its plan`)
-    const n = Object.values(s.tasks).filter((x) => x.replanned).length + 1
+    const n = s.replans = (s.replans ?? 0) + 1
     // the planner's words come from issues and pull requests: read from its file, never from a command line
     const answer = o.owner === true ? { decision: 'OWNER', reason: o.reason } : readJson(o.file ?? badCall('replan needs --file, the planner\'s answer, or --owner'))
     if (!isObj(answer) || !['REVISE', 'OWNER'].includes(answer.decision)) refuse('the planner\'s answer needs a decision, "REVISE" or "OWNER"')
@@ -906,6 +909,7 @@ export const commands = {
       if (t.pr && intoBase(s, t) && read.some((x) => x.id !== id && x.repo === t.repo && hasPr(x))) refuse(`${id} has a pull request into ${landsIn(s, t)} already: split, it would reach it in halves. That is the owner's to decide`)
       Object.assign(t, { state: 'waiting', tries: 1, lost: 0, replan: false, why: `${t.why}. The planner: ${reason}` })
       putIn(p, s, read)
+      forgetApprovals(s, read)
       // once is once for the whole of it: a piece that fails for good is the owner's too
       for (const x of read) s.tasks[x.id].replanned = true
       emit({ type: 'replan', n, decision: 'REVISE', reason, requeued: read.length, learnings })
@@ -1036,15 +1040,20 @@ export function mermaid(s) {
     ...STATES.map((k) => `  classDef ${k} fill:${COLORS[k]},stroke:none,color:#fff`)].join('\n')
 }
 
+const checkoutOf = (p, at) => path.resolve(mainCheckout(p.root) ?? p.root, at.path)
 /** The brief of a task's conversation: skills/conduct/brief.md with the task's facts in it. */
 export function brief(p, s, id, file = 'brief.md') {
   const t = taskOf(s, id)
   if (file === 'replan.md' && !(t.replan && s.mode === 'factory')) refuse(`${id} is not to be replanned`)
   const at = s.targets[t.repo], m = modelFor(t, p.models), final = isFinal(t), into = landsIn(s, t)
   const beside = s.spec && s.spec.replace(/-design\.md$/, '.delta.json'), delta = beside && beside !== s.spec && existsSync(beside) ? beside : null
+  // the builder adds to the delta on its own branch when it lives in this repository, else where it is
+  const inside = delta && !path.relative(checkoutOf(p, at), delta).startsWith('..') ? path.relative(checkoutOf(p, at), delta) : null
+  const writesDelta = !delta || !hasPr(t) || file !== 'brief.md' ? '' : `. You write in it what you had to add, as the \`implement\` skill says ("Changes to stored data")${inside ? `: in your worktree's own copy, \`${inside}\`, never the one in the checkout` : ''}. Another task may have added to it too: in a conflict, keep both`
   const list = (xs) => (xs.length ? xs.map((x) => `- ${x}`).join('\n') : '- none')
+  const code = (f) => `\`${f.replace(/`/g, '')}\`` // a declared entry may carry its own
   const lines = (...xs) => xs.filter(Boolean).map((x) => `- ${x}`).join('\n')
-  const checkout = path.resolve(mainCheckout(p.root) ?? p.root, at.path)
+  const checkout = checkoutOf(p, at)
   const facts = {
     TASK: t.id, TITLE: t.title, PROJECT: s.project, REPO: t.repo, CHECKOUT: checkout, AGENT: at.agent ? `\`${at.agent}\`` : 'the repository\'s team agent in `AGENTS.md`',
     MODEL: m.model, EFFORT: m.effort, POLICY: t.policy, PLUGIN,
@@ -1057,15 +1066,15 @@ export function brief(p, s, id, file = 'brief.md') {
     BUILDER: hasPr(t) ? `- **What the builder is told:** paste \`${PLUGIN}/workflows/briefs/implement.md\` whole into its brief, under the task. Those rules come from runs that went wrong. Where it says the loop, the header or the engine, that is you: the builder commits and returns, and you push and open the pull request.${delta ? ' Give it the delta\'s path and this task\'s changes in it, under "Data model changes".' : ''}` : '- **It is yours to do:** no builder is needed. Send a scout for a fact, when that is faster.',
     TRACKER: typeof p.config.toolHints?.tracker === 'string' ? `, reached with ${p.config.toolHints.tracker}` : '',
     LEARNED: list(s.learnings),
-    HISTORY: list(t.history.map((h, i) => `try ${i + 1}, in \`${h.worker}\`: ${h.why}${h.branch ? ` (branch \`${h.branch}\`${h.pr ? `, ${h.pr}` : ''})` : ''}`)),
+    HISTORY: list(t.history.map((h, i) => `try ${i + 1}, in \`${h.worker}\`: ${flat(h.why)}${h.branch ? ` (branch \`${h.branch}\`${h.pr ? `, ${h.pr}` : ''})` : ''}`)),
     AFTER: list(Object.values(s.tasks).filter((o) => !isFinal(o) && o.blockedBy.includes(t.id)).map((o) => `${o.id}, ${o.title}`)),
     TASKJSON: JSON.stringify([{ id: t.id, title: t.title, repo: t.repo, slice: t.slice, files: t.files, blockedBy: t.blockedBy, kind: t.kind, ...(t.complex ? { complex: true } : {}), note: '<what is done another way, and why the earlier tries failed>' }], null, 2),
-    DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``, delta && `what it changes in stored data, the delta: \`${delta}\`. You write in it what you had to add, as the \`implement\` skill says ("Changes to stored data"). Another task may have added to it too: in a conflict, keep both`].filter(Boolean)),
-    FILES: list(t.files.map((f) => `\`${f}\``)),
-    LANDED: list(t.blockedBy.filter((b) => s.tasks[b].state === 'landed').map((b) => `${b}, ${s.tasks[b].title}: ${s.tasks[b].report.pr ?? s.tasks[b].report.result}`)),
-    OTHERS: list(Object.values(s.tasks).filter((o) => o.id !== t.id && o.repo === t.repo && hasPr(o) && ['running', 'asked', 'reported'].includes(o.state)).map((o) => `${o.id}, ${o.title}: ${o.files.map((f) => `\`${f}\``).join(', ') || 'files not declared'}`)),
+    DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``, delta && `what it changes in stored data, the delta: \`${delta}\`${writesDelta}`].filter(Boolean)),
+    FILES: list(t.files.map(code)),
+    LANDED: list(t.blockedBy.filter((b) => s.tasks[b].state === 'landed').map((b) => `${b}, ${s.tasks[b].title}: ${s.tasks[b].report.pr ?? flat(s.tasks[b].report.result)}`)),
+    OTHERS: list(Object.values(s.tasks).filter((o) => o.id !== t.id && o.repo === t.repo && hasPr(o) && ['running', 'asked', 'reported'].includes(o.state)).map((o) => `${o.id}, ${o.title}: ${o.files.map(code).join(', ') || 'files not declared'}`)),
     AGAIN: t.tries + t.lost === 0 && !t.why ? 'This is the first try.'
-      : [`An earlier try did not land${t.why ? `: ${t.why}` : '.'}`, t.branch && !final ? `Its work is on \`${t.branch}\`${t.pr ? `, pull request ${t.pr}` : ''}. Go on with that branch and that pull request: read it first, and keep what is right.` : t.pr && final ? `Its pull request is ${t.pr}. Go on with it.` : t.lastWorker && !final ? `It was built in the conversation \`${t.lastWorker}\`. Look for a branch it left before you start again.` : null].filter(Boolean).join('\n\n'),
+      : [`An earlier try did not land${t.why ? `: ${flat(t.why)}` : '.'}`, t.branch && !final ? `Its work is on \`${t.branch}\`${t.pr ? `, pull request ${t.pr}` : ''}. Go on with that branch and that pull request: read it first, and keep what is right.` : t.pr && final ? `Its pull request is ${t.pr}. Go on with it.` : t.lastWorker && !final ? `It was built in the conversation \`${t.lastWorker}\`. Look for a branch it left before you start again.` : null].filter(Boolean).join('\n\n'),
     WHERE: !hasPr(t) ? `- The repository's checkout is \`${checkout}\`. Read it, and never edit it.`
       : final ? lines(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work on \`${at.branch}\` itself, in a git worktree of that repository under your own folder, from \`origin/${at.branch}\`. Fetch first.`, `Your pull request is \`${at.branch}\` into \`${at.base}\`.`)
         : lines(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work in a git worktree of that repository, under your own folder, on a branch of your own cut from \`origin/${into}\`. Fetch first.${at.branched ? ` Its name never starts with \`${into.split('/')[0]}/\`: the rules of the project's branch would apply to it.` : ''}`, at.branched && `When \`origin/${into}\` does not exist yet, create it: \`git push origin origin/${at.base}:refs/heads/${into}\`.`, `Your pull request goes into \`${into}\`. Its description says \`${at.branched ? `Part of ${t.id}` : `Closes ${t.id}`}\`${at.branched ? ', never a closing keyword' : ''}.`),
@@ -1194,7 +1203,7 @@ async function main(argv) {
   else if (cmd === 'list') { const l = openRuns(p.runs).map((s) => ({ runId: s.runId, project: s.project, mode: s.mode, status: s.status, landed: count(s, 'landed'), tasks: Object.values(s.tasks).filter((t) => !isFinal(t)).length })); say(o.json ? l : l.map((s) => `${s.runId} · ${s.project} · ${s.mode} · ${s.status} · ${s.landed}/${s.tasks}`).join('\n') || 'no conducted run') }
   else if (Object.hasOwn(commands, cmd ?? '')) {
     // a repository the run did not have is checked before its first task, as init checks the others
-    const more = o.unchecked ? null : cmd === 'add' && o.tasks ? readJson(o.tasks) : cmd === 'replan' && o.file ? readJson(o.file).tasks : null
+    const more = o.unchecked ? null : cmd === 'add' && o.tasks ? readJson(o.tasks) : cmd === 'replan' && o.file ? ((a) => (isObj(a) && a.decision === 'REVISE' ? a.tasks : null))(readJson(o.file)) : null
     if (Array.isArray(more)) {
       const had = read().targets, added = reposOf(readTasks(more, o.tasks ?? o.file)).filter((name) => !had[name]?.slug)
       if (added.length && !(await checkMachine(p, added, 'start', say))) refuse(`this machine cannot work in ${added.join(', ')} yet: fix what failed, then run ${cmd} again`)

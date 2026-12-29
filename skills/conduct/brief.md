@@ -34,7 +34,7 @@ Do not touch their files. When you need one of them, say so in a message to the 
 - **Model and effort:** this piece runs on `{{MODEL}}`, at `{{EFFORT}}` effort. An agent you send to write or review code runs on `opus`, at `high` effort or above. Never use Haiku, and never `low` effort: what is built here has to be checked, edge cases included.
 - **Who builds:** {{AGENT}}, with its memory, as `launch-agent` says. An agent that did not write the code reviews it.
 {{BUILDER}}
-- **They hold for you too:** never one shell wait past 4 minutes, a time limit on anything that can hang, a failure that the base has already is not yours, and nothing left running when you report.
+- **The same limits hold for you:** never one shell wait past 4 minutes, a time limit on anything that can hang, a failure that the base has already is not yours, and nothing left running when you report.
 - **Review policy:** `{{POLICY}}` at least (`{{PLUGIN}}/workflows/policies.md`). It goes up when what you changed asks for it, never down. Fix every finding, minors and nits included.
 - **Sigma:** {{SIGMA}}
 - **Explore before asking; don't guess.** A fact in the docs, the code, the config or the history is looked up. Only a decision that is the owner's comes back as a question.

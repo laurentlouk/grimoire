@@ -132,10 +132,10 @@ A conversation that ends its turn wakes you with its last words. Its report is a
 
 ### Several stall at once: look at the machine
 
-A task `BLOCKED`, two conversations that go silent, or a push that fails can be the machine: a signing key that locked, a network that dropped. Run `conduct.mjs check --stall` before you give anything out again.
+A task `BLOCKED`, two conversations that go silent, or a push that fails can be the machine: a signing key that locked, a network that dropped. Run `conduct.mjs check --stall` before you record a `BLOCKED`, and before you give anything out again.
 
-- **It fails:** start nothing new, and give the owner the fix it prints. Record the tasks it stopped with `fail … --lost`: the machine's fault is not a failed try.
-- **It passes:** the cause is in the work.
+- **It fails:** start nothing new, and give the owner the fix it prints. Do not `report` the `BLOCKED` it caused, since that counts as a try. Record that task with `conduct.mjs fail <task> --reason "<what failed>" --lost` instead.
+- **It passes:** the cause is in the work. Record the report as it is.
 
 ### `replan`: one other way, in `factory` mode
 
@@ -176,7 +176,7 @@ The last pull requests, `<repo>:final`, take each project branch into its base, 
 1. When `next` says `finished`, run `conduct.mjs end`. To stop earlier, on the owner's word: `end --halted --reason "<why>"`, and tell the conversations to stop. `reopen --run <id>` goes on with it later.
 2. **What drifted.** The work is on the forge, not in the configured checkouts. For each repository, make a worktree of what was built, `git -C <checkout> worktree add --detach <project>/.grimoire/conduct/<runId>/<repo> origin/<its branch>` after a fetch. Then run one recap over them all, as `implement` does: `change-review.mjs recap --root <project> --base <base> --id <runId> --checkout <repo>=<that worktree> …`. Remove the worktrees once the videos, if any, are made.
 3. **Report** what the owner has now, the pull requests that wait for them, the `followUps` and `concerns` of the reports, and what each stopped task needs.
-4. **Hand back what is not built.** That is each issue this run claimed whose task is waiting, stopped or dropped. One whose pull request is open, or waits for a person's merge, stays in review.
+4. **Hand back what is not built.** That is each issue this run claimed whose task has not landed: waiting, running, asked, stopped or dropped. One whose pull request is open, or waits for a person's merge, stays in review.
    - Undo what the claim did, and no more: unassign it when this run assigned it, and move it back to to-do when this run moved it.
    - Add one comment that says why. Leave one that someone else has taken since.
 5. **Learn from it.** `conduct.mjs learn --run <id>` prints the learning step's brief, or says that the run was clean. When it prints one, launch it at once, without asking: one background agent, `general-purpose`, on `opus` at `high` effort, with that text as its whole prompt. Give it a worktree (`isolation: "worktree"`) when this session's folder is the project's repository. Say in a line that it runs, and why. When it returns, report what it patched and its pull request: a person merges it.
