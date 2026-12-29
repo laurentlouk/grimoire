@@ -33,7 +33,8 @@ export const meta = {
 // args: { goal, repo, base, slug, proof, frozen: [path or glob], check?, gone?, setup?, rules?,
 //   batches?: [{id, title, files: [path], needs?: [id]}], lanes?: 4, maxRepairs?: 3,
 //   turn?: <a prefix for heavy commands> }
-// Returns { status: 'proved' | 'partial' | 'red' | 'refused', reason?, branch, worktree, head, batches, proof }.
+// Returns { status: 'proved' | 'partial' | 'red' | 'refused', reason?, branch, worktree, head, batches, proof,
+//   untouched? } — `untouched`: files a batch was to change and did not, which no proof can see.
 
 const a = typeof args === 'string' ? JSON.parse(args) : args || {}
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null)
@@ -97,8 +98,11 @@ const MAP = {
   },
 }
 
+/** An agent that throws, on a spent budget for one, is an agent that returned nothing: the run still ends on a status. */
+const ask = async (prompt, o) => { try { return await agent(prompt, o) } catch (e) { log(`${o.label}: ${(e && e.message) || e}`); return null } }
+
 // ── the runner: it runs commands and returns what they print ──
-/** Runs the steps, once more when the runner itself died: a dead runner says nothing about the code. */
+/** Runs the steps, once more when the runner itself died, or gave no commit: that says nothing about the code. */
 async function runner(label, phaseName, steps) {
   const prompt = `Run these commands in order, exactly as written, and return what they give. Change nothing yourself, and fix nothing. Stop at the first one that fails. A command that fails is a result, not a problem to solve. Run a long one in the background, and wait for it to end.
 
@@ -106,9 +110,12 @@ ${steps.map((s, i) => `${i + 1}. ${s.name}:\n\`\`\`sh\n${s.run}\n\`\`\``).join('
 
 Then, whatever happened, run the head command, and return what it printed:
 \`\`\`sh
-${git} rev-parse HEAD
+git -C ${q(a.repo)} rev-parse ${q(`refs/heads/${BRANCH}`)}
 \`\`\``
-  const go = (l) => agent(prompt, { label: l, phase: phaseName, schema: RUN, ...RUNNER })
+  const go = async (l) => {
+    const r = await ask(prompt, { label: l, phase: phaseName, schema: RUN, ...RUNNER })
+    return r && (r.steps.some((s) => s.exit !== 0) || /^[0-9a-f]{40}$/.test(r.head)) ? r : null
+  }
   return (await go(label)) || go(`${label} (again)`)
 }
 /** null when every step ran and passed, else what is wrong, in words a repairer can use. */
@@ -123,6 +130,7 @@ const wrong = (r, steps) => {
 const empty = (listing, says) => `out=$(${listing}) || exit 1; test -z "$out" || { printf '%s\\n' ${q(says)} "$out"; exit 1; }`
 const filled = (listing, says) => `out=$(${listing}) || exit 1; test -n "$out" || { printf '%s\\n' ${q(says)}; exit 1; }`
 const step = (name, run) => ({ name, run: `(${run})` })
+const onBranch = step('branch', `test "$(${git} symbolic-ref -q HEAD)" = ${q(`refs/heads/${BRANCH}`)} || { echo ${q(`${main} is not on ${BRANCH}: bring the work onto that branch, and check it out there`)}; exit 1; }`)
 const checkStep = step('check', inside(main, CHECK))
 const judgeStep = (dir) => step('judge', empty(`git -C ${q(dir)} diff --name-only ${a.base} -- ${SPECS} && git -C ${q(dir)} status --porcelain --untracked-files=all -- ${SPECS}`, 'these paths judge the change, and must be put back as they were:'))
 const changedStep = (b, from, name = 'changed') => step(name, filled(`${git} diff --name-only ${from} HEAD -- ${b.files.map(spec).join(' ')}`, `batch ${b.id} is merged, but none of its files changed: ${b.files.join(', ')}`))
@@ -130,13 +138,13 @@ const changedStep = (b, from, name = 'changed') => step(name, filled(`${git} dif
 /** Repairs the run's branch until `steps` pass, within the cap. → { ok, run, why, rounds } */
 async function settle(what, phaseName, steps, first, note = '') {
   let run = first
-  const again = [step('clean', empty(`${git} status --porcelain`, 'commit these, or remove them:')), ...steps]
+  const again = [...(steps.includes(onBranch) ? [] : [onBranch]), step('clean', empty(`${git} status --porcelain`, 'commit these, or remove them:')), ...steps]
   for (let round = 0; ; round++) {
     const why = wrong(run, round ? again : steps)
     if (!why) return { ok: true, run, why: null, rounds: round }
     if (round >= MAX_REPAIRS) return { ok: false, run, why, rounds: round }
     log(`${what}: red, repair ${round + 1} of ${MAX_REPAIRS}`)
-    await agent(`A change is under way, and its check is red. Find the cause and fix it in the code, then commit.
+    await ask(`A change is under way, and its check is red. Find the cause and fix it in the code, then commit.
 
 Goal: ${a.goal}
 Worktree: ${main} (branch ${BRANCH}). It started at ${a.base}: the old code there says what the behaviour must be.
@@ -144,7 +152,7 @@ What was just done: ${what}. ${note}
 What is wrong:
 ${why}
 
-Fix the cause, never the symptom, and never by taking the change back out. Run what failed until it passes, commit, and leave nothing uncommitted.
+Fix the cause, never the symptom, and never by taking the change back out. Run what failed until it passes, commit on ${BRANCH} in that worktree, and leave nothing uncommitted.
 
 ${RULES}${rules ? `\n\nHow this change is made:\n${rules}` : ''}`, { label: `repair:${what}#${round + 1}`, phase: phaseName, schema: BUILT, ...REPAIRER })
     run = await runner(`run:${what}#${round + 1}`, phaseName, again)
@@ -155,21 +163,28 @@ ${RULES}${rules ? `\n\nHow this change is made:\n${rules}` : ''}`, { label: `rep
 phase('Baseline')
 let rules = str(a.rules) || ''
 const setupStep = (dir, name = 'setup') => (SETUP ? [step(name, inside(dir, SETUP))] : [])
+const UNUSED = `{ test "$(git -C ${q(a.repo)} rev-parse -q --verify ${q(`refs/heads/${BRANCH}`)})" = ${a.base} && test -d ${q(main)} && test ! -e ${q(`${TREE}/lanes`)} && test ! -e ${q(fresh)} && test -z "$(${git} status --porcelain)"; }`
 const baseSteps = [
-  step('new', `if git -C ${q(a.repo)} show-ref --verify --quiet ${q(`refs/heads/${BRANCH}`)} || test -e ${q(TREE)}; then echo ${q(`${BRANCH} or ${TREE} is there already`)}; exit 1; fi`),
-  step('worktree', `git -C ${q(a.repo)} worktree add -b ${q(BRANCH)} ${q(main)} ${a.base}`),
+  // a branch still at the base, with no lane, holds nobody's work: a runner that died here left it
+  step('new', `if git -C ${q(a.repo)} show-ref --verify --quiet ${q(`refs/heads/${BRANCH}`)} || test -e ${q(TREE)}; then ${UNUSED} || { echo ${q(`${BRANCH} or ${TREE} is there already`)}; exit 1; }; fi`),
+  step('worktree', `test -d ${q(main)} || git -C ${q(a.repo)} worktree add -b ${q(BRANCH)} ${q(main)} ${a.base}`),
   ...FROZEN.map((f, i) => step(`frozen${i + 1}`, filled(`${git} ls-files -- ${spec(f)}`, `no tracked file matches ${f}, so it protects nothing`))),
   ...setupStep(main),
   ...(CHECK === a.proof ? [] : [checkStep]),
   step('proof', inside(main, a.proof)),
   judgeStep(main),
+  step('tidy', empty(`${git} status --porcelain`, 'the setup, the check or the proof leaves files that git neither tracks nor ignores: ignore them, or have the command remove them:')),
   ...(GONE ? [step('notyet', `if ${inside(main, GONE)}; then echo 'the "gone" command passes already, so it would prove nothing'; exit 1; fi`)] : []),
 ]
 const baseline = await runner('baseline', 'Baseline', baseSteps)
-/** Refuses after the baseline: what the run made is taken away, so the same slug can be used again. */
+/**
+ * Refuses after the baseline: what the run made is taken away, so the same slug can be used again. The
+ * command itself checks that the branch is at the base with no lane: it never removes a run's work.
+ */
 async function stop(reason) {
   if (!baseline || baseline.steps.some((s) => s.name === 'new' && s.exit === 0)) {
-    await runner('cleanup', 'Baseline', [step('remove', `git -C ${q(a.repo)} worktree remove --force ${q(main)}; git -C ${q(a.repo)} branch -D ${q(BRANCH)}; rm -rf ${q(TREE)}; git -C ${q(a.repo)} worktree prune`)])
+    const untouched = `test ! -e ${q(`${TREE}/lanes`)} && test "$(git -C ${q(a.repo)} rev-parse -q --verify ${q(`refs/heads/${BRANCH}`)})" = ${a.base}`
+    await runner('cleanup', 'Baseline', [step('remove', `${untouched} || { echo ${q(`${BRANCH} holds work, or was never made: nothing is removed`)}; exit 1; }; git -C ${q(a.repo)} worktree remove --force ${q(main)}; git -C ${q(a.repo)} branch -D ${q(BRANCH)}; rm -rf ${q(TREE)}; git -C ${q(a.repo)} worktree prune`)])
   }
   return refused(reason)
 }
@@ -183,7 +198,7 @@ if (fault) {
 let batches = Array.isArray(a.batches) ? a.batches : null
 if (!batches) {
   phase('Map')
-  const map = await agent(`Plan a change that several agents will make at once. Read the code first.
+  const map = await ask(`Plan a change that several agents will make at once. Read the code first.
 
 Goal: ${a.goal}
 Code: ${main}
@@ -191,7 +206,7 @@ The check after each batch: ${CHECK}
 
 Return:
 - rules: how to convert, so that every batch does it the same way. Say how old and new code live together until the last batch, because the check must pass after each one.
-- batches: each small enough for one agent, each leaving the check green on its own. \`files\`: every file it changes, creates or deletes, relative to the repository, wiring and build files included. No file is in two batches. \`needs\`: the batches that must be in before it. Foundations first, and the removal of the old code last.
+- batches: each small enough for one agent, each leaving the check green on its own. \`files\`: every file it changes, creates or deletes, relative to the repository, wiring and build files included. Every one of them has to change: leave out a file that is only read. No file is in two batches. \`needs\`: the batches that must be in before it. Foundations first, and the removal of the old code last.
 
 Every file the goal reaches is in a batch: search for them, never sample.
 
@@ -236,7 +251,7 @@ const results = new Map()
 async function undo(id) {
   let r = null
   try {
-    r = await runner(`undo:${id}`, 'Convert', [step('back', `git -C ${q(main)} merge --abort 2>/dev/null; ${git} reset --hard ${head} && ${git} clean -fd`)])
+    r = await runner(`undo:${id}`, 'Convert', [step('back', `git -C ${q(main)} merge --abort 2>/dev/null; ${git} checkout -qf ${q(BRANCH)} && ${git} reset --hard ${head} && ${git} clean -fd`)])
   } catch { /* judged below */ }
   if (!r || r.head !== head || r.steps.some((s) => s.exit !== 0)) broken = `the branch could not go back to ${head} after ${id} failed`
 }
@@ -247,7 +262,7 @@ async function convert(b) {
   if (lost) return { id: b.id, status: 'blocked', why: `needs ${lost.id}, which is ${lost.status}` }
   const dir = `${TREE}/lanes/${b.id}`, branch = `${BRANCH}-${b.id}`
   // from the last green head, never the branch's tip: a batch under repair may have it red
-  const built = await lane(() => agent(`Make one batch of a change.
+  const built = await lane(() => ask(`Make one batch of a change.
 
 Goal: ${a.goal}
 Batch ${b.id}: ${b.title}
@@ -267,7 +282,7 @@ ${RULES}${rules ? `\n\nHow this change is made:\n${rules}` : ''}${learned.length
   return alone(async () => {
     if (broken) return { id: b.id, status: 'blocked', why: broken }
     const before = head
-    const holds = [step('merged', `${git} merge-base --is-ancestor ${q(branch)} HEAD || { echo ${q(`${branch} is not merged`)}; exit 1; }`), changedStep(b, before), checkStep, judgeStep(main)]
+    const holds = [onBranch, step('merged', `${git} merge-base --is-ancestor ${q(branch)} HEAD || { echo ${q(`${branch} is not merged`)}; exit 1; }`), changedStep(b, before), checkStep, judgeStep(main)]
     let s
     try {
       const steps = [step('merge', `${git} merge --no-ff -m ${q(`${b.id}: ${b.title}`)} ${q(branch)}`), ...holds]
@@ -299,6 +314,7 @@ if (left.length) return { status: 'partial', reason: `${left.length} of ${batche
 // ── 4 · prove ──
 phase('Prove')
 const proveSteps = [
+  onBranch,
   ...batches.map((b, i) => changedStep(b, a.base, `changed${i + 1}`)),
   step('fresh', `git -C ${q(a.repo)} worktree remove --force ${q(fresh)} 2>/dev/null; git -C ${q(a.repo)} worktree add --detach ${q(fresh)} "$(${git} rev-parse HEAD)"`),
   ...setupStep(fresh),
@@ -309,4 +325,12 @@ const proveSteps = [
 const final = await settle('the whole change', 'Prove', proveSteps, await runner('prove', 'Prove', proveSteps), `The proof runs in a fresh worktree of the branch's head, ${fresh}, which is thrown away: fix it in ${main}.`)
 out.head = final.run ? final.run.head : head
 out.proof = final.run ? final.run.steps.filter((s) => s.name === 'proof' || s.name === 'gone').map(({ name, exit }) => ({ name, exit })) : null
-return final.ok ? { status: 'proved', ...out } : { status: 'red', reason: final.why, ...out }
+if (!final.ok) return { status: 'red', reason: final.why, ...out }
+// a file left as it was behaves as it did, so no proof sees it: it is said, and the run is not called proved
+const files = batches.flatMap((b) => b.files)
+const kept = await runner('untouched', 'Prove', [step('untouched', empty(`for f in ${files.map(q).join(' ')}; do ${git} diff --quiet ${a.base} HEAD -- ":(top,literal)$f" && printf '%s\\n' "$f"; done; true`, 'to change, and unchanged:'))])
+const same = kept && kept.steps.find((s) => s.name === 'untouched')
+if (!same) return { status: 'partial', reason: 'the proof passes, but nobody could read whether every file changed', ...out }
+if (same.exit === 0) return { status: 'proved', ...out }
+out.untouched = files.filter((f) => same.tail.split('\n').includes(f))
+return { status: 'partial', reason: `the proof passes, but these files were to change and did not: ${out.untouched.join(', ') || same.tail}`, ...out }

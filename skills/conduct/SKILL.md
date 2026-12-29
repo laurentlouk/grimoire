@@ -102,7 +102,7 @@ A conversation that ends its turn wakes you with its last words. Its report is a
    - `after` names the final pull requests that go in first: this one was built on them.
 
    When `by` is `owner`, give the owner the link and the command, and go on with the rest.
-5. **Record the landing** once it is merged: `conduct.mjs land <task>`. It asks the forge. A person's merge is recorded the same way, with `--run <id>` once the run has ended. While checks still run, wait in a background command (`gh pr checks <url> --watch`), which wakes you. Never poll.
+5. **Record the landing** once it is merged: `conduct.mjs land <task>`. It asks the forge. A person's merge is recorded the same way, with `--run <id>` once the run has ended. When it was merged at another head than the reported one (someone added a commit first), have that head reviewed, report it, then land it. While checks still run, wait in a background command (`gh pr checks <url> --watch`), which wakes you. Never poll.
 6. **Move the issue** in the tracker, as `workflows/project-branches.md` says: in review when its pull request opens, done only when its code is on the base.
 7. **Ask `next` again.**
 

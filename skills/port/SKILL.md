@@ -29,7 +29,7 @@ When one does not hold, say which, and use `conduct`, or `roast` when the design
    - Each entry must match a file git tracks. Commit the recordings first.
 4. **Name the check** after each batch: a faster part of the proof, when there is one.
 5. **Name what must be gone,** when the old technology leaves: a command that exits 0 once nothing uses it, such as `! grep -rn "from 'old-lib'" src`. It must fail today.
-6. **Name the setup,** when a fresh checkout needs one before the proof can run: dependencies, an ignored `.env`, a build. Worktrees hold only what git tracks.
+6. **Name the setup,** when a fresh checkout needs one before the proof can run: dependencies, an ignored `.env`, a build. Worktrees hold only what git tracks. The setup, the check and the proof may leave only files git ignores: the workflow refuses to start otherwise.
 7. **Run the setup and the proof in a fresh worktree** of the base, never in the checkout, which holds files git does not track. It must be green, and fast enough to run after each batch. The workflow runs it again, and refuses to start when it is red.
 
 `.grimoire/` must be ignored by git in that repository, since the worktrees live there.
@@ -69,7 +69,7 @@ When one does not hold, say which, and use `conduct`, or `roast` when the design
 | `status` | Do |
 | --- | --- |
 | `proved` | Go on below. |
-| `partial` | Some batches are in, at a head where the check passed. The full proof has not run. Read why the others are not. Settle the cause, then launch the rest from that head, with a new `slug`. |
+| `partial` | Some batches are in, at a head where the check passed. Read `untouched` first: when it is there, everything is in and the full proof passed, but those files were to change and did not. A file that had no need to change is fine: say so, and go on as `proved`. For the others, or when batches are missing: read why, settle the cause, then launch the rest from that head, with a new `slug`. |
 | `red` | The full proof fails after its repairs, or a failed batch could not be taken back out. Read `reason`, and find the cause with `debug`. |
 | `refused` | Nothing was changed, and nothing is left behind. `reason` says what is missing. |
 

@@ -112,6 +112,7 @@ const refusals = [
   [{}, 'proof exited 1', { 'a.txt': 'broken\n' }],
   [{ check: 'no-such-check' }, 'check exited'],
   [{ setup: 'false' }, 'setup exited 1'],
+  [{ setup: 'touch need' }, 'neither tracks nor ignores'],
   [{ gone: '! grep -rq old no-such-folder' }, 'would prove nothing'],
   [{ batches: [] }, 'no batch'],
   [{ batches: [{ id: 'a', files: ['x'] }, { id: 'b', files: ['x'] }] }, 'x is in a and in b'],
@@ -128,6 +129,22 @@ for (const [i, [, why]] of refusals.entries()) {
 {
   const p = await port(repo(), {}, { runs: (l, x) => (l === 'baseline' ? { ...x, steps: x.steps.filter((s) => s.name !== 'judge') } : x) })
   has(p.result.reason, 'judge did not run', 'a step the runner leaves out is not a pass')
+}
+
+{
+  const r = repo()
+  const first = await port(r, { ids: ['a'] })
+  const dead = await port(r, { ids: ['a'] }, { runs: (l, x) => (l.startsWith('baseline') ? null : x) })
+  eq([dead.result.status, sh(`git -C ${r.dir} rev-parse port/t`).out], ['refused', first.result.head], 'a relaunch whose runners die removes nothing of the first run')
+  const once = await port(repo(), { ids: ['a'] }, { runs: (l, x) => (l === 'baseline' ? null : x) })
+  eq(once.result.status, 'proved', 'a runner that dies after it made the worktree does not cost the slug')
+  const slip = await port(repo(), { ids: ['a'] }, { runs: (l, x) => (l === 'merge:a' ? { ...x, head: 'abc123' } : x) })
+  eq([slip.result.status, slip.result.head.length], ['proved', 40], 'a head that is no commit is asked for again')
+  for (const label of ['map', 'baseline']) {
+    const q_ = repo()
+    const gone = await run(async (prompt, o) => { if (o.label.startsWith(label)) throw new Error('budget'); return { head: q_.base, steps: [...prompt.matchAll(/^\d+\. (\w+):$/gm)].map((m) => ({ name: m[1], exit: 0, tail: '' })) } }, { goal: 'g', repo: q_.dir, base: q_.base, slug: 't', proof: 'true', frozen: ['top.snap'] })
+    eq(gone.status, 'refused', `an agent that throws at the ${label} ends the run on a status`)
+  }
 }
 
 console.log('what judges')
@@ -168,6 +185,9 @@ console.log('red, then repaired')
   eq([p.result.status, p.result.batches.map((b) => b.repairs)], ['proved', [1, 1]], `a red check, then a conflict, each repaired in place (${p.result.reason ?? ''})`)
   eq([p.read('a.txt'), p.read('shared.txt')], ['new', 'both'], 'with the repairs in the branch')
   eq(p.models.filter(([l]) => l.startsWith('repair')).map(([, m, e]) => `${m} ${e}`), ['opus xhigh', 'opus xhigh'], 'at more effort')
+  const aside = await port(repo(), { ids: ['a'] }, { build: (id, dir) => put(dir, { 'a.txt': 'broken\n' }), repair: (dir) => { sh(`git -C ${dir} checkout -qb fix`); put(dir, { 'a.txt': 'new\n' }); commit(dir) } })
+  eq([aside.result.status, aside.result.batches[0].why.includes('is not on port/t')], ['partial', true], 'a repair on another branch is not in this one')
+  eq(sh(`git -C ${aside.result.worktree} symbolic-ref HEAD`).out, 'refs/heads/port/t', 'and the undo comes back to it')
   const dirty = await port(repo(), { ids: ['a'] }, { build: (id, dir) => put(dir, { 'a.txt': 'broken\n' }), repair: (dir) => put(dir, { 'a.txt': 'new\n' }) })
   has(dirty.result.batches[0].why, ' M a.txt', 'a repair that is not committed is no repair, and what is left is named')
 }
@@ -211,7 +231,7 @@ console.log('a runner that dies')
 console.log('the proof')
 {
   const file = 'if test -d .git || true; then test ! -f need.txt || test -f gen.txt; fi\n'
-  const p = await port(repo({ files: { 'proof.sh': file } }), { ids: ['a'], check: 'touch gen.txt; sh proof.sh' }, { build: (id, dir) => put(dir, { 'need.txt': 'x', '.gitignore': '.grimoire/\ngen.txt\n' }) })
+  const p = await port(repo({ files: { 'proof.sh': file, '.gitignore': '.grimoire/\ngen.txt\n' } }), { ids: ['a'], check: 'touch gen.txt; sh proof.sh' }, { build: (id, dir) => put(dir, { 'need.txt': 'x' }) })
   eq(p.result.status, 'red', 'a file nobody committed proves nothing: it runs in a fresh worktree')
   const moved = await port(repo(), { ids: ['a'], check: 'sh proof.sh', proof: 'if grep -q new a.txt; then echo y >> tests/golden; fi' })
   eq([moved.result.status, moved.result.reason.includes('must be put back')], ['red', true], 'a proof that rewrites what judges it, once the code has changed, is none')
@@ -219,6 +239,13 @@ console.log('the proof')
   eq([old.result.status, old.result.reason.startsWith('gone exited 1')], ['red', true], 'old code that is still there fails it')
   const fixed = await port(repo(), { ids: ['a'], gone: '! grep -q old ?.txt' }, { repair: (dir) => { put(dir, { 'b.txt': 'new\n', 'c.txt': 'new\n', 'd.txt': 'new\n' }); commit(dir) } })
   eq([fixed.result.status, fixed.tip === fixed.result.head], ['proved', true], 'and is repaired too')
+}
+
+{
+  const half = await port(repo(), { batches: [{ id: 'a', files: ['a.txt', 'b.txt', 'c.txt'] }] })
+  eq([half.result.status, half.result.untouched], ['partial', ['b.txt', 'c.txt']], 'files that were to change and did not are named, and the run is not called proved')
+  const tired = await port(repo(), { ids: ['a'], gone: '! grep -q old ?.txt' }, { repair: () => { throw new Error('budget') } })
+  eq([tired.result.status, tired.result.branch], ['red', 'port/t'], 'a repairer that throws at the end leaves a status, and the branch')
 }
 
 console.log('order')
@@ -233,7 +260,7 @@ console.log('order')
       const kind = o.label.split(':')[0]
       if (kind === 'convert') { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 5)); now--; return { done: true, summary: '' } }
       if (kind === 'merge') { if (merging++) overlap = true; await new Promise((r) => setTimeout(r, 5)); merging-- }
-      return { head: `h${++c}`, steps: [...prompt.matchAll(/^\d+\. (\w+):$/gm)].map((m) => ({ name: m[1], exit: 0, tail: '' })) }
+      return { head: String(++c).padStart(40, 'c'), steps: [...prompt.matchAll(/^\d+\. (\w+):$/gm)].map((m) => ({ name: m[1], exit: 0, tail: '' })) }
     }, { ...plan, ...args })
     return { result, calls, most, overlap }
   }
