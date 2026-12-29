@@ -133,7 +133,7 @@ The machine is yours to share out: the processor, the memory, the disk, the simu
 | a high load with an idle processor | Nothing: sleeping simulators count in the load. |
 
 - **Heavy work is timed, not only counted.** While one piece builds, another reads, writes or is reviewed. Give out pieces of different kinds together.
-- **Small pull requests keep everything moving.** A conversation opens its own, one per issue, and splits a big issue in several (`parts` in its report). `report` prints them: read them against the issue. `next` gives out each part like any task, to the same conversation when it is free. A part outside the issue's files brings the plan back to the owner, but in `factory` mode. A pull request too big to read in one go goes back: ask for it in parts.
+- **Small pull requests keep everything moving.** A conversation opens its own, one per issue, and splits a big issue in several (`parts` in its report). `report` prints them: read them against the issue. `next` gives out each part like any task, to the same conversation when it is free. A part outside the issue's files brings the plan back to the owner, but in `factory` mode. One that a later report does not list any more is put aside: read the issue and what was built, then `drop` it when nothing of it is left to do, or `retry` it. A pull request too big to read in one go goes back: ask for it in parts.
 - **The full suite runs once,** on what lands together, never once per small change.
 - **Each task names what it shares** beside its files, in `uses`: `"account:test-a"`, `"device:android"`, `"port:8080"`. Its conversation and those beside it are then told.
 

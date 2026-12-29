@@ -11,13 +11,13 @@ Many conversations share one machine, and `conduct` knew little of it. It ran tw
 - **`conduct.mjs first <task>`** puts a piece's commands before the others.
 - **Conversations watch each other.** Each brief says who works beside it, how to write to them, and what they share: the repository, or a thing in `uses`. `start` prints whom to tell when a new one comes. They say it before they change what another one uses, and ask to be woken when what they need is free.
 - **The owner may write in any conversation.** What they say there that changes the plan comes back in the report, in `ownerSaid`. The conductor reads their message in that conversation, then `conduct.mjs heard <task>` puts it in the briefs that follow.
-- **A big issue goes out in several small pull requests.** The conversation opens the first one, and lists what is left in `parts`. Each part is a piece of its own, `SHOP-12.2` and on, with its own review. What waits for the issue waits for the last part. A part outside the issue's files needs the owner's yes again, but in `factory` mode.
+- **A big issue goes out in several small pull requests.** The conversation opens the first one, and lists what is left in `parts`. Each part is a piece of its own, `SHOP-12.2` and on, with its own review. What waits for the issue waits for the last part. A later report never takes a part away: one it does not list any more is put aside, and the conductor settles it. A part outside the issue's files needs the owner's yes again, but in `factory` mode.
 - **A task's id holds only letters, digits and `# . / : @ _ -`,** since it goes into commands. Every path in a brief's commands is quoted.
 - **`room.mjs`** no longer judges by the load. It says when a high one is only sleeping simulators.
 
 It replaces the two fixed turns of `conduct.mjs heavy`. `--slots <n>` still asks to be one of at most n.
 
-Tests: `scripts/turns.test.mjs`, 78 checks, new. `scripts/conduct-run.test.mjs`, 240 checks. `scripts/conduct-play.test.mjs`, new, plays whole projects at random: whatever is split, split again, added, lost or left out, a run is never stuck, never early and never cut short.
+Tests: `scripts/turns.test.mjs`, 78 checks, new. `scripts/conduct-run.test.mjs`, 248 checks. `scripts/conduct-play.test.mjs`, new, plays whole projects at random, in one repository or two: whatever fails, is split, split again, put aside, planned another way or left out, a run is never stuck, never early, and no part is ever lost.
 
 ## 0.137.0 — The factory ends when the whole prototype is built, with both videos
 
