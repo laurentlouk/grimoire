@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { CLI, MACHINE, TMP, eq, finish, has, ok } from './conduct-support.mjs'
 import { advice, judge, lanesFor, roomText } from './room.mjs'
-import { KINDS, PATIENCE, kindOf, needsOf, remember, usageOf, whyWait } from './turns.mjs'
+import { KINDS, PATIENCE, kindOf, needsOf, readBook, remember, usageOf, whyWait } from './turns.mjs'
 
 const NOW = 1_800_000_000_000, MIN = 60_000
 const M = { cores: 10, idle: 0.8, load: 3, ramFree: 40, ramTotal: 64, diskFree: 200 }
@@ -125,6 +125,8 @@ console.log('on real processes')
   const shut = spawnSync(process.execPath, [new URL('./room.mjs', import.meta.url).pathname], { env: env('open'), encoding: 'utf8' })
   ok(shut.status === 0 && shut.stdout.includes('cannot be read'), 'room.mjs says it, and stops nothing')
 
+  const cross = (over) => { const dir = join(TMP, 'cross'); mkdirSync(dir, { recursive: true, mode: 0o700 }); writeFileSync(join(dir, 'turns.json'), JSON.stringify({ jobs: [{ ...job('b', { uses: ['e2e:api'], ...over }), held: `${process.pid} ?` }], leases: [{ name: 'device:x', who: 'r1:b', until: 1 }] })); return readBook(dir).leases.length }
+  eq([cross({ on: 'cores' }), cross({ at: NOW }), cross({ on: 'e2e:api' }), cross({ on: 'disk' })], [1, 1, 0, 0], 'a hold lasts while its holder works, and runs out while it waits for what another one holds')
   const zones = ['UTC', 'Asia/Tokyo'].map((TZ) => new Promise((r) => spawn(process.execPath, [CLI, 'heavy', '--uses', 'e2e:api', '--', ...noted('zones', 0, 1500)], { env: { ...env('zones'), TZ }, stdio: 'ignore' }).on('close', r)))
   await Promise.all(zones)
   eq(readFileSync(log('zones'), 'utf8'), '+-+-', 'nor do two that live in different time zones')

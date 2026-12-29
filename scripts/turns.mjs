@@ -25,6 +25,7 @@ export const FLOOR = { disk: 15, ram: 4, idle: 0.1 }
 export const KINDS = { build: { cores: 4, ram: 4, disk: 6 }, test: { cores: 3, ram: 3, disk: 1 }, e2e: { cores: 3, ram: 5, disk: 2 }, device: { cores: 2, ram: 4, disk: 1 } }
 /** After this long, a command that waits is not passed by a smaller one any more. */
 export const PATIENCE = 10 * 60_000
+const ROOM = ['cores', 'memory', 'processor', 'turns'] // what a command waits for that nobody holds
 const FRESH = 60_000 // a command this young has not taken its memory yet, so it is not in what is read
 const LEASE = 30 // minutes
 
@@ -71,8 +72,9 @@ export function readBook(dir = heavyDir(), now = Date.now()) {
   try { b = lstatSync(file).isFile() ? JSON.parse(readFileSync(file, 'utf8')) : EMPTY } catch { b = EMPTY }
   const list = (v) => (Array.isArray(v) ? v : [])
   const jobs = list(b.jobs).filter((j) => !gone(j.held))
-  // a hold lasts as long as a command of its holder runs or waits, whatever its time
-  return { jobs, leases: list(b.leases).filter((l) => l.until > now || jobs.some((j) => !j.hold && j.who === l.who)), first: list(b.first), seen: b.seen && typeof b.seen === 'object' ? b.seen : {} }
+  // a hold lasts while a command of its holder runs, or waits for room alone. One that waits for a thing
+  // another holds lets it run out: two that wait for each other would hold on for ever
+  return { jobs, leases: list(b.leases).filter((l) => l.until > now || jobs.some((j) => !j.hold && j.who === l.who && (j.at || ROOM.includes(j.on)))), first: list(b.first), seen: b.seen && typeof b.seen === 'object' ? b.seen : {} }
 }
 /** Changes the book, alone: `fn(book)` returns what this returns. */
 export function withBook(fn, dir = heavyDir()) {

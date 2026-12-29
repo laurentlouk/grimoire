@@ -135,7 +135,7 @@
       "sources": [
         "skills/factory/SKILL.md:205-269",
         "scripts/done.mjs:1-20",
-        "scripts/conduct.mjs:350"
+        "scripts/conduct.mjs:361"
       ],
       "note": "The final pull requests wait for it, so nothing reaches the base before the whole prototype is built. It asks you nothing."
     },
