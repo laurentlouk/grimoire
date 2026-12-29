@@ -25,7 +25,8 @@ The build loop is one closed run. Nobody can talk to a task while it goes, a cha
 - **`/grimoire:tidy`, new:** removes the worktrees, branches and build folders of finished work, and says what stays and why. What cannot be proved, stays. `scripts/tidy.mjs` asks origin what landed, reads each worktree again right before it goes, and never uses force. It keeps one that is uncommitted, half merged, in use, on a project's branch, or that holds a file nobody else has. `conduct` runs it after each landing.
 - **Opus for code, never low effort.** The roster's agents that write, review or judge code run on Opus at `high` or `xhigh`. The others run on Sonnet at `medium`. No definition names Haiku, and none names a version, so a new one is used the day it is out. The drift check holds it. `models` in `grimoire.config.json` changes `conduct`'s table. The loop still picks its own tiers per dispatch.
 - **A project already set up** keeps its own team agents: re-run `/grimoire:setup` to take the template's model and effort.
-- **The public map** shows the two new skills, a path of its own for `conduct`, and how it works in two drawings.
+- **`conduct` sizes itself to the work:** one issue is built in the conversation you are in, a few get one each, and a whole project gets its plan and its branch.
+- **The public map** shows the new skills, and how `conduct` works in two drawings. "Walk it yourself" is now part of "Lead it in conversations". "Inside orchestrate" is now "Inside a build": each step says who does it in conversations, and lights up on that path and on the factory's.
 
 Tests: `scripts/conduct.test.mjs`, 192 checks, `scripts/conduct-run.test.mjs`, 169 checks, `scripts/tidy.test.mjs`, 122 checks, and `workflows/tests/port.test.mjs`, 101 checks. The last one runs the workflow's own commands on scratch repositories, in bash and zsh.
 

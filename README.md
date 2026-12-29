@@ -138,7 +138,7 @@ flowchart LR
 
 | The work | Use |
 | --- | --- |
-| a project, a feature, the factory's build | `conduct` |
+| one issue, a few, a feature, a whole project, the factory's build | `conduct`: it sizes itself to the work |
 | the same behaviour in another language, library or API | `port` |
 | a tracker project as one closed run nobody steers | `orchestrate` |
 

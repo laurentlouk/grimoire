@@ -115,9 +115,18 @@ eq(validate(m, loopFacts), [
 ], 'a step has a unique id and a tagline, and names agents and skills that exist')
 m = withLoop(); m.loop.phases[0].steps[1].brief = 'ship'; m.paths[0].inside = 'yes'
 eq(validate(m, loopFacts), [
-  'docs/site/map.json: path "Walk" inside must be true or false',
+  'docs/site/map.json: path "Walk" inside must be true, false or "led"',
   'docs/site/map.json: loop step `preview` ("Build") is inScript and names a brief; keep one',
-], 'an in-script step names no brief, and a path lights the loop with true or false')
+], 'an in-script step names no brief, and a path lights the loop with true, false or "led"')
+const ledLoop = () => { const x = withLoop(); x.loop.led = 'graph'; x.loop.phases[0].steps[0].led = { by: 'its conversation', how: 'Builds it there.' }; x.paths[0].inside = 'led'; return x }
+eq(validate(ledLoop(), loopFacts), [], 'a path may light the steps done in conversations, each with who does it')
+m = ledLoop(); m.loop.led = 'nope'; m.loop.phases[0].steps[0].led = { by: ' ' }
+eq(validate(m, loopFacts), [
+  'docs/site/map.json: loop.led is `nope`, which is not a skill',
+  'docs/site/map.json: loop step `implement` ("Build") led needs who does it (by) and how, and the loop a "led" skill',
+], 'a led step says who does it and how, for a skill that exists')
+m = withLoop(); m.paths[0].inside = 'led'
+eq(validate(m, loopFacts), ['docs/site/map.json: path "Walk" lights the led steps, and no loop step has a "led"'], 'a path never lights steps that are not there')
 
 eq(validate(good(), { ...facts, seatbelts: [], stores: [] }).length, 2, 'the README and AGENTS.md sections the page reads must still be there')
 

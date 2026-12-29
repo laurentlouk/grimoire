@@ -15,11 +15,12 @@
 //            latest CHANGELOG entries, and the commit.
 //   layout   docs/site/map.json, curated by hand: the stage each skill sits in and its color, its
 //            one-line tagline, when to use it, the agents it calls on, what comes next, the arrows
-//            drawn between skills, how each group lays out (stack, hub, grid), the two paths through
+//            drawn between skills, how each group lays out (stack, hub, grid), the paths through
 //            the pipeline (numbered steps, plus `also`: skills on the path without a step of their own,
 //            such as the TDD and review the loop does inside its run, each with a short note),
-//            the roster's groups, and `loop`: what orchestrate runs inside, phase by phase, one step
-//            per brief (a step names its brief, the agents that run it, and a skill it applies).
+//            the roster's groups, and `loop`: what happens inside a build, phase by phase, one step per
+//            brief (a step names its brief, the agents that run it, a skill it applies, and in `led`
+//            who does it, and how, when conduct leads the build in conversations).
 //            Validated against the facts (drift check group 12): every skill and agent is placed
 //            exactly once, every brief has a step inside the loop, and every name the map uses
 //            exists, so a skill, an agent or a brief cannot land without its place on the map.
@@ -200,8 +201,9 @@ export function validate(map, facts) {
   for (const s of Object.keys(entries)) if (!skillNames.has(s)) bad.push(`${MAP}: "skills" has an entry for \`${s}\`, which has no skills/${s}/SKILL.md; remove it`)
   for (const p of map.paths || []) {
     for (const s of p.skills || []) if (!skillNames.has(s)) bad.push(`${MAP}: path "${p.name}" names \`${s}\`, which is not a skill`)
-    // `inside`: true lights the loop's steps (map.loop) when the path is shown.
-    if (p.inside !== undefined && typeof p.inside !== 'boolean') bad.push(`${MAP}: path "${p.name}" inside must be true or false`)
+    // `inside`: what the path lights in map.loop. true: every step; "led": the steps conversations do, each with who does it.
+    if (p.inside !== undefined && typeof p.inside !== 'boolean' && p.inside !== 'led') bad.push(`${MAP}: path "${p.name}" inside must be true, false or "led"`)
+    if (p.inside === 'led' && !(map.loop?.phases || []).some((ph) => (ph.steps || []).some((st) => st.led))) bad.push(`${MAP}: path "${p.name}" lights the led steps, and no loop step has a "led"`)
     // `also`: skills on the path without a numbered step (work the loop does inside one), each with a note.
     if (p.also === undefined) continue
     if (!p.also || typeof p.also !== 'object' || Array.isArray(p.also)) { bad.push(`${MAP}: path "${p.name}" also must map each skill to a short note`); continue }
@@ -237,6 +239,7 @@ export function validate(map, facts) {
     bad.push(`${MAP}: loop needs phases, a list of { name, steps }`)
   } else {
     if (!skillNames.has(map.loop.skill)) bad.push(`${MAP}: loop.skill is \`${map.loop.skill}\`, which is not a skill`)
+    if (map.loop.led !== undefined && !skillNames.has(map.loop.led)) bad.push(`${MAP}: loop.led is \`${map.loop.led}\`, which is not a skill`)
     const ids = new Set(), used = new Set()
     for (const [i, ph] of map.loop.phases.entries()) {
       if (!ph.name || !Array.isArray(ph.steps) || !ph.steps.length) { bad.push(`${MAP}: loop.phases[${i}] needs a name and steps`); continue }
@@ -249,6 +252,7 @@ export function validate(map, facts) {
         if (st.inScript) { if (st.brief !== undefined) bad.push(`${MAP}: ${at} is inScript and names a brief; keep one`) }
         else if (!briefs.has(st.brief)) bad.push(`${MAP}: ${at} names brief \`${st.brief}\`, which has no workflows/briefs/${st.brief}.md (or mark the step inScript)`)
         else used.add(st.brief)
+        if (st.led !== undefined && !(map.loop.led && st.led?.by?.trim?.() && st.led?.how?.trim?.())) bad.push(`${MAP}: ${at} led needs who does it (by) and how, and the loop a "led" skill`)
         if (st.agents !== undefined && !Array.isArray(st.agents)) bad.push(`${MAP}: ${at} agents must be a list`)
         for (const a of Array.isArray(st.agents) ? st.agents : []) if (a !== TEAM_AGENT && !agentNames.has(a)) bad.push(`${MAP}: ${at} names agent \`${a}\`, which has no agents/${a}.md`)
         if (st.skill !== undefined && !skillNames.has(st.skill)) bad.push(`${MAP}: ${at} names skill \`${st.skill}\`, which is not a skill`)

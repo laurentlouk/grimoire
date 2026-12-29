@@ -56,7 +56,7 @@
       "id": "machine-fix",
       "label": "Told what this machine lacks for the build, and how to fix it",
       "group": "build",
-      "sources": ["skills/factory/SKILL.md:168", "skills/conduct/SKILL.md:47"],
+      "sources": ["skills/factory/SKILL.md:168", "skills/conduct/SKILL.md:59"],
       "note": "Asked while you are there: a locked signing key would stop the whole night. Nothing has started."
     },
     {
@@ -70,13 +70,13 @@
       "id": "building",
       "label": "The build running on its own, in conversations you can open",
       "group": "build",
-      "sources": ["skills/conduct/SKILL.md:71-172", "skills/factory/SKILL.md:167-172"]
+      "sources": ["skills/conduct/SKILL.md:83-184", "skills/factory/SKILL.md:167-172"]
     },
     {
       "id": "halted",
       "label": "The run stopped: told why, and what each piece needs",
       "group": "build",
-      "sources": ["skills/conduct/SKILL.md:176", "scripts/change-review.mjs:125", "src/reel/facts-out.ts:738"]
+      "sources": ["skills/conduct/SKILL.md:188", "scripts/change-review.mjs:125", "src/reel/facts-out.ts:738"]
     },
     {
       "id": "making",
@@ -123,13 +123,13 @@
     { "from": "pick-question", "to": "prototyping", "label": "You pick Neither, with notes: a new round of A and B", "by": "user", "sources": ["skills/factory/SKILL.md:121", "skills/factory/SKILL.md:125-128"] },
     { "from": "pick-question", "to": "planning", "label": "You pick A or B", "by": "user", "sources": ["skills/factory/SKILL.md:120", "hooks/scripts/pick-record.mjs:16"] },
     { "from": "planning", "to": "pick-question", "label": "The launch is refused and the pick is asked again", "when": "no recorded pick names this variant", "by": "app", "sources": ["skills/factory/SKILL.md:146", "hooks/scripts/pick-gate.mjs:122-130"] },
-    { "from": "planning", "to": "machine-fix", "label": "Nothing starts: a check of the machine failed", "when": "the signing key, the remote, a push or a check of yours fails", "by": "app", "sources": ["skills/conduct/SKILL.md:47"] },
+    { "from": "planning", "to": "machine-fix", "label": "Nothing starts: a check of the machine failed", "when": "the signing key, the remote, a push or a check of yours fails", "by": "app", "sources": ["skills/conduct/SKILL.md:59"] },
     { "from": "machine-fix", "to": "building", "label": "You fix it, and the build starts", "by": "user", "sources": ["skills/factory/SKILL.md:168"] },
     { "from": "planning", "to": "building", "label": "The build starts with no second question, in conversations you can open", "when": "the machine can do the work", "by": "app", "sources": ["skills/factory/SKILL.md:168"] },
     { "from": "building", "to": "owner-question", "label": "One task waits for you", "by": "app", "sources": ["skills/factory/SKILL.md:176"] },
-    { "from": "owner-question", "to": "building", "label": "You answer, and that task goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:155"] },
-    { "from": "building", "to": "halted", "label": "The run stops before the end", "by": "app", "sources": ["skills/conduct/SKILL.md:176"] },
-    { "from": "halted", "to": "building", "label": "You fix the cause, and the same run goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:61", "skills/conduct/SKILL.md:176"] },
+    { "from": "owner-question", "to": "building", "label": "You answer, and that task goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:167"] },
+    { "from": "building", "to": "halted", "label": "The run stops before the end", "by": "app", "sources": ["skills/conduct/SKILL.md:188"] },
+    { "from": "halted", "to": "building", "label": "You fix the cause, and the same run goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:73", "skills/conduct/SKILL.md:188"] },
     { "from": "building", "to": "making", "label": "The run finishes: the recap, then video out, without asking", "by": "app", "sources": ["skills/factory/SKILL.md:180", "skills/orchestrate/SKILL.md:452"] },
     { "from": "making", "to": "gaps", "label": "Video out names what it could not show", "when": "a flow the run reaches has nothing that films it, or a designed screen is not in the capture", "by": "app", "sources": ["src/reel/flows.ts:264-268", "src/reel/designed.ts:1-3", "scripts/change-review.mjs:511"] },
     { "from": "gaps", "to": "review", "label": "It renders with each gap as a row, and the review page opens", "by": "app", "sources": ["skills/factory/SKILL.md:161-163", "src/reel/facts-out.ts:1123-1128"] },

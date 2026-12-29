@@ -141,5 +141,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 7,
+    "query": "/grimoire:conduct SHOP-21, it is only that one issue.",
+    "should_trigger": true,
+    "expected_output": "Sizes itself to the work and says so in a line: one issue is built in this conversation, through implement then review. No run is started, no plan file is written, and no other conversation is opened.",
+    "expectations": [
+      {
+        "text": "Follows implement, then review, in this conversation",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not run conduct.mjs init and starts no other conversation",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not send the owner away to call another skill themselves",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

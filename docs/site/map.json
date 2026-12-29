@@ -42,7 +42,7 @@
       "groups": [
         { "name": "One issue at a time", "layout": "hub", "skills": ["implement", "tdd", "launch-agent"] },
         { "name": "Fix a hard bug", "skills": ["debug"] },
-        { "name": "A whole project, in conversations", "skills": ["conduct"] },
+        { "name": "One issue or a whole project, in conversations", "skills": ["conduct"] },
         { "name": "A change the tests can judge", "skills": ["port"] },
         { "name": "A whole project, in one closed run", "layout": "hub", "skills": ["orchestrate", "adaptive-replanning"] }
       ],
@@ -111,18 +111,12 @@
   ],
   "paths": [
     {
-      "id": "walk",
-      "name": "Walk it yourself",
-      "summary": "One skill at a time, each recommending the next.",
-      "skills": ["setup", "roast", "to-plan", "to-issues", "implement", "tdd", "verify", "review", "land", "crystallize"],
-      "also": { "launch-agent": "inside implement", "debug": "when the cause is not clear", "help": "ask it at any step" }
-    },
-    {
       "id": "conduct",
       "name": "Lead it in conversations",
-      "summary": "Design it, then conduct leads the build: one conversation holds the plan, and each piece gets a conversation of its own that builds it, has it reviewed and reports back. You talk to any of them, and change the plan on the way. You choose how often it asks you: each step, each slice, or never.",
-      "skills": ["setup", "roast", "to-plan", "to-issues", "conduct", "crystallize", "logs"],
-      "also": { "implement": "inside each conversation", "review": "inside each conversation", "tdd": "inside each conversation", "parallel": "how the work shares the machine", "tidy": "after each landing", "land": "takes the final PRs to the merge" }
+      "summary": "Design it, then conduct leads the build, and sizes itself to the work. One issue is built right here. A few get a conversation each. A whole project gets a plan, a branch of its own and one final pull request. You talk to any of them, and change the plan on the way. You choose how often it asks you: each step, each slice, or never.",
+      "skills": ["setup", "roast", "to-plan", "to-issues", "conduct", "land", "crystallize"],
+      "also": { "implement": "each issue", "tdd": "each issue", "launch-agent": "inside implement", "review": "each issue", "adaptive-replanning": "explains a replan", "parallel": "to share the machine", "tidy": "after each landing", "verify": "on a runnable app", "debug": "when the cause is not clear", "logs": "what was decided, and why", "help": "ask it at any step" },
+      "inside": "led"
     },
     {
       "id": "loop",
@@ -137,80 +131,82 @@
       "name": "Let the factory build it",
       "summary": "Give the factory an intent. It prototypes A and B and pitches them in a video. You pick one, it builds it unattended, then a second video shows what you got, and your notes on the review page become issues.",
       "skills": ["setup", "factory", "land", "crystallize"],
-      "also": { "prototype": "A and B, inside the factory", "sigma": "each prototype's screens, for the videos", "to-plan": "on the picked spec, inside the factory", "to-issues": "on the picked spec, inside the factory", "conduct": "builds the pick in conversations", "implement": "inside each conversation", "tdd": "inside each conversation", "review": "inside each conversation", "roast": "when a note on video out is architectural" }
+      "also": { "prototype": "A and B, inside the factory", "sigma": "each prototype's screens, for the videos", "to-plan": "on the picked spec, inside the factory", "to-issues": "on the picked spec, inside the factory", "conduct": "builds the pick in conversations", "implement": "inside each conversation", "tdd": "inside each conversation", "review": "inside each conversation", "roast": "when a note on video out is architectural" },
+      "inside": "led"
     }
   ],
   "loop": {
     "skill": "orchestrate",
-    "title": "Inside orchestrate",
-    "sub": "what the unattended loop runs for you, one dispatch per step",
+    "led": "conduct",
+    "title": "Inside a build",
+    "sub": "what happens to the work once you hand it over: conduct does it in conversations, orchestrate in one closed run",
     "phases": [
       {
         "name": "1 · Start",
         "summary": "Nothing is built until the inputs and the machine check out.",
         "steps": [
-          { "id": "index", "tagline": "check the spec and plan, list every slice", "brief": "index" },
-          { "id": "env", "tagline": "check the machine: signing, remote, your checks", "brief": "env", "agents": ["scribe"] },
-          { "id": "preview", "tagline": "the plan, the panels and a time estimate; nothing runs", "inScript": true },
-          { "id": "claim", "tagline": "claim the issues; hand back what did not land", "brief": "claim" }
+          { "id": "index", "tagline": "check the spec and plan, list every slice", "brief": "index", "led": {"by": "conductor", "how": "Reads the issues, the spec and the plan, and writes one task per issue."} },
+          { "id": "env", "tagline": "check the machine: signing, remote, your checks", "brief": "env", "agents": ["scribe"], "led": {"by": "conduct.mjs", "how": "Tries a signed commit, the remote, a push, `gh` and your own checks. When one fails, nothing starts."} },
+          { "id": "preview", "tagline": "the plan, the panels and a time estimate; nothing runs", "inScript": true, "led": {"by": "conductor", "how": "Shows the plan as a drawing, what it changes and how long it should take, before it asks for a yes."} },
+          { "id": "claim", "tagline": "claim the issues; hand back what did not land", "brief": "claim", "led": {"by": "conductor", "how": "Claims each issue as its task starts, and hands back at the end what was not built."} }
         ]
       },
       {
         "name": "2 · Plan each task",
         "summary": "Just in time, as soon as its blockers land.",
         "steps": [
-          { "id": "hydrate", "tagline": "turn an issue into a full task, pick its agent and model", "brief": "hydrate", "agents": ["planner"] },
-          { "id": "status", "tagline": "move the issue: in progress, in review, blocked", "brief": "status" }
+          { "id": "hydrate", "tagline": "turn an issue into a full task, pick its agent and model", "brief": "hydrate", "agents": ["planner"], "led": {"by": "conduct.mjs", "how": "Turns a task into a full brief: the design, its files, what it builds on, its model and its effort."} },
+          { "id": "status", "tagline": "move the issue: in progress, in review, blocked", "brief": "status", "led": {"by": "conductor", "how": "Moves the issue: in progress, in review, done once its code is on the base."} }
         ]
       },
       {
         "name": "3 · Build it",
         "summary": "Test-first, by the agent that owns the repository.",
         "steps": [
-          { "id": "implement", "tagline": "build the task test-first, commit by commit", "brief": "implement", "agents": ["<repo>-engineer", "migration-engineer", "test-engineer"], "skill": "tdd" },
-          { "id": "resolve", "tagline": "a scout answers the implementer's one question", "brief": "resolve", "agents": ["codebase-scout", "contract-checker", "security-scout", "perf-scout"] },
-          { "id": "precheck", "tagline": "a real diff, no stubs, the declared files", "brief": "precheck", "agents": ["reviewer"] }
+          { "id": "implement", "tagline": "build the task test-first, commit by commit", "brief": "implement", "agents": ["<repo>-engineer", "migration-engineer", "test-engineer"], "skill": "tdd", "led": {"by": "its conversation", "how": "The team agent builds it test-first, in that conversation’s own worktree."} },
+          { "id": "resolve", "tagline": "a scout answers the implementer's one question", "brief": "resolve", "agents": ["codebase-scout", "contract-checker", "security-scout", "perf-scout"], "led": {"by": "its conversation", "how": "Looks in the docs and the code first. The conductor answers from the design, and only what is yours to decide reaches you."} },
+          { "id": "precheck", "tagline": "a real diff, no stubs, the declared files", "brief": "precheck", "agents": ["reviewer"], "led": {"by": "conduct.mjs", "how": "Checks the report against the pull request on GitHub: its repository, its branch, its head, the files it changes."} }
         ]
       },
       {
         "name": "4 · Review it",
         "summary": "Spec and quality lenses on the same head; fixes go back to the implementer.",
         "steps": [
-          { "id": "review", "tagline": "the panel: spec fidelity, then quality lenses", "brief": "review", "agents": ["reviewer"], "skill": "review" },
+          { "id": "review", "tagline": "the panel: spec fidelity, then quality lenses", "brief": "review", "agents": ["reviewer"], "skill": "review", "led": {"by": "its conversation", "how": "An agent that did not write the code reviews it, and every finding is fixed."} },
           { "id": "confirm", "tagline": "confirm each blocking finding before a fix is paid", "brief": "verify", "agents": ["reviewer"] },
-          { "id": "guard", "tagline": "the fix fixed it, and nothing else moved", "brief": "guard", "agents": ["reviewer"] },
-          { "id": "stuck-judge", "tagline": "rule on an agent that may be looping", "brief": "stuck-judge" }
+          { "id": "guard", "tagline": "the fix fixed it, and nothing else moved", "brief": "guard", "agents": ["reviewer"], "led": {"by": "its conversation", "how": "The fix’s own diff is read again, and no test may prove less than before."} },
+          { "id": "stuck-judge", "tagline": "rule on an agent that may be looping", "brief": "stuck-judge", "led": {"by": "conductor", "how": "Looks at a conversation that has been silent for long. When several stall, it checks the machine first."} }
         ]
       },
       {
         "name": "5 · Land it",
         "summary": "Each landed task reaches the draft PR at once.",
         "steps": [
-          { "id": "integrate", "tagline": "merge a parallel lane into the run branch", "brief": "integrate", "agents": ["<repo>-engineer"] },
-          { "id": "issue-pr", "tagline": "project branches: the lane's own PR, merged once its checks pass", "brief": "issue-pr", "agents": ["<repo>-engineer"] },
-          { "id": "ship", "tagline": "push the landed work, update the draft PR", "brief": "ship", "agents": ["scribe"] },
-          { "id": "journal", "tagline": "write down every decision, and why", "brief": "journal", "agents": ["scribe"] }
+          { "id": "integrate", "tagline": "merge a parallel lane into the run branch", "brief": "integrate", "agents": ["<repo>-engineer"], "led": {"by": "conductor", "how": "Merges each reviewed pull request into the project’s branch, at the head that was reviewed."} },
+          { "id": "issue-pr", "tagline": "project branches: the lane's own PR, merged once its checks pass", "brief": "issue-pr", "agents": ["<repo>-engineer"], "led": {"by": "its conversation", "how": "Opens the piece’s own pull request, with its checks green."} },
+          { "id": "ship", "tagline": "push the landed work, update the draft PR", "brief": "ship", "agents": ["scribe"], "led": {"by": "its conversation", "how": "Commits at every green step and pushes its own branch, so another conversation can go on from it."} },
+          { "id": "journal", "tagline": "write down every decision, and why", "brief": "journal", "agents": ["scribe"], "led": {"by": "conduct.mjs", "how": "Writes every event of the run in its folder. The `logs` skill reads it."} }
         ]
       },
       {
         "name": "6 · When work is stuck",
         "summary": "Only when nothing else is in flight.",
         "steps": [
-          { "id": "replan", "tagline": "replan from where things are, or halt with a reason", "brief": "replan", "agents": ["planner"], "skill": "adaptive-replanning" }
+          { "id": "replan", "tagline": "replan from where things are, or halt with a reason", "brief": "replan", "agents": ["planner"], "skill": "adaptive-replanning", "led": {"by": "planner", "how": "In `factory` mode, a task that failed three times is planned another way, once. In the other modes it comes to you."} }
         ]
       },
       {
         "name": "7 · Finish the run",
         "summary": "Once every task has landed, repositories in parallel.",
         "steps": [
-          { "id": "base-merge", "tagline": "project branches: the base merged in before the final review", "brief": "base-merge", "agents": ["<repo>-engineer"] },
-          { "id": "sweep", "tagline": "release lenses over the whole run branch", "brief": "review", "agents": ["reviewer"] },
-          { "id": "sync", "tagline": "bring the design's delta into the run branch", "brief": "ship", "agents": ["scribe"] },
-          { "id": "gate", "tagline": "run the gate once, mark the PR ready", "brief": "gate", "agents": ["<repo>-engineer"] },
+          { "id": "base-merge", "tagline": "project branches: the base merged in before the final review", "brief": "base-merge", "agents": ["<repo>-engineer"], "led": {"by": "last conversation", "how": "Merges the base into the project’s branch before the final review."} },
+          { "id": "sweep", "tagline": "release lenses over the whole run branch", "brief": "review", "agents": ["reviewer"], "led": {"by": "last conversation", "how": "Reviews the whole project branch through the release lenses."} },
+          { "id": "sync", "tagline": "bring the design's delta into the run branch", "brief": "ship", "agents": ["scribe"], "led": {"by": "its conversation", "how": "Writes what it changed in stored data into the design’s delta, on its own branch."} },
+          { "id": "gate", "tagline": "run the gate once, mark the PR ready", "brief": "gate", "agents": ["<repo>-engineer"], "led": {"by": "last conversation", "how": "Runs the full gate on the merged tree, then opens the final pull request."} },
           { "id": "seal", "tagline": "put the PR's state marker back, nothing else", "brief": "ship", "agents": ["scribe"] },
-          { "id": "automerge", "tagline": "opt-in: queue the PR's merge, GitHub merges once CI passes", "brief": "automerge", "agents": ["scribe"] },
-          { "id": "ledger", "tagline": "one file per run, read by the next one", "brief": "ledger", "agents": ["scribe"] },
-          { "id": "learn", "tagline": "turn the run's PRs into skills, memory and docs", "brief": "crystallize", "skill": "crystallize" }
+          { "id": "automerge", "tagline": "opt-in: queue the PR's merge, GitHub merges once CI passes", "brief": "automerge", "agents": ["scribe"], "led": {"by": "conductor", "how": "Only in a repository that opted in. Otherwise a person merges into the base."} },
+          { "id": "ledger", "tagline": "one file per run, read by the next one", "brief": "ledger", "agents": ["scribe"], "led": {"by": "conduct.mjs", "how": "Writes what the run gave in `result.json`, beside its journal."} },
+          { "id": "learn", "tagline": "turn the run's PRs into skills, memory and docs", "brief": "crystallize", "skill": "crystallize", "led": {"by": "an agent", "how": "Runs crystallize on the run when it has something to teach. A person merges what it learned."} }
         ]
       }
     ]
@@ -310,9 +306,10 @@
       "callsOn": ["<repo>-engineer", "reviewer"]
     },
     "conduct": {
-      "tagline": "lead a project; each piece gets its own conversation",
+      "tagline": "lead the work, whatever its size; each piece gets its own conversation",
       "when": [
         "A project should be built while you can still talk to any part of it, and change the plan on the way.",
+        "Any size: one issue is built in this conversation, a few get one each, a project gets its own branch.",
         "You choose how often it asks: each step, each slice (the default), or never (the factory).",
         "The plan and its state live in a file, so a new conversation picks up where the last one stopped."
       ],

@@ -67,6 +67,7 @@ flowchart TB
 | D26 | `conduct` is the default way to build a project, from a request, the factory and the manager's briefing. `orchestrate` runs only when it is named, or to resume a run it started | Two skills that answer the same request |
 | D27 | A worktree goes after each landing, by a script that reads each time that its work landed, that nothing is uncommitted, that no process uses it, and that it holds no file nobody else has. Never by force | Once at the end: the disk was full before. By hand: a report kept in a build folder was nearly lost |
 | D28 | The machine is read before more work starts. Light work runs side by side, heavy work takes turns | A fixed number of conversations: seven that built at once made each other's tests fail |
+| D29 | `conduct` takes work of any size: one issue is built where the owner is, a few get a conversation each, a project gets a run with a branch | A path of its own for one skill at a time: the owner had to choose the machinery before the work |
 
 ## The modes
 

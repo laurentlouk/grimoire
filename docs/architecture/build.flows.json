@@ -178,12 +178,12 @@
     },
     {
       "from": "issues-filed", "to": "preview", "label": "you run `/grimoire:conduct` on the project, or `/grimoire:orchestrate` by name",
-      "sources": ["skills/conduct/SKILL.md:26-51", "skills/orchestrate/SKILL.md:76-98", "skills/orchestrate/SKILL.md:100-104", "skills/orchestrate/SKILL.md:187-191"]
+      "sources": ["skills/conduct/SKILL.md:38-63", "skills/orchestrate/SKILL.md:76-98", "skills/orchestrate/SKILL.md:100-104", "skills/orchestrate/SKILL.md:187-191"]
     },
     {
       "from": "preview", "to": "loop-result", "label": "you say yes, and it is built: in conversations you can open, or as one closed run",
       "when": "it starts and nothing stops it",
-      "sources": ["skills/conduct/SKILL.md:71-172", "skills/orchestrate/SKILL.md:243-245", "skills/orchestrate/SKILL.md:301-307", "skills/orchestrate/SKILL.md:348-356"]
+      "sources": ["skills/conduct/SKILL.md:83-184", "skills/orchestrate/SKILL.md:243-245", "skills/orchestrate/SKILL.md:301-307", "skills/orchestrate/SKILL.md:348-356"]
     },
     {
       "from": "preview", "to": "loop-stopped", "label": "the run refuses to start, or halts on the way", "by": "app",
