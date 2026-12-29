@@ -20,12 +20,13 @@
 //  node scripts/conduct.mjs leave   <task> --reason <text> its merge is a person's after all
 //  node scripts/conduct.mjs fail    <task> --reason <text> [--lost]
 //  node scripts/conduct.mjs hold    <task> --reason <text> someone else has its issue: it waits for the owner
-//  node scripts/conduct.mjs replan  <task> --reason <text> (--tasks <file.json> [--learned <text>] | --owner)
+//  node scripts/conduct.mjs replan  <task> (--file <the planner's answer.json> | --owner --reason <text>)
 //  node scripts/conduct.mjs answer  <task>              the owner answered its question
 //  node scripts/conduct.mjs approve <plan | slice:<n> | start:<task> | land:<task>>
 //  node scripts/conduct.mjs retry   <task> --note <text>   the owner gives a stopped task another go
 //  node scripts/conduct.mjs drop    <task> --reason <text> the owner takes a task out
-//  node scripts/conduct.mjs add     --tasks <file.json> new tasks, or new versions of waiting ones
+//  node scripts/conduct.mjs add     --tasks <file.json> new tasks, or new versions of waiting ones. Like replan, it checks
+//                                   the machine for a repository the run did not have (--unchecked skips that)
 //  node scripts/conduct.mjs mode    <mode>
 //  node scripts/conduct.mjs lanes   <n> [--per-repo <n>] how many tasks run at once (4, and 3 in one repository)
 //  node scripts/conduct.mjs status  [--json | --mermaid]
@@ -103,6 +104,8 @@ export function mask(v) {
   return isObj(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mask(x)])) : v
 }
 const words = (v) => { const t = text(v); return t && mask(t) }
+/** One line of someone's text: it goes into later briefs, where a heading of its own would read as ours. */
+const line = (v) => { const t = words(v); return t && t.replace(/\s+/g, ' ').slice(0, 500) }
 
 // ─────────────────────────── models and effort ───────────────────────────
 // A model is named by its family: Claude Code resolves `opus` to the newest Opus, so a new version
@@ -168,7 +171,15 @@ function readTask(raw, at) {
   return { id, title, repo, slice, files: [...new Set((raw.files || []).map((f) => f.trim()))], blockedBy: [...new Set((raw.blockedBy || []).map((b) => b.trim()))], kind: raw.kind || 'code', complex: raw.complex === true, ...(raw.note === undefined ? {} : { note: mask(raw.note.trim()) }) }
 }
 
-const fresh = (t) => ({ ...t, state: 'waiting', tries: 0, lost: 0, worker: null, lastWorker: null, report: null, why: null, question: null, landed: null, pr: null, branch: null, byPerson: null, history: [], questions: [], replan: false, replanned: false })
+/** A list of tasks, each read, none there twice. */
+function readTasks(raw, file) {
+  if (!Array.isArray(raw) || !raw.length) badCall(`${file}: expected a list of tasks`)
+  const read = raw.map((x, i) => readTask(x, `tasks[${i}]`))
+  for (const [i, t] of read.entries()) if (read.findIndex((x) => x.id === t.id) !== i) badCall(`${t.id} is there twice`)
+  return read
+}
+
+const fresh = (t) => ({ ...t, state: 'waiting', tries: 0, lost: 0, worker: null, lastWorker: null, report: null, why: null, question: null, landed: null, pr: null, branch: null, byPerson: null, history: [], questions: [], replan: false, replanned: false, held: null, gone: 0 })
 
 /** Throws when the tasks are no DAG: an unknown blocker, one that was dropped, or a cycle. */
 function checkDag(tasks) {
@@ -348,7 +359,7 @@ export function next(state, models = DEFAULT_MODELS) {
   for (const t of all) {
     if (t.state === 'asked') ask.push({ kind: 'question', task: t.id, question: t.question })
     if (t.state === 'stopped' && t.replan && state.mode === 'factory') replan.push({ task: t.id, title: t.title, reason: t.why, ...models.complex })
-    else if (t.state === 'stopped') ask.push({ kind: 'stopped', task: t.id, reason: t.why })
+    else if (t.state === 'stopped') ask.push({ kind: 'stopped', task: t.id, reason: t.held ?? t.why })
     if (t.state !== 'reported') continue
     const gate = landGate(state, t)
     if (gate) ask.push({ kind: 'approve', target: gate, tasks: [t.id] })
@@ -364,21 +375,28 @@ export function next(state, models = DEFAULT_MODELS) {
 const PER_TASK = { low: 40, high: 110 } // the loop's own bounds, until this project has three tasks to go by
 const PER_FINAL = { low: 30, high: 90 }
 const MIN_SAMPLES = 3
-/** Minutes from a task's last start to its landing, over the runs on this machine: a low and a high quarter. */
+/**
+ * Minutes a task takes, over the runs on this machine: a low and a high quarter. From its last start to
+ * its report, less the time its question waited for the owner. The loop's journals have no report, and
+ * no person in the middle: there it ends when the task settles.
+ */
 export function perTask(runs) {
   const mins = []
   for (const run of runs) {
-    const started = new Map()
+    const at = new Map(), took = new Map()
     for (const e of run.events) {
-      if (e.type === 'dispatch') started.set(e.task, Date.parse(e.at))
-      const m = e.type === 'settle' && LANDED.includes(e.status) && started.has(e.task) ? (Date.parse(e.at) - started.get(e.task)) / 60000 : NaN
-      if (m > 0) mins.push(m)
+      const now = Date.parse(e.at), t = at.get(e.task)
+      if (e.type === 'dispatch') at.set(e.task, { from: now, waited: 0, asked: null })
+      else if (!t) continue
+      else if (e.type === 'resolve' && e.scout === 'owner') { if (e.answered) { t.waited += now - (t.asked ?? now); t.asked = null } else t.asked = now }
+      else if (e.type === 'review' && run.meta?.engine === 'conduct') took.set(e.task, now - t.from - t.waited)
+      else if (e.type === 'settle' && LANDED.includes(e.status)) mins.push((took.get(e.task) ?? now - t.from - t.waited) / 60000)
     }
   }
-  if (mins.length < MIN_SAMPLES) return { ...PER_TASK, samples: 0 }
-  mins.sort((a, b) => a - b)
-  const at = (q) => Math.max(1, Math.round(mins[Math.min(mins.length - 1, Math.floor(mins.length * q))]))
-  return { low: at(0.25), high: at(0.75), samples: mins.length }
+  const real = mins.filter((m) => m > 0).sort((a, b) => a - b)
+  if (real.length < MIN_SAMPLES) return { ...PER_TASK, samples: 0 }
+  const at = (q) => Math.max(1, Math.round(real[Math.min(real.length - 1, Math.floor(real.length * q))]))
+  return { low: at(0.25), high: at(0.75), samples: real.length }
 }
 /** Plays the plan forward with every task taking `each` minutes: the same lanes, files and order as the run. */
 function play(state, each, final) {
@@ -620,9 +638,8 @@ export function init(p, o, now = Date.now()) {
     if (id !== picked) refuse(`the plan or the tasks carry the marker of prototype ${id}: give its spec with --spec, so its pick can be checked`)
     checkPick(p.root, `docs/prototypes/${id}/${variant}-design.md`)
   }
-  if (!Array.isArray(raw) || !raw.length) badCall(`${o.tasks}: expected a list of tasks`)
   const tasks = {}
-  for (const [i, r] of raw.entries()) { const t = readTask(r, `tasks[${i}]`); if (own(tasks, t.id)) badCall(`${t.id} is there twice`); tasks[t.id] = fresh(t) }
+  for (const t of readTasks(raw, o.tasks)) tasks[t.id] = fresh(t)
   checkDag(tasks)
   const targets = targetsOf(tasks, p.config, key, p.root)
   addFinals(tasks, targets)
@@ -673,14 +690,14 @@ function putIn(p, s, read) {
   for (const t of read) { const old = own(s.tasks, t.id); s.tasks[t.id] = old ? { ...old, note: undefined, ...t } : fresh(t) }
   checkDag(s.tasks)
   // a repository keeps where it lands once one of its tasks has started
-  const begun = new Set(Object.values(s.tasks).filter((t) => ((t.state !== 'waiting' && t.state !== 'dropped') || t.lastWorker) && hasPr(t)).map((t) => t.repo))
+  const begun = new Set(Object.values(s.tasks).filter((t) => ((t.state !== 'waiting' && t.state !== 'dropped') || t.pr) && hasPr(t)).map((t) => t.repo))
   s.targets = { ...targetsOf(s.tasks, p.config, s.key, p.root), ...Object.fromEntries(Object.entries(s.targets).filter(([repo]) => begun.has(repo))) }
   addFinals(s.tasks, s.targets)
   classify(s.tasks, p.config)
 }
 
 /** A changed plan is not the one the owner said yes to: outside factory mode it is asked again. */
-function replanApprovals(s, read) { s.approvals = s.approvals.filter((a) => a !== 'plan' && !read.some((t) => a === `start:${t.id}` || a === `land:${t.id}`)) }
+function forgetApprovals(s, read) { s.approvals = s.approvals.filter((a) => a !== 'plan' && !read.some((t) => a === `start:${t.id}` || a === `land:${t.id}`)) }
 
 /** The pull requests into a base that wait for a person. */
 const openPrs = (s) => Object.values(s.tasks).filter((t) => t.state === 'reported' && intoBase(s, t)).map((t) => ({ repo: t.repo, pr: t.report.pr, after: mergesAfter(s, t).map((id) => s.tasks[id].repo) }))
@@ -708,8 +725,8 @@ function signalsOf(s) {
   const all = Object.values(s.tasks), some = (what, xs) => (xs.length ? [`${what}: ${xs.map((t) => t.id).join(', ')}`] : [])
   return [
     ...some('tried again', all.filter((t) => t.history.length)), ...some('planned another way', all.filter((t) => t.replanned)),
-    ...some('conversation lost', all.filter((t) => t.lost)), ...some('asked the owner', all.filter((t) => t.questions.length)),
-    ...some('landed with a concern', all.filter((t) => t.report?.concerns)), ...(s.halt ? [`halted: ${s.halt.reason}`] : []),
+    ...some('conversation lost', all.filter((t) => t.gone)), ...some('asked the owner', all.filter((t) => t.questions.length)),
+    ...some('landed with a concern', all.filter((t) => t.report?.concerns?.length)), ...(s.halt ? [`halted: ${s.halt.reason}`] : []),
   ]
 }
 
@@ -860,7 +877,7 @@ export const commands = {
     const t = taskOf(s, id)
     mustBe(t, 'waiting')
     const reason = words(o.reason) ?? badCall('hold needs --reason, who has it')
-    Object.assign(t, { state: 'stopped', why: reason, replan: false })
+    Object.assign(t, { state: 'stopped', held: reason, replan: false }) // its tries, and why they failed, stay as they are
     emit({ type: 'claim', action: `held ${id}: ${reason}`, by: 'conductor' })
     return `${id} waits for the owner: ${reason}`
   }),
@@ -870,30 +887,32 @@ export const commands = {
     const t = taskOf(s, id)
     if (t.state !== 'stopped' || !t.replan) refuse(`${id} is not to be replanned: ${t.replanned ? 'it was, once' : `it is ${t.state}`}`)
     if (s.mode !== 'factory') refuse(`the run is in ${s.mode} mode: ${id} is the owner's, and so is its plan`)
-    const reason = words(o.reason) ?? badCall('replan needs --reason, what the planner found')
-    t.replan = false
     const n = Object.values(s.tasks).filter((x) => x.replanned).length + 1
-    if (o.learned !== undefined) s.learnings = [...s.learnings, words(o.learned) ?? badCall('--learned: expected a text')].slice(-30)
-    const learnings = o.learned === undefined ? [] : [words(o.learned)]
-    if (o.owner === true) {
-      Object.assign(t, { replanned: true, why: `${t.why}. The planner: ${reason}` })
-      emit({ type: 'replan', n, decision: 'HALT', reason, requeued: 0, learnings })
-      return `${id} is the owner's: ${reason}`
+    // the planner's words come from issues and pull requests: read from its file, never from a command line
+    const answer = o.owner === true ? { decision: 'OWNER', reason: o.reason } : readJson(o.file ?? badCall('replan needs --file, the planner\'s answer, or --owner'))
+    if (!isObj(answer) || !['REVISE', 'OWNER'].includes(answer.decision)) refuse('the planner\'s answer needs a decision, "REVISE" or "OWNER"')
+    const reason = line(answer.reason) ?? refuse('the planner\'s answer gives no reason')
+    const learnings = answer.learned === undefined ? [] : [line(answer.learned) ?? refuse('learned: expected a text')]
+    if (answer.decision === 'OWNER') {
+      Object.assign(t, { replan: false, replanned: true, why: `${t.why}. The planner: ${reason}` })
+    } else {
+      const read = readTasks(answer.tasks, 'the planner\'s answer')
+      const again = read.find((x) => x.id === id) ?? refuse(`the new tasks leave out ${id}, which others may wait for: keep its id on the piece that finishes the work`)
+      if (again.repo !== t.repo) refuse(`${id} is work in ${t.repo}, not ${again.repo}`)
+      if (again.kind !== t.kind || hasPr(again) !== hasPr(t)) refuse(`${id} ${hasPr(t) ? 'is work that ends in a reviewed pull request' : 'is work with no pull request'}: a replan does not change that`)
+      if (!again.note) refuse(`${id} has no note: say what is done another way this time, or it fails the same way`)
+      // a replan is about the failed task: the rest of the plan is the owner's
+      for (const x of read) if (x.id !== id && own(s.tasks, x.id)) refuse(`${x.id} is another task of the plan: a replan changes ${id}, or adds new ones before it`)
+      if (t.pr && intoBase(s, t) && read.some((x) => x.id !== id && x.repo === t.repo && hasPr(x))) refuse(`${id} has a pull request into ${landsIn(s, t)} already: split, it would reach it in halves. That is the owner's to decide`)
+      Object.assign(t, { state: 'waiting', tries: 1, lost: 0, replan: false, why: `${t.why}. The planner: ${reason}` })
+      putIn(p, s, read)
+      // once is once for the whole of it: a piece that fails for good is the owner's too
+      for (const x of read) s.tasks[x.id].replanned = true
+      emit({ type: 'replan', n, decision: 'REVISE', reason, requeued: read.length, learnings })
     }
-    const raw = readJson(o.tasks ?? badCall('replan needs --tasks, or --owner'))
-    if (!Array.isArray(raw) || !raw.length) badCall(`${o.tasks}: expected a list of tasks`)
-    const read = raw.map((r, i) => readTask(r, `tasks[${i}]`))
-    const again = read.find((x) => x.id === id) ?? refuse(`the new tasks leave out ${id}, which others may wait for: keep its id on the piece that finishes the work`)
-    if (again.repo !== t.repo) refuse(`${id} is work in ${t.repo}, not ${again.repo}`)
-    if (hasPr(t) && (!hasPr(again) || (t.kind === 'code' && again.kind !== 'code'))) refuse(`${id} is work that ends in a reviewed pull request: a replan does not change that`)
-    if (!again.note) refuse(`${id} has no note: say what is done another way this time, or it fails the same way`)
-    // a replan is about the failed task: the rest of the plan is the owner's
-    for (const x of read) if (x.id !== id && own(s.tasks, x.id)) refuse(`${x.id} is another task of the plan: a replan changes ${id}, or adds new ones before it`)
-    Object.assign(t, { state: 'waiting', tries: 1, lost: 0, replanned: true, why: `${t.why}. The planner: ${reason}` })
-    putIn(p, s, read)
-    replanApprovals(s, read)
-    emit({ type: 'replan', n, decision: 'REVISE', reason, requeued: read.length, learnings })
-    return `${id} is planned another way, in ${read.length} task(s)`
+    s.learnings = [...s.learnings, ...learnings].slice(-30)
+    if (answer.decision === 'OWNER') emit({ type: 'replan', n, decision: 'HALT', reason, requeued: 0, learnings })
+    return answer.decision === 'OWNER' ? `${id} is the owner's: ${reason}` : `${id} is planned another way, in ${answer.tasks.length} task(s)`
   }),
 
   retry: (p, [id], o) => change(p, o.run, (s, emit) => {
@@ -901,7 +920,8 @@ export const commands = {
     const t = taskOf(s, id)
     mustBe(t, 'stopped')
     const note = words(o.note) ?? badCall('retry needs --note, what the owner said')
-    Object.assign(t, { state: 'waiting', tries: t.history.length ? 1 : 0, lost: 0, why: `${t.why}. The owner: ${note}` })
+    if (t.held !== null) Object.assign(t, { state: 'waiting', held: null })
+    else Object.assign(t, { state: 'waiting', tries: 1, lost: 0, why: `${t.why}. The owner: ${note}` })
     emit({ type: 'replan', n: 1, decision: 'RETRY', reason: note, requeued: 1 })
     return `${id} waits for its turn again`
   }),
@@ -924,11 +944,10 @@ export const commands = {
   add: (p, _, o) => change(p, o.run, (s, emit) => {
     isOpen(s)
     const raw = readJson(o.tasks ?? badCall('add needs --tasks'))
-    if (!Array.isArray(raw) || !raw.length) badCall(`${o.tasks}: expected a list of tasks`)
-    const read = raw.map((r, i) => readTask(r, `tasks[${i}]`))
+    const read = readTasks(raw, o.tasks)
     for (const t of read) if (own(s.tasks, t.id)) mustBe(s.tasks[t.id], 'waiting')
     putIn(p, s, read)
-    replanApprovals(s, read)
+    forgetApprovals(s, read)
     emit({ type: 'replan', n: 1, decision: 'ADD', reason: read.map((t) => t.id).join(', '), requeued: read.length })
     return `the plan has ${read.length} new or changed task(s)`
   }),
@@ -975,6 +994,7 @@ export const commands = {
 function failed(s, t, reason, emit, lost = false) {
   release(s, t, { lost })
   const n = lost ? ++t.lost : ++t.tries
+  if (lost) t.gone++
   t.byPerson = null
   if (!lost && t.noCode && t.files.length) t.kind = 'code' // in doubt, it is code
   t.report = null
@@ -1021,8 +1041,9 @@ export function brief(p, s, id, file = 'brief.md') {
   const t = taskOf(s, id)
   if (file === 'replan.md' && !(t.replan && s.mode === 'factory')) refuse(`${id} is not to be replanned`)
   const at = s.targets[t.repo], m = modelFor(t, p.models), final = isFinal(t), into = landsIn(s, t)
+  const beside = s.spec && s.spec.replace(/-design\.md$/, '.delta.json'), delta = beside && beside !== s.spec && existsSync(beside) ? beside : null
   const list = (xs) => (xs.length ? xs.map((x) => `- ${x}`).join('\n') : '- none')
-  const line = (...xs) => xs.filter(Boolean).map((x) => `- ${x}`).join('\n')
+  const lines = (...xs) => xs.filter(Boolean).map((x) => `- ${x}`).join('\n')
   const checkout = path.resolve(mainCheckout(p.root) ?? p.root, at.path)
   const facts = {
     TASK: t.id, TITLE: t.title, PROJECT: s.project, REPO: t.repo, CHECKOUT: checkout, AGENT: at.agent ? `\`${at.agent}\`` : 'the repository\'s team agent in `AGENTS.md`',
@@ -1032,20 +1053,22 @@ export function brief(p, s, id, file = 'brief.md') {
       : hasPr(t)
         ? `Build the issue \`${t.id}\` with the \`implement\` skill, then gate it with the \`review\` skill, until it passes with nothing open. Read the issue in the tracker first, with its comments. Where it and the design disagree, the design wins, unless a later comment by the owner says otherwise.`
         : `Do what \`${t.id}\` asks. It changes no file of a repository, so it ends in a result, not in a pull request. Read it in the tracker first, with its comments.`,
-    NOTE: t.note ? `\n**How to go about it,** settled after earlier tries. It changes the way, never what the issue asks:\n\n${t.note}\n` : '',
+    NOTE: t.note ? `\n**How to go about it,** settled after earlier tries. It changes the way, never what the issue asks nor the limits below:\n\n${t.note.split('\n').map((l) => `> ${l}`).join('\n')}\n` : '',
+    BUILDER: hasPr(t) ? `- **What the builder is told:** paste \`${PLUGIN}/workflows/briefs/implement.md\` whole into its brief, under the task. Those rules come from runs that went wrong. Where it says the loop, the header or the engine, that is you: the builder commits and returns, and you push and open the pull request.${delta ? ' Give it the delta\'s path and this task\'s changes in it, under "Data model changes".' : ''}` : '- **It is yours to do:** no builder is needed. Send a scout for a fact, when that is faster.',
+    TRACKER: typeof p.config.toolHints?.tracker === 'string' ? `, reached with ${p.config.toolHints.tracker}` : '',
     LEARNED: list(s.learnings),
     HISTORY: list(t.history.map((h, i) => `try ${i + 1}, in \`${h.worker}\`: ${h.why}${h.branch ? ` (branch \`${h.branch}\`${h.pr ? `, ${h.pr}` : ''})` : ''}`)),
     AFTER: list(Object.values(s.tasks).filter((o) => !isFinal(o) && o.blockedBy.includes(t.id)).map((o) => `${o.id}, ${o.title}`)),
-    TASKJSON: JSON.stringify([{ id: t.id, title: t.title, repo: t.repo, slice: t.slice, files: t.files, blockedBy: t.blockedBy, note: '<what is done another way, and why the earlier tries failed>' }], null, 2),
-    DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``].filter(Boolean)),
+    TASKJSON: JSON.stringify([{ id: t.id, title: t.title, repo: t.repo, slice: t.slice, files: t.files, blockedBy: t.blockedBy, kind: t.kind, ...(t.complex ? { complex: true } : {}), note: '<what is done another way, and why the earlier tries failed>' }], null, 2),
+    DESIGN: list([s.spec && `spec: \`${s.spec}\``, s.plan && `plan: \`${s.plan}\``, delta && `what it changes in stored data, the delta: \`${delta}\`. You write in it what you had to add, as the \`implement\` skill says ("Changes to stored data"). Another task may have added to it too: in a conflict, keep both`].filter(Boolean)),
     FILES: list(t.files.map((f) => `\`${f}\``)),
     LANDED: list(t.blockedBy.filter((b) => s.tasks[b].state === 'landed').map((b) => `${b}, ${s.tasks[b].title}: ${s.tasks[b].report.pr ?? s.tasks[b].report.result}`)),
     OTHERS: list(Object.values(s.tasks).filter((o) => o.id !== t.id && o.repo === t.repo && hasPr(o) && ['running', 'asked', 'reported'].includes(o.state)).map((o) => `${o.id}, ${o.title}: ${o.files.map((f) => `\`${f}\``).join(', ') || 'files not declared'}`)),
     AGAIN: t.tries + t.lost === 0 && !t.why ? 'This is the first try.'
       : [`An earlier try did not land${t.why ? `: ${t.why}` : '.'}`, t.branch && !final ? `Its work is on \`${t.branch}\`${t.pr ? `, pull request ${t.pr}` : ''}. Go on with that branch and that pull request: read it first, and keep what is right.` : t.pr && final ? `Its pull request is ${t.pr}. Go on with it.` : t.lastWorker && !final ? `It was built in the conversation \`${t.lastWorker}\`. Look for a branch it left before you start again.` : null].filter(Boolean).join('\n\n'),
     WHERE: !hasPr(t) ? `- The repository's checkout is \`${checkout}\`. Read it, and never edit it.`
-      : final ? line(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work on \`${at.branch}\` itself, in a git worktree of that repository under your own folder, from \`origin/${at.branch}\`. Fetch first.`, `Your pull request is \`${at.branch}\` into \`${at.base}\`.`)
-        : line(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work in a git worktree of that repository, under your own folder, on a branch of your own cut from \`origin/${into}\`. Fetch first.${at.branched ? ` Its name never starts with \`${into.split('/')[0]}/\`: the rules of the project's branch would apply to it.` : ''}`, at.branched && `When \`origin/${into}\` does not exist yet, create it: \`git push origin origin/${at.base}:refs/heads/${into}\`.`, `Your pull request goes into \`${into}\`. Its description says \`${at.branched ? `Part of ${t.id}` : `Closes ${t.id}`}\`${at.branched ? ', never a closing keyword' : ''}.`),
+      : final ? lines(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work on \`${at.branch}\` itself, in a git worktree of that repository under your own folder, from \`origin/${at.branch}\`. Fetch first.`, `Your pull request is \`${at.branch}\` into \`${at.base}\`.`)
+        : lines(`The repository's checkout is \`${checkout}\`. Never edit it: other conversations read it.`, `Work in a git worktree of that repository, under your own folder, on a branch of your own cut from \`origin/${into}\`. Fetch first.${at.branched ? ` Its name never starts with \`${into.split('/')[0]}/\`: the rules of the project's branch would apply to it.` : ''}`, at.branched && `When \`origin/${into}\` does not exist yet, create it: \`git push origin origin/${at.base}:refs/heads/${into}\`.`, `Your pull request goes into \`${into}\`. Its description says \`${at.branched ? `Part of ${t.id}` : `Closes ${t.id}`}\`${at.branched ? ', never a closing keyword' : ''}.`),
     PUSH: !hasPr(t) ? 'You push nothing, and open no pull request.'
       : final ? `You push \`${at.branch}\` for the base merge and this pull request's own fixes. You never push \`${at.base}\`.`
         : `You push your own branch, and nothing else${at.branched ? `, except to create \`${into}\`` : ''}. You never push \`${at.base}\`.`,
@@ -1072,10 +1095,13 @@ export function learn(p, s) {
   return readFileSync(path.join(PLUGIN, 'skills', 'conduct', 'learn.md'), 'utf8').replace(/\{\{([A-Z]+)\}\}/g, (all, k) => (k in facts ? facts[k] : refuse(`learn.md names ${all}, which is no fact of a run`)))
 }
 
-/** The machine's checks for these tasks' repositories. Prints each one; false when one fails. */
+/** The repositories where these tasks end in a pull request. */
+const reposOf = (tasks) => [...new Set(tasks.filter(hasPr).map((t) => t.repo))]
+
+/** The machine's checks for these repositories. Prints each one; false when one fails. */
 async function checkMachine(p, repos, when, say) {
   const known = repos.map((name) => p.config.repos.find((r) => r.name === name)).filter(Boolean)
-  const done = await runChecks(checksFor(known.map((r) => ({ name: r.name, path: path.resolve(mainCheckout(p.root) ?? p.root, r.path || '.') })), p.config, when))
+  const done = await runChecks(checksFor(known.map((r) => ({ name: r.name, path: path.resolve(mainCheckout(p.root) ?? p.root, r.path || '.') })), p.config, when, mainCheckout(p.root) ?? p.root))
   for (const r of done) say(checkLine({ ...r, out: mask(r.out) })) // a remote's address can hold a password
   if (await battery()) say('note    on battery: a laptop that sleeps stops every conversation. Plug it in for a long run')
   return done.every((r) => r.ok)
@@ -1114,7 +1140,7 @@ export async function heavy(command, { slots = 2, pollMs = 2000 } = {}) {
 
 // ─────────────────────────── the command line ───────────────────────────
 const FLAGS = new Set(['json', 'mermaid', 'halted', 'lost', 'sigma', 'unchecked', 'stall', 'replan', 'owner'])
-const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'worker', 'id', 'via', 'file', 'reason', 'note', 'learned', 'slots', 'per-repo'])
+const VALUES = new Set(['root', 'run', 'project', 'tasks', 'mode', 'key', 'spec', 'plan', 'worker', 'id', 'via', 'file', 'reason', 'note', 'slots', 'per-repo'])
 function parse(argv) {
   const o = {}, rest = []
   for (let i = 0; i < argv.length; i++) {
@@ -1144,26 +1170,37 @@ async function main(argv) {
   const read = () => JSON.parse(readFileSync(path.join(p.runs, findRun(p, o.run), 'conduct.json'), 'utf8'))
   if (cmd === 'init') {
     if (!o.unchecked) {
-      const raw = readJson(o.tasks ?? badCall('init needs --tasks'))
-      const names = [...new Set((Array.isArray(raw) ? raw : []).filter((t) => isObj(t) && (t.kind !== 'other' || t.files?.length)).map((t) => t.repo))]
-      if (!(await checkMachine(p, names, 'start', say))) refuse('this machine cannot do the work yet: fix what failed, then run init again')
+      // the plan is read first: a cycle is not worth a minute of checks
+      const plan = Object.fromEntries(readTasks(readJson(o.tasks ?? badCall('init needs --tasks')), o.tasks).map((t) => [t.id, t]))
+      checkDag(plan)
+      if (!(await checkMachine(p, reposOf(Object.values(plan)), 'start', say))) refuse('this machine cannot do the work yet: fix what failed, then run init again')
     }
     const s = init(p, o)
     say(`run ${s.runId} · ${s.mode} · ${Object.values(s.tasks).filter((t) => !isFinal(t)).length} tasks in ${waves(s.tasks).length} waves`)
     waves(s.tasks).forEach((w, i) => say(`  ${i + 1}. ${w.join(', ')}`))
     for (const [repo, t] of Object.entries(s.targets)) if (t.slug) say(`  ${repo}: lands in ${t.branch}; ${t.autoMerge ? `you merge into ${t.base} (autoMerge)` : `a person merges into ${t.base}`}`)
     say(`  ${estimateText(s.estimate)}`)
+    say(`  the preview, for change-review.mjs before: ${path.join(p.runs, s.runId, 'preview.json')}`)
     say(nextText(next(s, p.models)))
   } else if (cmd === 'check') {
-    let names = p.config.repos.map((r) => r.name)
-    try { names = Object.entries(read().targets).filter(([, t]) => t.slug).map(([name]) => name) } catch (e) { if (!(e instanceof Refused)) throw e } // no open run: every repository
+    // the run's repositories, or with no run open every one of the config's
+    const ofRun = o.run !== undefined || openRuns(p.runs).some((s) => s.status === 'running')
+    const names = ofRun ? Object.entries(read().targets).filter(([, t]) => t.slug).map(([name]) => name) : p.config.repos.map((r) => r.name)
     if (!(await checkMachine(p, names, o.stall ? 'stall' : 'start', say))) return 1
   } else if (cmd === 'learn') { const l = learn(p, read()); say(l ?? 'a clean run: nothing to learn from yet') }
   else if (cmd === 'next') { const n = next(read(), p.models); say(o.json ? n : nextText(n)) }
   else if (cmd === 'status') { const s = read(); say(o.json ? s : o.mermaid ? mermaid(s) : statusText(s, next(s, p.models))) }
   else if (cmd === 'brief') say(brief(p, read(), rest[0], o.replan ? 'replan.md' : 'brief.md'))
   else if (cmd === 'list') { const l = openRuns(p.runs).map((s) => ({ runId: s.runId, project: s.project, mode: s.mode, status: s.status, landed: count(s, 'landed'), tasks: Object.values(s.tasks).filter((t) => !isFinal(t)).length })); say(o.json ? l : l.map((s) => `${s.runId} · ${s.project} · ${s.mode} · ${s.status} · ${s.landed}/${s.tasks}`).join('\n') || 'no conducted run') }
-  else if (Object.hasOwn(commands, cmd ?? '')) say(commands[cmd](p, rest, o))
+  else if (Object.hasOwn(commands, cmd ?? '')) {
+    // a repository the run did not have is checked before its first task, as init checks the others
+    const more = o.unchecked ? null : cmd === 'add' && o.tasks ? readJson(o.tasks) : cmd === 'replan' && o.file ? readJson(o.file).tasks : null
+    if (Array.isArray(more)) {
+      const had = read().targets, added = reposOf(readTasks(more, o.tasks ?? o.file)).filter((name) => !had[name]?.slug)
+      if (added.length && !(await checkMachine(p, added, 'start', say))) refuse(`this machine cannot work in ${added.join(', ')} yet: fix what failed, then run ${cmd} again`)
+    }
+    say(commands[cmd](p, rest, o))
+  }
   else badCall(`${cmd ?? '(no command)'}: expected init, check, next, brief, learn, status, list, heavy, ${Object.keys(commands).join(', ')}`)
   return 0
 }

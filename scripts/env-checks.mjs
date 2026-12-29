@@ -2,81 +2,126 @@
 // is not there stalls every conversation in turn, at night with nobody to unlock it. These are the build
 // loop's own checks (workflows/README.md, "Environment checks"), for a run that conversations build:
 //
+//   clone:<repo>    the checkout is there, a repository of its own, with a commit (said only when it is not)
 //   commit:<repo>   a signed, empty commit in a scratch worktree, thrown away
 //   remote:<repo>   origin answers
 //   push:<repo>     origin takes a push (a dry run: it sends nothing)
 //   gh              the forge's CLI is signed in
-//   <name>          each of the config's environmentChecks whose `when` has this moment
+//   <name>          each of the config's environmentChecks whose `when` has this moment, from the project's root
 //   hook            the config's requireHook
 //
-// They run at once, each under its own limit. One that fails is run once more: a blip is no failure.
-// Used by scripts/conduct.mjs (`check`, and `init`). Plain Node, no dependencies.
-import { mkdtempSync, rmSync } from 'node:fs'
-import { spawn } from 'node:child_process'
-import { tmpdir } from 'node:os'
+// They run at once, each under its own limit, and all of them under one deadline, so the answer comes
+// inside the two minutes a shell call has. One that fails is run once more when there is time: a blip is
+// no failure. What a check started is stopped with it, and so is everything when this is interrupted.
+// Used by scripts/conduct.mjs (`check`, `init`, `add`, `replan`). Plain Node, no dependencies.
+import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { constants, tmpdir } from 'node:os'
 import path from 'node:path'
 
-const LIMIT = 30 // seconds, as the loop's
+const LIMIT = 30 // seconds a check has, as the loop's
 const MAX = 85
-const BUILT_IN = /^(commit:|remote:|push:|shell:|power$|gh$|hook$)/
+export const DEADLINE = 90 // and all of them together
+const BUILT_IN = /^(clone:|commit:|remote:|push:|shell:|power$|gh$|hook$)/
 
-/** Runs a command, its whole process group killed at the limit. → { code (142: timed out), out } */
-export function run(cmd, args, seconds, env = {}) {
+const groups = new Set() // what runs now, by the pid of its group
+const scratch = new Map() // folder → the repository its worktree is registered in
+const kill = (pid) => { try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ } }
+
+/**
+ * Runs a command under a time limit. → { code (142: timed out), out }
+ * Its output goes to a file, and its own exit ends the wait: a daemon it leaves behind holds a pipe
+ * open for good, and would hold the answer with it.
+ */
+export function run(cmd, args, seconds, { cwd, env = {} } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env } })
-    let out = '', late = false
-    for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { out = (out + d).slice(-2000) })
-    const timer = setTimeout(() => { late = true; try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } }, seconds * 1000)
-    const end = (code) => { clearTimeout(timer); resolve({ code: late ? 142 : code, out: out.trim() }) }
-    child.on('error', (e) => { out = e.message; end(127) })
-    child.on('close', (code) => end(code ?? 1))
+    const dir = mkdtempSync(path.join(tmpdir(), 'grimoire-env-out-')), file = path.join(dir, 'out'), fd = openSync(file, 'w')
+    const child = spawn(cmd, args, { cwd, detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', ...env } })
+    closeSync(fd)
+    if (child.pid) groups.add(child.pid)
+    let ended = false
+    const end = (code, said) => {
+      if (ended) return
+      ended = true
+      clearTimeout(timer)
+      if (child.pid) { kill(child.pid); groups.delete(child.pid) }
+      const out = said ?? readFileSync(file, 'utf8').slice(-4000)
+      rmSync(dir, { recursive: true, force: true })
+      resolve({ code, out: out.trim() })
+    }
+    const timer = setTimeout(() => end(142), seconds * 1000)
+    child.on('error', (e) => end(127, e.message))
+    child.on('exit', (code) => end(code ?? 1))
   })
 }
 
+const drop = (dir) => { const repo = scratch.get(dir); scratch.delete(dir); rmSync(dir, { recursive: true, force: true }); spawnSync('git', ['-C', repo, 'worktree', 'prune']) } // its folder is gone: git forgets it
 async function signedCommit(repo, seconds) {
   const dir = mkdtempSync(path.join(tmpdir(), 'grimoire-env-')), tree = path.join(dir, 'wt')
-  const git = (...a) => run('git', ['-C', repo, ...a], seconds)
+  scratch.set(dir, repo)
   try {
-    const made = await git('worktree', 'add', '--detach', '--no-checkout', '-q', tree, 'HEAD')
+    const made = await run('git', ['-C', repo, 'worktree', 'add', '--detach', '--no-checkout', '-q', tree, 'HEAD'], seconds)
     return made.code ? made : await run('git', ['-C', tree, '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-q', '-m', 'grimoire-env-probe'], seconds)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-    await git('worktree', 'prune') // its folder is gone: git forgets it
-  }
+  } finally { drop(dir) }
 }
 
-/** The checks for these repositories ({name, path}) at this moment ('start' or 'stall'): [{ name, fix, go }]. */
-export function checksFor(repos, config, when) {
+/** Why a checkout cannot be used, or null. An empty folder inside another repository would answer as that one. */
+function noClone(dir) {
+  const git = (...a) => { const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : null }
+  const real = (p) => { try { return realpathSync(p) } catch { return null } }
+  const top = git('rev-parse', '--show-toplevel')
+  if (top === null || real(top) !== real(dir)) return 'there is no clone there'
+  return git('rev-parse', '-q', '--verify', 'HEAD') === null ? 'the clone has no commit' : null
+}
+
+/** The checks for these repositories ({name, path}) at this moment ('start' or 'stall'): [{ name, fix, seconds, go(seconds) }]. */
+export function checksFor(repos, config, when, root) {
   const out = []
+  const check = (name, fix, go, seconds = LIMIT) => out.push({ name, fix, seconds, go })
   if (config.builtinEnvChecks !== false) {
     for (const r of repos) {
-      out.push({ name: `commit:${r.name}`, fix: 'unlock or approve the commit-signing agent, and keep it unlocked', go: () => signedCommit(r.path, LIMIT) })
-      out.push({ name: `remote:${r.name}`, fix: 'check the network, and the SSH agent or the credential helper', go: () => run('git', ['-C', r.path, 'ls-remote', 'origin', 'HEAD'], LIMIT) })
-      out.push({ name: `push:${r.name}`, fix: 'give this machine\'s account the right to push there', go: () => run('git', ['-C', r.path, '-c', 'core.hooksPath=/dev/null', 'push', '--dry-run', '--no-verify', '--porcelain', 'origin', 'HEAD:refs/heads/grimoire-env-probe'], LIMIT) })
+      const git = (...a) => (s) => run('git', ['-C', r.path, ...a], s)
+      const missing = noClone(r.path)
+      if (missing) { check(`clone:${r.name}`, `clone ${r.name} at ${r.path}`, async () => ({ code: 1, out: missing })); continue }
+      check(`commit:${r.name}`, 'unlock or approve the commit-signing agent, and keep it unlocked', (s) => signedCommit(r.path, s))
+      check(`remote:${r.name}`, 'check the network, and the SSH agent or the credential helper', git('ls-remote', 'origin', 'HEAD'))
+      check(`push:${r.name}`, 'give this machine\'s account the right to push there', git('-c', 'core.hooksPath=/dev/null', 'push', '--dry-run', '--no-verify', '--porcelain', 'origin', 'HEAD:refs/heads/grimoire-env-probe'))
     }
-    if (repos.length) out.push({ name: 'gh', fix: 'sign in with gh auth login', go: () => run(process.env.GRIMOIRE_GH || 'gh', ['auth', 'status'], LIMIT) })
+    if (repos.length) check('gh', 'sign in with gh auth login', (s) => run(process.env.GRIMOIRE_GH || 'gh', ['auth', 'status'], s))
   }
   const hook = config.requireHook
-  if (when === 'start' && hook && typeof hook.check === 'string') out.push({ name: 'hook', fix: hook.fix || `install ${hook.name || 'the hook the config requires'}`, go: () => run('sh', ['-c', hook.check], LIMIT) })
+  if (when === 'start' && hook && typeof hook.check === 'string') check('hook', hook.fix || `install ${hook.name || 'the hook the config requires'}`, (s) => run('sh', ['-c', hook.check], s, { cwd: root }))
   for (const c of Array.isArray(config.environmentChecks) ? config.environmentChecks : []) {
     if (!c || typeof c.name !== 'string' || typeof c.run !== 'string' || BUILT_IN.test(c.name)) continue
-    if (!(Array.isArray(c.when) ? c.when : ['start', 'stall']).includes(when)) continue
-    const seconds = Number.isFinite(c.timeoutSec) && c.timeoutSec > 0 ? Math.min(c.timeoutSec, MAX) : LIMIT
-    out.push({ name: c.name, fix: typeof c.fix === 'string' ? c.fix : 'see environmentChecks in grimoire.config.json', go: () => run('sh', ['-c', c.run], seconds) })
+    if (!(typeof c.when === 'string' ? [c.when] : Array.isArray(c.when) ? c.when : ['start', 'stall']).includes(when)) continue
+    check(c.name, typeof c.fix === 'string' ? c.fix : 'see environmentChecks in grimoire.config.json', (s) => run('sh', ['-c', c.run], s, { cwd: root }), Number.isFinite(c.timeoutSec) && c.timeoutSec > 0 ? Math.min(c.timeoutSec, MAX) : LIMIT)
   }
   return out
 }
 
-/** Runs them all, a failed one once more. → [{ name, ok, transient, code, out, fix }] */
-export async function runChecks(checks) {
-  return Promise.all(checks.map(async ({ name, fix, go }) => {
-    const first = await go()
-    const last = first.code === 0 ? first : await go()
-    return { name, fix, ok: last.code === 0, transient: first.code !== 0 && last.code === 0, code: last.code, out: last.out }
-  }))
+/** Runs them all under one deadline, a failed one once more while there is time. → [{ name, ok, transient, code, out, fix }] */
+export async function runChecks(checks, deadline = DEADLINE) {
+  const until = Date.now() + deadline * 1000, left = () => (until - Date.now()) / 1000
+  const stop = (signal) => {
+    for (const pid of groups) kill(pid)
+    for (const dir of [...scratch.keys()]) drop(dir)
+    process.exit(128 + constants.signals[signal])
+  }
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
+  for (const s of signals) process.on(s, stop)
+  try {
+    return await Promise.all(checks.map(async ({ name, fix, seconds, go }) => {
+      const first = await go(Math.min(seconds, left()))
+      const last = first.code === 0 || left() < 2 ? first : await go(Math.min(seconds, left()))
+      return { name, fix, ok: last.code === 0, transient: first.code !== 0 && last.code === 0, code: last.code, out: last.out }
+    }))
+  } finally { for (const s of signals) process.off(s, stop) }
 }
+
+/** The line that says why: git's own "fatal:" one, never the advice it ends on. */
+const reason = (out) => { const l = out.split('\n').map((x) => x.trim()).filter(Boolean); return l.find((x) => /^(fatal|error|gpg):/i.test(x)) ?? l.at(-1) }
 export const checkLine = (r) => (r.ok ? `ok      ${r.name}${r.transient ? ' (on the second try)' : ''}`
-  : `FAILED  ${r.name}: ${r.code === 142 ? 'it did not answer in time' : r.out.split('\n').filter(Boolean).at(-1) || `exit ${r.code}`}. To fix: ${r.fix}`)
+  : `FAILED  ${r.name}: ${r.code === 142 ? 'it did not answer in time' : reason(r.out) || `exit ${r.code}`}. To fix: ${r.fix}`)
 
 /** On battery, a laptop may sleep in the middle of a run. macOS only; said, never a failure. */
 export async function battery() {

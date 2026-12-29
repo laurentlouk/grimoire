@@ -47,18 +47,24 @@
     },
     {
       "id": "planning",
-      "label": "A or B picked: the plan, the issues and a preview with its estimate",
+      "label": "A or B picked: the plan, the issues, what it changes and how long it should take",
       "group": "build",
       "sources": ["skills/factory/SKILL.md:130-142", "skills/orchestrate/SKILL.md:187-195", "skills/orchestrate/SKILL.md:221-241", "scripts/change-review.mjs:13-17"],
       "note": "The picked spec is planned from scratch: the prototype's code is a reference, not the base. The preview shows what the plan changes before it runs."
     },
     {
-      "id": "estimate-question",
-      "label": "Asked whether to build: the estimate is far over video in's",
+      "id": "machine-fix",
+      "label": "Told what this machine lacks for the build, and how to fix it",
       "group": "build",
-      "end": true,
-      "sources": ["skills/factory/SKILL.md:138-144"],
-      "note": "Both estimates are shown. The skill does not say what follows a no, so the factory stops here."
+      "sources": ["skills/factory/SKILL.md:168", "skills/conduct/SKILL.md:47"],
+      "note": "Asked while you are there: a locked signing key would stop the whole night. Nothing has started."
+    },
+    {
+      "id": "owner-question",
+      "label": "Asked what only you can decide, or given a task that failed for good",
+      "group": "build",
+      "sources": ["skills/factory/SKILL.md:176", "skills/conduct/SKILL.md:20"],
+      "note": "The rest of the build goes on meanwhile."
     },
     {
       "id": "building",
@@ -117,9 +123,11 @@
     { "from": "pick-question", "to": "prototyping", "label": "You pick Neither, with notes: a new round of A and B", "by": "user", "sources": ["skills/factory/SKILL.md:121", "skills/factory/SKILL.md:125-128"] },
     { "from": "pick-question", "to": "planning", "label": "You pick A or B", "by": "user", "sources": ["skills/factory/SKILL.md:120", "hooks/scripts/pick-record.mjs:16"] },
     { "from": "planning", "to": "pick-question", "label": "The launch is refused and the pick is asked again", "when": "no recorded pick names this variant", "by": "app", "sources": ["skills/factory/SKILL.md:146", "hooks/scripts/pick-gate.mjs:122-130"] },
-    { "from": "planning", "to": "estimate-question", "label": "The factory stops to ask", "when": "the estimate is over 1.5 times video in's, or video in has none", "by": "app", "sources": ["skills/factory/SKILL.md:143-144"] },
-    { "from": "planning", "to": "building", "label": "The build starts with no second question", "when": "the estimate is at most 1.5 times video in's", "by": "app", "sources": ["skills/factory/SKILL.md:142", "skills/orchestrate/SKILL.md:236-238"] },
-    { "from": "estimate-question", "to": "building", "label": "You say build it", "by": "user", "sources": ["skills/factory/SKILL.md:143"] },
+    { "from": "planning", "to": "machine-fix", "label": "Nothing starts: a check of the machine failed", "when": "the signing key, the remote, a push or a check of yours fails", "by": "app", "sources": ["skills/conduct/SKILL.md:47"] },
+    { "from": "machine-fix", "to": "building", "label": "You fix it, and the build starts", "by": "user", "sources": ["skills/factory/SKILL.md:168"] },
+    { "from": "planning", "to": "building", "label": "The build starts with no second question, in conversations you can open", "when": "the machine can do the work", "by": "app", "sources": ["skills/factory/SKILL.md:168"] },
+    { "from": "building", "to": "owner-question", "label": "One task waits for you", "by": "app", "sources": ["skills/factory/SKILL.md:176"] },
+    { "from": "owner-question", "to": "building", "label": "You answer, and that task goes on", "by": "user", "sources": ["skills/conduct/SKILL.md:155"] },
     { "from": "building", "to": "halted", "label": "The run stops before the end", "by": "app", "sources": ["skills/orchestrate/SKILL.md:332-338"] },
     { "from": "halted", "to": "building", "label": "You fix the cause and resume the run", "by": "user", "sources": ["skills/orchestrate/SKILL.md:317-326", "skills/orchestrate/SKILL.md:340"] },
     { "from": "building", "to": "making", "label": "The run finishes: the recap, then video out, without asking", "by": "app", "sources": ["skills/orchestrate/SKILL.md:351-353", "skills/orchestrate/SKILL.md:452"] },

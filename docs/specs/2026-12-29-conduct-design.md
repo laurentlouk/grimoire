@@ -83,6 +83,7 @@ In every mode, a question only the owner can answer reaches them, and so does a 
 ```mermaid
 stateDiagram-v2
   [*] --> waiting
+  waiting --> stopped: held, someone else has its issue
   waiting --> running: start
   running --> reported: a report, its PR checked on the forge
   running --> landed: work with no PR, its result given

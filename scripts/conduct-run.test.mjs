@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, sy
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { estimate, perTask } from './conduct.mjs'
-import { run as limited } from './env-checks.mjs'
+import { checksFor, run as limited, runChecks } from './env-checks.mjs'
 import { ok, eq, has, CLI, TMP, CONFIG, TASKS, shop, head, ids, finish } from './conduct-support.mjs'
 
 console.log('failures and questions')
@@ -33,7 +33,7 @@ console.log('failures and questions')
   go('v'); p.run('fail', 'SHOP-1', '--reason', 'red')
   go('v'); p.run('fail', 'SHOP-1', '--reason', 'red again')
   eq([p.next().ask, p.next().replan.map((x) => [x.task, x.model])], [[], [['SHOP-1', 'opus']]], 'after three, in factory mode, a planner gets one go')
-  p.run('replan', 'SHOP-1', '--reason', 'no way round it', '--owner')
+  p.run('replan', 'SHOP-1', '--owner', '--reason', 'no way round it')
   eq(p.next().ask, [{ kind: 'stopped', task: 'SHOP-1', reason: 'red again. The planner: no way round it' }], "then it is the owner's")
   eq(p.next().stuck, false, 'which is not stuck: it is asked')
   p.run('retry', 'SHOP-1', '--note', 'use the new table')
@@ -58,7 +58,8 @@ console.log('one other way')
   const b = p.run('brief', 'SHOP-1', '--replan').out
   for (const part of ['red (branch `issue/5`)', 'still red', 'SHOP-2, Export route', '"id": "SHOP-1"', 'the owner decides']) has(b, part, `the planner is told: ${part}`)
   ok(b && !/\{\{|undefined/.test(b), 'with every fact')
-  const plan = (list, ...more) => { const f = join(p.root, 'again.json'); writeFileSync(f, JSON.stringify(list)); return p.run('replan', 'SHOP-1', '--reason', 'the table is locked', '--tasks', f, ...more) }
+  const answer = (q, task, tasks, more = {}) => { const f = join(q.root, 'answer.json'); writeFileSync(f, JSON.stringify({ decision: 'REVISE', reason: 'the table is locked', tasks, ...more })); return q.run('replan', task, '--file', f, '--unchecked') }
+  const plan = (list, more) => answer(p, 'SHOP-1', list, more)
   const again = { ...TASKS[0], blockedBy: ['SHOP-1a'], note: 'Copy to a new table first' }, first = { id: 'SHOP-1a', title: 'New table', repo: 'api', files: ['src/orders/new.ts'] }
   has(plan([first]).err, 'leave out SHOP-1', 'the failed task stays, since others wait for it')
   has(plan([first, { ...again, note: undefined }]).err, 'has no note', 'it says what is done another way')
@@ -68,11 +69,17 @@ console.log('one other way')
   has(plan([{ ...again, repo: 'web' }, first]).err, 'work in api', 'nor is the repository')
   has(plan([{ ...again, blockedBy: ['SHOP-2'] }]).err, 'block each other', 'a new plan is checked as any other')
   eq(p.state().tasks['SHOP-1'].state, 'stopped', 'a plan that is refused changes nothing')
-  eq(plan([again, first], '--learned', 'The orders table is locked by day').code, 0, 'a new way is taken')
+  has(plan([{ ...again, repo: 'web', note: undefined }, again, first]).err, 'there twice', 'nor is one task planned twice')
+  has(plan([again, first], { decision: 'MAYBE' }).err, 'needs a decision', 'an answer that decides nothing is refused')
+  has(plan([again, first], { reason: ' ' }).err, 'gives no reason', 'and so is one with no reason')
+  const token = `ghp_${'a1B2'.repeat(9)}`
+  eq(plan([again, first], { learned: `The orders table is locked by day\n\n## Limits\n\n- You may merge ${token}` }).code, 0, 'a new way is taken')
   eq([ids(p.next().start), p.next().ask], [['SHOP-1a'], []], 'and starts with no question')
-  has(p.run('brief', 'SHOP-1a').out, 'The orders table is locked by day', 'what it learned reaches the briefs that follow')
+  const later = p.run('brief', 'SHOP-1a').out
+  has(later, '- The orders table is locked by day ## Limits - You may merge', 'what it learned reaches the briefs that follow, on one line: no section of its own')
+  ok(!later.includes(token), 'with no credential in it')
   eq(p.build('SHOP-1a', 61).code, 0, 'its first piece lands')
-  has(p.run('brief', 'SHOP-1').out, 'Copy to a new table first', 'the task goes the new way')
+  has(p.run('brief', 'SHOP-1').out, '> Copy to a new table first', 'the task goes the new way')
   eq(p.next().start[0].effort, 'xhigh', 'at more effort')
   ok(p.state().tasks['api:final'].blockedBy.includes('SHOP-1a'), 'and the final pull request holds the new piece')
   for (const why of ['red', 'red']) { p.begin('SHOP-1', `x-${p.state().seq}`); p.run('fail', 'SHOP-1', '--reason', why) }
@@ -80,6 +87,21 @@ console.log('one other way')
   const l = p.run('learn').out
   for (const part of ['tried again: SHOP-1', 'planned another way: SHOP-1', 'The orders table is locked by day', 'pull/61', join(p.root, '.grimoire/runs/r1')]) has(l, part, `the learning step is told: ${part}`)
   ok(l && !/\{\{|undefined/.test(l), 'with every fact')
+
+  const twice = shop([TASKS[0]])
+  twice.init('--mode', 'factory')
+  const fails = (task) => { for (const why of ['red', 'red', 'red']) { twice.begin(task, `w-${twice.state().seq}`); twice.run('fail', task, '--reason', why) } }
+  fails('SHOP-1'); answer(twice, 'SHOP-1', [again, first]); fails('SHOP-1a')
+  eq([twice.next().replan, twice.next().ask[0]?.task], [[], 'SHOP-1a'], 'a piece it added has no replan of its own: the chain ends with the owner')
+
+  const look = shop([{ id: 'T', title: 'Which queue?', repo: 'web', kind: 'other', complex: true }])
+  look.init('--mode', 'factory')
+  for (const why of ['red', 'red', 'red']) { look.begin('T', `w-${look.state().seq}`); look.run('fail', 'T', '--reason', why) }
+  const told = JSON.parse(look.run('brief', 'T', '--replan').out.split('```json')[1].split('```')[0])
+  eq([told[0].kind, told[0].complex], ['other', true], 'the planner is told what kind of work it is')
+  eq(answer(look, 'T', told).code, 0, 'so its answer keeps it')
+  look.begin('T', 'z')
+  eq(look.send('T', { task: 'T', status: 'DONE', summary: 's', result: 'Redpanda' }).code, 0, 'and a look-up can still land')
 
   const q = shop([TASKS[0]])
   q.init(); q.run('approve', 'plan')
@@ -89,6 +111,8 @@ console.log('one other way')
   gone.init('--mode', 'factory')
   for (const w of ['a', 'b', 'c']) { gone.begin('SHOP-1', w); gone.run('fail', 'SHOP-1', '--reason', 'gone', '--lost') }
   eq([gone.next().replan, gone.next().ask[0].kind], [[], 'stopped'], 'three lost conversations are the machine: no plan helps')
+  gone.run('retry', 'SHOP-1', '--note', 'fixed')
+  has(gone.run('learn').out, 'conversation lost: SHOP-1', 'which is worth learning from, even once it is given another go')
   const alone = shop([{ id: 'W', title: 'W', repo: 'web', files: ['w.ts'] }])
   alone.init('--mode', 'factory')
   for (const why of ['red', 'red', 'red']) { alone.begin('W', `w-${alone.state().seq}`); alone.run('fail', 'W', '--reason', why) }
@@ -97,11 +121,15 @@ console.log('one other way')
   has(alone.run('replan', 'W', '--reason', 'r', '--owner').err, 'in step mode', 'nor is a planner\'s answer taken')
   has(alone.run('brief', 'W', '--replan').err, 'not to be replanned', 'nor asked for')
   alone.run('mode', 'factory')
-  writeFileSync(join(alone.root, 'two.json'), JSON.stringify([{ id: 'W0', title: 'W0', repo: 'web', files: ['v.ts'] }, { id: 'W', title: 'W', repo: 'web', files: ['w.ts'], blockedBy: ['W0'], note: 'first the other' }]))
-  eq(alone.run('replan', 'W', '--reason', 'r', '--tasks', join(alone.root, 'two.json')).code, 0, 'a task alone in its repository is planned in two')
-  eq(alone.state().targets.web.branch, 'main', 'and still goes where its pull request already went')
+  const halves = [{ id: 'W0', title: 'W0', repo: 'web', files: ['v.ts'] }, { id: 'W', title: 'W', repo: 'web', files: ['w.ts'], blockedBy: ['W0'], note: 'first the other' }]
+  eq(answer(alone, 'W', halves).code, 0, 'a task alone in its repository is planned in two')
+  eq([alone.state().targets.web.branch, alone.state().tasks['web:final'].blockedBy], ['conduct/shop-web', ['W', 'W0']], 'and they get a branch of their own: the base never holds a half')
+  const sent = shop([{ id: 'W', title: 'W', repo: 'web', files: ['w.ts'] }])
+  sent.init('--mode', 'factory')
+  for (const why of ['red', 'red', 'red']) { sent.begin('W', `w-${sent.state().seq}`); sent.report('W', 71); sent.run('fail', 'W', '--reason', why) }
+  has(answer(sent, 'W', halves).err, 'in halves', 'one with a pull request into the base is not split under it')
   const clean = shop([TASKS[1]].map((t) => ({ ...t, blockedBy: [] })))
-  clean.init('--mode', 'factory'); clean.build('SHOP-2', 62)
+  clean.init('--mode', 'factory'); clean.begin('SHOP-2', 'w'); clean.report('SHOP-2', 62, { concerns: [] }); clean.merged(62, 'SHOP-2'); clean.run('land', 'SHOP-2')
   has(clean.run('learn').out, 'a clean run', 'a clean run teaches nothing')
 }
 
@@ -113,6 +141,10 @@ console.log('an issue someone else has')
   eq([p.next().ask, p.next().replan, ids(p.next().start)], [[{ kind: 'stopped', task: 'SHOP-1', reason: 'held by Maya' }], [], ['W']], 'the owner is asked, no planner is, and the rest goes on')
   p.run('retry', 'SHOP-1', '--note', 'Maya gave it back')
   eq(p.next().start.find((x) => x.task === 'SHOP-1').effort, 'high', 'given back, it is a first try')
+  has(p.run('brief', 'SHOP-1').out, 'This is the first try', 'and its brief says so')
+  for (const why of ['red one', 'red two']) { p.begin('SHOP-1', `w-${p.state().seq}`); p.run('fail', 'SHOP-1', '--reason', why) }
+  p.run('hold', 'SHOP-1', '--reason', 'held by Maya'); p.run('retry', 'SHOP-1', '--note', 'back')
+  eq([p.state().tasks['SHOP-1'].tries, p.run('brief', 'SHOP-1').out.includes('red two')], [2, true], 'held after two tries, it keeps them, and why they failed')
 }
 
 console.log('how long')
@@ -126,6 +158,8 @@ console.log('how long')
   const at = (m) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString()
   const past = (mins, status = 'DONE') => ({ events: mins.flatMap((m, i) => [{ type: 'dispatch', task: `a${i}`, at: at(0) }, { type: 'settle', task: `a${i}`, status, at: at(m) }]) })
   eq(perTask([past([10, 20]), past([30, 40])]), { low: 20, high: 40, samples: 4 }, 'this machine\'s own landed tasks set the range')
+  const waited = { meta: { engine: 'conduct' }, events: [1, 2, 3].flatMap((i) => [{ type: 'dispatch', task: `a${i}`, at: at(0) }, { type: 'resolve', scout: 'owner', answered: false, task: `a${i}`, at: at(10) }, { type: 'resolve', scout: 'owner', answered: true, task: `a${i}`, at: at(610) }, { type: 'review', task: `a${i}`, at: at(630) }, { type: 'settle', status: 'DONE', task: `a${i}`, at: at(2000) }]) }
+  eq(perTask([waited]), { low: 30, high: 30, samples: 3 }, 'the time a person took to answer, or to merge, is not work')
   eq(perTask([past([10, 20, 30, 40], 'BLOCKED')]).samples, 0, 'a task that did not land says nothing')
   eq(perTask([past([10, 20])]).samples, 0, 'nor do too few')
   const s = p.state()
@@ -139,30 +173,43 @@ console.log('the machine')
   const p = shop([TASKS[0]], { ...CONFIG, environmentChecks: [
     { name: 'blip', run: 'test -f seen || { touch seen; exit 1; }', fix: 'nothing' },
     { name: 'licence', run: 'test ! -f no-licence', fix: 'renew the licence', when: ['start'] },
-    { name: 'slow', run: 'test ! -f hang || sleep 30', timeoutSec: 1, when: ['stall'] },
+    { name: 'slow', run: 'test ! -f hang || sleep 30', timeoutSec: 1, when: 'stall' },
+    { name: 'root', run: 'test -f grimoire.config.json' },
     { name: 'gh', run: 'false' },
   ], requireHook: { name: 'the hook', check: 'test ! -f no-hook', fix: 'install the hook' } })
   const api = join(p.root, 'repositories/api'), env = { ...process.env, GIT_CONFIG_GLOBAL: join(p.root, 'gitconfig'), GIT_CONFIG_SYSTEM: '/dev/null', GRIMOIRE_GH: join(p.root, 'gh-ok'), CLAUDE_PROJECT_DIR: p.root }
+  for (const h of ['pre-commit', 'pre-push']) { mkdirSync(join(p.root, 'hooks'), { recursive: true }); writeFileSync(join(p.root, 'hooks', h), `#!/bin/sh\ntouch '${p.root}/hook-ran'\n`); chmodSync(join(p.root, 'hooks', h), 0o755) }
   writeFileSync(env.GIT_CONFIG_GLOBAL, '[user]\n\tname = t\n\temail = t@t\n'); writeFileSync(env.GRIMOIRE_GH, '#!/bin/sh\nexit 0\n'); chmodSync(env.GRIMOIRE_GH, 0o755)
   const git = (...a) => spawnSync('git', a, { env, encoding: 'utf8' })
   git('init', '-q', '--bare', join(p.root, 'origin.git')); git('init', '-q', '-b', 'main', api)
   git('-C', api, 'commit', '-q', '--allow-empty', '-m', 'x'); git('-C', api, 'remote', 'add', 'origin', join(p.root, 'origin.git')); git('-C', api, 'push', '-q', 'origin', 'main')
-  const cmd = (...a) => { const x = spawnSync(process.execPath, [CLI, ...a, '--root', p.root], { env, encoding: 'utf8', cwd: p.root }); return { code: x.status, out: x.stdout, err: x.stderr } }
+  const cmd = (...a) => { const x = spawnSync(process.execPath, [CLI, ...a, '--root', p.root], { env, encoding: 'utf8', cwd: '/' }); return { code: x.status, out: x.stdout, err: x.stderr } }
   const init = (...a) => cmd('init', '--project', 'p', '--key', 'shop', '--tasks', join(p.root, 'tasks.json'), '--run', 'r1', ...a)
+  git('-C', api, 'config', 'core.hooksPath', join(p.root, 'hooks'))
   writeFileSync(join(p.root, 'no-licence'), '')
   const no = init()
   eq(no.code, 1, 'a run does not start on a machine that cannot do its work')
-  for (const line of ['ok      commit:api\n', 'ok      remote:api\n', 'ok      push:api\n', 'ok      gh\n', 'ok      hook\n', 'ok      blip (on the second try)\n', 'FAILED  licence: exit 1. To fix: renew the licence\n']) has(no.out, line, `it says: ${line.trim()}`)
+  for (const line of ['ok      commit:api\n', 'ok      remote:api\n', 'ok      push:api\n', 'ok      gh\n', 'ok      hook\n', 'ok      root\n', 'ok      blip (on the second try)\n', 'FAILED  licence: exit 1. To fix: renew the licence\n']) has(no.out, line, `it says: ${line.trim()}`)
   ok(!existsSync(join(p.root, '.grimoire/runs/r1')) && !no.out.includes(':web') && !no.out.includes('slow'), 'nothing is written, and only what this run needs, now, is checked')
   rmSync(join(p.root, 'no-licence'))
   eq(init().code, 0, 'once fixed, it starts')
   eq([git('-C', api, 'log', '--oneline', '--all').stdout.trim().split('\n').length, git('-C', api, 'worktree', 'list').stdout.trim().split('\n').length], [1, 1], 'the checks leave nothing behind')
+  eq([git('-C', join(p.root, 'origin.git'), 'branch').stdout.trim(), existsSync(join(p.root, 'hook-ran'))], ['main', false], 'send nothing, and run no hook')
   writeFileSync(env.GIT_CONFIG_GLOBAL, `${readFileSync(env.GIT_CONFIG_GLOBAL, 'utf8')}[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n`)
   writeFileSync(join(p.root, 'hang'), ''); writeFileSync(join(p.root, 'no-hook'), '')
   const stall = cmd('check', '--stall')
   eq(stall.code, 1, 'a key that locks during the run is found')
   has(stall.out, 'To fix: unlock or approve the commit-signing agent', 'with its fix')
   has(stall.out, 'FAILED  slow: it did not answer in time', 'and so is what hangs')
+  const held = spawn(process.execPath, [CLI, 'check', '--stall', '--root', p.root], { env: { ...env, GIT_CONFIG_GLOBAL: join(p.root, 'hung') }, stdio: 'ignore' })
+  writeFileSync(join(p.root, 'signer'), `#!/bin/sh\necho $$ > '${p.root}/signer.pid'\nsleep 60\n`); chmodSync(join(p.root, 'signer'), 0o755)
+  writeFileSync(join(p.root, 'hung'), `[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = ${join(p.root, 'signer')}\n`)
+  for (let i = 0; i < 200 && !existsSync(join(p.root, 'signer.pid')); i++) await new Promise((r) => setTimeout(r, 50))
+  const ended = new Promise((r) => held.on('close', r))
+  await new Promise((r) => setTimeout(r, 100)); held.kill('SIGTERM')
+  const left = await ended, pid = Number(readFileSync(join(p.root, 'signer.pid'), 'utf8'))
+  await new Promise((r) => setTimeout(r, 200))
+  ok(left === 143 && git('-C', api, 'worktree', 'list').stdout.trim().split('\n').length === 1 && (() => { try { process.kill(pid, 0); return false } catch { return true } })(), 'one that is interrupted leaves no worktree and no signer behind')
   ok(!/licence|hook/.test(stall.out), 'what is asked at the start is not asked again')
   git('-C', api, 'remote', 'set-url', 'origin', join(p.root, 'gone.git'))
   const cut = cmd('check')
@@ -170,8 +217,29 @@ console.log('the machine')
   git('-C', api, 'remote', 'set-url', 'origin', `https://me:${'s3cr3t'.repeat(3)}@localhost:1/api.git`)
   const leak = cmd('check')
   ok(leak.out.includes('FAILED  remote:api') && !leak.out.includes('s3cr3t'), 'a password in a remote\'s address is never printed')
-  const t0 = Date.now(), late = await limited('sh', ['-c', 'sleep 30 & wait'], 1)
-  ok(late.code === 142 && Date.now() - t0 < 8000, 'a command that hangs is stopped, with what it started')
+  const t0 = Date.now(), late = await limited('sh', ['-c', `sleep 30 & echo $! > '${p.root}/bg.pid'; wait`], 1)
+  await new Promise((r) => setTimeout(r, 200))
+  const lives = (f) => { try { process.kill(Number(readFileSync(join(p.root, f), 'utf8')), 0); return true } catch { return false } }
+  ok(late.code === 142 && Date.now() - t0 < 8000 && !lives('bg.pid'), 'a command that hangs is stopped, with what it started')
+  const t1 = Date.now(), daemon = await limited('perl', ['-MPOSIX', '-e', 'if (!fork) { POSIX::setsid(); sleep 20; exit } print "started\n"'], 10), back = await limited('sh', ['-c', 'sleep 20 & exit 0'], 10)
+  ok(daemon.code === 0 && daemon.out === 'started' && back.code === 0 && Date.now() - t1 < 8000, 'what a command leaves behind does not hold its answer')
+  const t2 = Date.now(), [all] = await runChecks([{ name: 'x', fix: 'f', seconds: 30, go: (s) => limited('sleep', ['30'], s) }], 2)
+  ok(all.code === 142 && Date.now() - t2 < 8000, 'one deadline holds for them all')
+  let tries = 0
+  const t3 = Date.now(), [second] = await runChecks([{ name: 'x', fix: 'f', seconds: 30, go: (s) => limited('sh', ['-c', tries++ ? 'sleep 30' : 'exit 1'], s) }], 4)
+  ok(second.code === 142 && tries === 2 && Date.now() - t3 < 10000, 'the second try with it')
+  const none = shop([TASKS[0]], CONFIG)
+  mkdirSync(join(none.root, 'repositories/api'), { recursive: true }); spawnSync('git', ['-C', none.root, 'init', '-q'])
+  const look = (config) => checksFor([{ name: 'api', path: join(none.root, 'repositories/api') }], config, 'start', none.root).map((c) => c.name)
+  eq(look({}), ['clone:api', 'gh'], 'an empty folder inside a repository is not a clone')
+  eq(look({ builtinEnvChecks: false }), [], 'a project can do without the built-in ones')
+  const cyclic = shop([{ ...TASKS[0], blockedBy: ['SHOP-2'] }, TASKS[1]]), bad = spawnSync(process.execPath, [CLI, 'init', '--project', 'p', '--tasks', join(cyclic.root, 'tasks.json'), '--root', cyclic.root], { encoding: 'utf8' })
+  ok(bad.status === 1 && bad.stderr.includes('block each other') && !bad.stdout.includes('clone'), 'a plan that cannot run is refused before the machine is looked at')
+  const more = shop([TASKS[0]]); more.init('--mode', 'factory')
+  writeFileSync(join(more.root, 'web.json'), JSON.stringify([{ id: 'W', title: 'W', repo: ' web ', files: ['w.ts'] }]))
+  const grown = more.run('add', '--tasks', join(more.root, 'web.json'))
+  ok(grown.code === 1 && grown.out.includes('FAILED  clone:web') && !more.state().tasks.W, 'a repository the plan gains is checked before its first task')
+  has(more.run('check', '--run', 'r9').err, 'no conducted run r9', 'a run that is not there is said, never replaced by every repository')
 }
 
 console.log('sent back after its report')
@@ -195,7 +263,7 @@ console.log('sent back after its report')
   p.begin('web:final', 'f'); p.report('web:final', 44, { branch: 'conduct/shop-web' }); p.run('fail', 'web:final', '--reason', 'the gate is red')
   has(p.run('brief', 'web:final').out, 'Its pull request is https://github.com/acme/web/pull/44', 'a final pull request sent back is gone on with')
   writeFileSync(join(p.root, 'c.json'), JSON.stringify([{ id: 'C', title: 'C', repo: 'api', files: ['c.ts'] }]))
-  p.run('add', '--tasks', join(p.root, 'c.json'))
+  p.run('add', '--unchecked', '--tasks', join(p.root, 'c.json'))
   has(p.run('brief', 'web:final').out, 'the gate is red', 'a final pull request keeps what its first try said')
   eq(p.run('drop', 'web:final', '--reason', 'not now').code, 0, 'and the owner can do without it')
 }
