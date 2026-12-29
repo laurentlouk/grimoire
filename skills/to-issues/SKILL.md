@@ -60,9 +60,38 @@ Its implementer then inherits exactly which tables, columns, keys, indexes and f
 - A change that looks wrong goes back to `roast`.
 - Never edit the delta here. Its changes are acknowledged as written.
 
+## The screens each slice builds
+
+This applies when the design has a folder of artboards beside its spec: `docs/specs/<date>-<topic>.design/`, or a prototype's `<variant>.design/`.
+
+Each issue names the artboards of role `new` or `changed` its slice builds, one line each: the file, then its state or its route (`Paid.dc.html` · `/paid`). The implementer builds each one exactly as it is drawn, and the built screen is compared with it.
+
+An artboard no slice builds is a gap. Give it to a slice, or take it back to `to-plan`.
+
+## Every line of the spec has its issue
+
+The work is done when the spec is, not when the issues are. So before the sign-off, read the spec once more, line by line: its goals, its decisions, its slices, its edge cases and failure modes.
+
+- Each one names the issue that builds it, in that issue's success criteria.
+- One that no issue builds gets an issue, or joins the slice it belongs to.
+- One the spec leaves out on purpose needs nothing.
+
+## What only a person can test: one last issue
+
+Some checks need a person: a payment with a real card, a store submission, a look at a physical device. Never put one in a slice's issue. It would keep that issue open, and everything behind it.
+
+1. Put every such check in ONE issue for the whole project, its last one. Each check is a step with what the person should see.
+2. Label it `grimoire:human-test`. Create the label when the tracker has none.
+3. Link it as blocked by the slices it tests. It blocks nothing: never link another issue as blocked by it.
+4. In the slice's own issue, write what stands in for the person: a fake, a sandbox, a recorded answer. That is what its tests run on.
+
+The loop never builds that issue, and never waits for it. With no such check, create no such issue.
+
 ## Sign-off, then the issues
 
 Show the proposed breakdown as a numbered list, and get the user's sign-off before you create anything. Then take them one issue at a time.
+
+In a factory run, the owner's pick is the sign-off: create the issues without asking.
 
 Create one issue per slice in your tracker (Jira, Linear, GitHub Issues, or other). Each issue is:
 

@@ -16,10 +16,13 @@
 //     recap older than the today forms;
 //   • a run with a design: What changed on screen opens on each designed screen beside what was built,
 //     a state the capture lacks shown missing; a design the recap could not draw is one row;
+//   • a factory's run (its spec carries a prototype's marker): no video before its feature is done, as
+//     scripts/done.mjs check says, unless --unfinished, which the facts then say;
 //   • a bad call.
 //   Run:  node tools/reel/tests/facts-out.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, makePng, reel, runCli, temp } from './support.mjs'
@@ -818,6 +821,63 @@ test('an SVG may open with an XML prolog, a doctype or a comment: the reel keeps
   assert.equal(change.html, beat('built-draw-1-change', arch.text, 'recap.arch.svg', arch.detail).html)
 })
 
+test("a factory's run has its video once its feature is done, and not before", async () => {
+  // the clean run, built from a prototype's spec, with one note its review left
+  const root = temp('factory')
+  const run = path.join(root, '.grimoire', 'runs', CLEAN)
+  cpSync(path.join(RUNS, CLEAN), run, { recursive: true })
+  const put = (file, value) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)) }
+  put(path.join(root, 'docs/prototypes/x/a-design.md'), '<!-- grimoire:prototype x a -->\n# Ledger\n\n## Goals\n- A line number in each error.\n')
+  put(path.join(root, 'src/ledger.js'), 'export const a = 1\n')
+  const result = JSON.parse(readFileSync(path.join(run, 'result.json'), 'utf8'))
+  put(path.join(run, 'result.json'), { ...result, inputs: { specPath: 'docs/prototypes/x/a-design.md', planPath: 'p.md' } })
+  const script = (...args) => spawnSync(process.execPath, [path.join(FIXTURES, '../../../../scripts/done.mjs'), ...args, '--run', run, '--root', root], { encoding: 'utf8' })
+  const video = (...more) => runCli(['facts', 'out', '--run', run, '--root', root, ...more], { ...process.env, CLAUDE_CONFIG_DIR: temp('claude') })
+  const out = path.join(root, '.grimoire', 'reels')
+
+  // nothing checked it
+  const first = await video()
+  assert.equal(first.code, 1)
+  assert.match(first.stderr, /is not done, so there is no video out yet: nothing has checked that the feature is done/)
+  assert.equal(existsSync(out), false)
+
+  // batch 1: the note is open, so is the spec's line
+  const issue = (id, more = {}) => ({ id, title: id, state: 'done', labels: [], blocks: [], ...more })
+  const files = (issues, judged) => { put(path.join(run, 'done/issues.json'), issues); put(path.join(run, 'done/judged.json'), { of: todo.of, ...judged }); put(path.join(run, 'done/prs.json'), todo.prs.map((p) => ({ ...p, state: 'open', checks: 'passed' }))) }
+  const todo = JSON.parse(script('items').stdout)
+  assert.deepEqual([todo.items.map((i) => i.id), todo.leftovers.map((l) => l.text)], [['goal-1'], ['the parser error names no line number']])
+  const landed = [issue('#13', { state: 'open' }), issue('#14', { state: 'open' }), issue('#15', { state: 'open' })]
+  files(landed, { spec: [{ id: 'goal-1', verdict: 'open', why: 'the parser error has none' }], leftovers: [], found: [] })
+  const open = script('check')
+  assert.equal(open.status, 1, open.stdout + open.stderr)
+  assert.match(open.stdout, /not yet, 2 points open after batch 1/)
+  const second = await video()
+  assert.equal(second.code, 1)
+  assert.match(second.stderr, /2 points are open: goal-1 A line number in each error/)
+
+  // the owner wants to see it as it is: the video says it is not done
+  const early = await video('--unfinished')
+  assert.equal(early.code, 0, early.stderr)
+  const facts = JSON.parse(readFileSync(path.join(out, `${CLEAN}-out`, 'facts.json'), 'utf8'))
+  const call = facts.items.find((i) => i.group === 'call')
+  assert.deepEqual([call.kind, call.text], ['unfinished', 'The feature is not done: finish it, or drop what is open'])
+  assert.match(call.cause, /^2 points are open/)
+
+  // batch 2 builds the issue filed for both, and the video is made
+  for (const key of ['spec-goal-1', todo.leftovers[0].key]) assert.equal(script('filed', key, '#17').status, 0)
+  writeFileSync(path.join(run, 'landed.jsonl'), `${readFileSync(path.join(run, 'landed.jsonl'), 'utf8')}${JSON.stringify({ id: '#17', repo: 'ledger', files: ['src/ledger.js'], declared: ['src/ledger.js'] })}\n`)
+  put(path.join(run, 'result.json'), { ...result, inputs: { specPath: 'docs/prototypes/x/a-design.md' }, advisoryNotes: [], done: [{ id: '#17', repo: 'ledger', status: 'DONE_PENDING_GATE' }] })
+  files([...landed, issue('#17', { state: 'open' })], { spec: [{ id: 'goal-1', verdict: 'done', evidence: ['src/ledger.js:1'] }], leftovers: [], found: [] })
+  const stale = await video()
+  assert.match(stale.stderr, /the run went on since the last check/)
+  const done = script('check')
+  assert.equal(done.status, 0, done.stdout + done.stderr)
+  assert.match(done.stdout, /^done: yes[\s\S]*waiting for the merge: #13, #14, #15, #17/)
+  const last = await video()
+  assert.equal(last.code, 0, last.stderr)
+  assert.equal(JSON.parse(readFileSync(path.join(out, `${CLEAN}-out`, 'facts.json'), 'utf8')).items.some((i) => i.kind === 'unfinished'), false)
+})
+
 test('a bad call is refused with the usage, and writes nothing', async () => {
   const root = temp('bad')
   const notARun = temp('not-a-run')
@@ -825,6 +885,7 @@ test('a bad call is refused with the usage, and writes nothing', async () => {
     [['facts', 'out'], /facts out needs --run <run dir>/],
     [['facts', 'out', '--run'], /--run needs a value/],
     [['facts', 'out', '--run', path.join(RUNS, CLEAN), '--speed', '2'], /--speed is not an option of facts out/],
+    [['facts', 'out', '--run', path.join(RUNS, CLEAN), '--unfinished', '--unfinished'], /--unfinished is given twice/],
     [['facts', 'out', '--run', notARun, '--root', root], /is not a run folder: it holds no run\.json and no events\//],
     [['facts', 'out', '--run', path.join(RUNS, CLEAN), '--recap', path.join(root, 'nope.json'), '--root', root], /--recap .*nope\.json: no such file/],
   ]

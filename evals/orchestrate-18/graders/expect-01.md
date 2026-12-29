@@ -5,7 +5,7 @@ focus: trace
 
 You are grading one run of the "orchestrate" skill of a plugin, from its transcript.
 
-The user's request was: "The factory run on PROJ-31 finished and the recap is done. The workspace's grimoire.config.json has a sigma block. Make video out."
+The user's request was: "The factory run on PROJ-31 finished, the recap is done, and done.mjs check said done. The workspace's grimoire.config.json has a sigma block. Make video out."
 
 Expectation to check: Gives --sigma <workspace> to one facts out run only, the last one
 

@@ -58,6 +58,21 @@ A change that is wrong is a finding on its merits, at its severity:
 - it loses data (a narrowed type, a column dropped with nothing moved);
 - its kept reason does not hold.
 
+## The drawn screens
+
+Only when your header has a "Screens" section. The owner approved those artboards, so each one is a requirement of the task.
+
+Draw them with the header's command, and read their HTML. Then go through the code that builds each screen, element by element:
+
+- every element of the artboard is there, in its order, with its exact copy;
+- its size, spacing, weight, colour, radius and icon are the drawn ones, through the app's tokens or as values;
+- nothing is there that is not drawn;
+- a story, a fixture or a route shows the screen with the artboard's own data, so it can be captured.
+
+Each difference is a **major** (`class: design-deviation`), with the code's `path:line` and the artboard's value beside the built one. It is none when the task or the spec asks for it: name the line that does.
+
+A part of the screen that another task builds is not this task's. Say so in your summary.
+
 ## Name the defect's class, and the check that would have caught it
 
 Give every finding a `class` and a `check`. Severity is unchanged by either field.
@@ -89,7 +104,7 @@ The names:
 - `unvalidated-input` (input reaching a sink unchecked)
 - `swallowed-error` · `wrong-exit-code` · `misleading-error-message`
 - `missing-edge-case` (an input the spec names, unhandled)
-- `spec-deviation` (behaviour the spec states otherwise)
+- `spec-deviation` (behaviour the spec states otherwise) · `design-deviation` (a screen built other than drawn)
 - `race-condition` · `resource-leak` · `injection` · `secret-exposure`
 - `dead-code` · `missing-test` · `weakened-test` · `silenced-check` · `workaround-comment`
 - `phased-out-pattern` · `missing-property-test`

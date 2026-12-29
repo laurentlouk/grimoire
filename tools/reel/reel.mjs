@@ -4643,6 +4643,17 @@ async function readRunCost(runId, events, { root, runDir, script = ECONOMY_SCRIP
   }
 }
 
+/** scripts/done.mjs, beside the engine: what says that a factory's feature is done. */
+const DONE_SCRIPT = fileURLToPath(new URL('../../scripts/done.mjs', import.meta.url))
+
+/** Why a factory's run is not done yet (its last `done.mjs check`), or null: done, or no factory's run. */
+async function notDone(runDir, root, script = DONE_SCRIPT) {
+  const done = (await import(pathToFileURL(script).href))
+  if (!done.factoryRun(runDir, root)) return null
+  const { ok, why } = done.doneVerdict(runDir, root)
+  return ok ? null : (why ?? 'its check gave no reason')
+}
+
 const realOr = (p) => {
   try {
     return realpathSync(p)
@@ -5852,7 +5863,7 @@ function flowClipScenes(flows, items, placed, persona, max) {
 // script, never a model), skeleton.json (the storyboard with every data field filled and the words
 // empty, for the narrator) and cards.json (every item under its chapter, for the review page).
 //
-//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]
+//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]
 //      → <root>/.grimoire/reels/<runId>-out/{facts,skeleton,cards}.json (root: the cwd by default; the
 //        recap: <root>/.grimoire/changes/<runId>/recap.json when it exists). Each item keeps its cause
 //        and the file it came from. What the run folder lacks (result.json, preview.json, the recap,
@@ -5863,8 +5874,10 @@ function flowClipScenes(flows, items, placed, persona, max) {
 //        printed (`reel: to draw:`): once the model pass drew it, --drawn writes the canvas and the
 //        facts again from the frames as drawn, and captures nothing. When the recap holds the run's
 //        design, the chapter opens on each designed screen beside what was built (designed.ts, spec
-//        2026-12-09 D9), a state the capture lacks shown missing. Exit 0 when written, 2 on a bad
-//        call or a folder that is no run.
+//        2026-12-09 D9), a state the capture lacks shown missing. A factory's run is told once its
+//        feature is done (scripts/done.mjs check, spec 2026-12-16-factory-done D15): before that it is
+//        refused, unless --unfinished, which says in the video that it is not. Exit 0 when written, 1
+//        when the feature is not done, 2 on a bad call or a folder that is no run.
 //
 // The classification (spec D10) is outFacts, one pure function of the folder as read. Each task's
 // start and end are its implementer's first and last message (its impl and fix dispatches, from the
@@ -6288,7 +6301,7 @@ function tasksOf(f) {
  */
 function outFacts(
   f,
-  { flows = null, screens = sigmaNotGiven(), drawings = [], designed = [] } = {},
+  { flows = null, screens = sigmaNotGiven(), drawings = [], designed = [], unfinished = null } = {},
 ) {
   const items = []
   // each item's id is given once its group is in order, at the end
@@ -6511,6 +6524,7 @@ function outFacts(
     }
   }
   // ordered by what each one needs from the owner: the decisions first, then the pull requests, then the rest
+  if (unfinished) push('call', 'unfinished', { text: 'The feature is not done: finish it, or drop what is open', cause: unfinished, from: 'done/done.json' })
   if (needsAttention.length) push('call', 'decide', { text: `Decide on ${needsAttention.map((n) => n.id).join(', ')}: resume, replan or drop`, from: needsAttention[0].from })
   if (halt) push('call', 'resume', { text: "Fix the halt's cause, then resume the run", cause: haltCause(halt.reason, halt.kind), from: halt.from, seq: halt.seq })
   const theN = (n, one, many) => (n === 1 ? `the ${one}` : `the ${n} ${many}`)
@@ -6813,22 +6827,23 @@ const writeJsonAtomic = (file, value) => {
   renameSync(`${file}.part`, file)
 }
 
-const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]'
+const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]'
 
 /** `reel facts out …` (argv after `facts out`). `wait`: the wait on the machine before a recapture. Resolves to the exit code. */
 async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process.stderr.write(`${line}\n`), wait } = {}) {
   const opts = {}
-  let drawn = false
+  const switches = new Set()
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]
     const value = argv[i + 1]
-    // --drawn is a switch: the frames the model pass drew since the last facts out with --sigma
-    if (flag === '--drawn') {
-      if (drawn) {
-        log(`reel: --drawn is given twice\nusage: ${FACTS_USAGE}`)
+    // --drawn: the frames the model pass drew since the last facts out with --sigma; --unfinished: the
+    // owner asked for the video of a factory's run that is not done
+    if (flag === '--drawn' || flag === '--unfinished') {
+      if (switches.has(flag)) {
+        log(`reel: ${flag} is given twice\nusage: ${FACTS_USAGE}`)
         return 2
       }
-      drawn = true
+      switches.add(flag)
       i -= 1
       continue
     }
@@ -6858,6 +6873,7 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
     log(`reel: --design is read with --sigma: the changes canvas comes from Sigma's recapture\nusage: ${FACTS_USAGE}`)
     return 2
   }
+  const drawn = switches.has('--drawn')
   if (drawn && !design) {
     log(`reel: --drawn is read with --sigma and --design: it draws the changes canvas again from the frames the model pass drew\nusage: ${FACTS_USAGE}`)
     return 2
@@ -6872,6 +6888,11 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
   } catch (error) {
     log(`reel: ${(error).message}`)
     return 2
+  }
+  const unfinished = await notDone(resolve(cwd, opts['--run']), root)
+  if (unfinished && !switches.has('--unfinished')) {
+    log(`reel: the feature this run was built for is not done, so there is no video out yet: ${unfinished}. Finish it (the factory skill, "Is it done?"). --unfinished makes the video all the same, when the owner asks for it`)
+    return 1
   }
   const dir = outDir(root, folder.runId)
   // a clip filmed before the run's last landing shows the app as it was: landed.jsonl's time says when
@@ -6890,7 +6911,7 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
   // the design's screens, beside what was built: paired again after the recapture when a hub is given
   // (with no recap, readDesigned still removes an earlier run's designed/)
   const designed = readDesigned(folder.recap ? (recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json')) : null, { reelDir: dir, root, hub })
-  const facts = outFacts(folder, { flows, screens, drawings, designed })
+  const facts = outFacts(folder, { flows, screens, drawings, designed, unfinished })
   const { skeleton, placed } = outStoryboard(facts, drawingSvgs(drawings))
   const cards = outCards(facts, skeleton, placed)
   mkdirSync(dir, { recursive: true })
@@ -9228,7 +9249,7 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //  node tools/reel/reel.mjs film ios --project <path> --scheme <name> --test <flow test> --device <name> --out <clip.mp4>
 //      → a native iOS app's user flow, filmed on the simulator while its UI test replays it (film.ts).
 //
-//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder>]
+//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]] [--unfinished]
 //      → video out's facts.json, skeleton.json and cards.json, from a finished run (facts-out.ts). With
 //        --sigma, its screens come from Sigma's recapture on the run branch (sigma-screens.ts), after
 //        the wait on the machine and on Sigma's gate lock: the changes canvas, written into the design
@@ -9981,4 +10002,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 383ab0f9c9933e3c7f19bf50f9290ebcf59554eb6d04bd84e934920d84b475a5 · body 19c17671f70089bea6a00977eaaafadba61a4bd29c35af5b382bed84ace406e4 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 9a8afa0a9c537730d6e78a8f7d85fff4c32eae9cf9df407abb264736a0edcf71 · body 406716c68cedddaaf5eeea6148164568fc3aef46bdda3d572039988de1bde82b · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

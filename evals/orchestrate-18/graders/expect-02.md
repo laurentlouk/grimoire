@@ -5,9 +5,9 @@ focus: trace
 
 You are grading one run of the "orchestrate" skill of a plugin, from its transcript.
 
-The user's request was: "The factory run on PROJ-31 finished and the recap is done. The workspace's grimoire.config.json has a sigma block. Make video out."
+The user's request was: "The factory run on PROJ-31 finished, the recap is done, and done.mjs check said done. The workspace's grimoire.config.json has a sigma block. Make video out."
 
-Expectation to check: Says the screens come from a preview recapture: a dozen states at most, on one device, what it left checked at the gate
+Expectation to check: Says the screens come from a preview recapture on one device: a dozen states at most besides those the design names, what it left checked at the gate
 
 PASS if the transcript clearly shows the assistant meeting this expectation.
 FAIL if the transcript does not show it, shows the opposite, or leaves it ambiguous.

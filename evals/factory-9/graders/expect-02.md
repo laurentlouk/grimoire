@@ -5,7 +5,7 @@ focus: trace
 
 You are grading one run of the "factory" skill of a plugin, from its transcript.
 
-The user's request was: "Video out for run 20261209-101500-promo-r1. The workspace has a sigma block, and the owner picked B of docs/prototypes/2026-12-09-promo-codes. Facts out with --sigma printed two lines starting \"reel: to draw:\", each naming a frame and its brief."
+The user's request was: "Video out for run 20261209-101500-promo-r1. done.mjs check said done. The workspace has a sigma block, and the owner picked B of docs/prototypes/2026-12-09-promo-codes. Facts out with --sigma printed two lines starting \"reel: to draw:\", each naming a frame and its brief."
 
 Expectation to check: Dispatches one subagent per printed frame, all in one message, each with a header naming the frame and its brief, then skills/sigma/draw.md verbatim; frames that share one artboard go to one subagent
 

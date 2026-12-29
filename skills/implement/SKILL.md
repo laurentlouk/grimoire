@@ -178,9 +178,10 @@ The delta's `flows` changes take the same states and the same unplanned rule as 
 
 A design folder beside the spec (`<date>-<topic>.design/`, beside `<date>-<topic>.delta.json`) is the spec of each screen it draws.
 
-- **The brief carries it.** The implementer's brief names the folder, and each new or changed artboard of this issue's slice with the state or route it stands for (`design.json` `boards`). The implementer builds each screen to its artboard: the same elements, in the same order, with the same copy.
+- **The brief carries it.** The implementer's brief names the folder, and each new or changed artboard of this issue's slice with the state or route it stands for (`design.json` `boards`). The implementer builds each screen exactly as it is drawn: the same elements, order, copy, sizes, spacing, weights, colours and icons. Its state shows the artboard's own data, so the two can be compared (`workflows/briefs/implement.md`, "Screens").
 - **The pictures.** `node <plugin root>/scripts/design.mjs render <folder> <out>` draws each artboard offline. Give the implementer the PNGs (`render.json` names them). An artboard that cannot be drawn says why there; the markup is still the spec.
 - **After the build, capture what the design names.** `sigma recapture --hub <hub> --app <app> --preview --states <the design's states>` captures them first. `design.mjs pair <folder> --hub <hub>` lists them in `states`. On a shared machine, it waits on `/tmp/grimoire-sigma-gate.lock`, as the gate does.
+- **Compare them.** `node <plugin root>/scripts/design.mjs match <folder> <scratch>/match --hub <hub>` compares each artboard with the captured screen, pixel by pixel. Send each difference back to the implementer, with its `<Name>.match.png`, before the PR. A new screen first needs its state in `design.json` `boards`.
 - **Then the recap, designed beside built.** Add `--design <folder>` when the folder is not beside the delta, and `--sigma <hub>` to the recap below. It pairs each artboard with the picture of its state. A state the capture lacks is drift (`design-missing`), with the reason.
 
 ## After it is built: what drifted
