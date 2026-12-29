@@ -768,3 +768,14 @@ test('a ledger someone emptied is filled again', () => {
     assert.equal(p.check().code, 0, text)
   }
 })
+
+test('a run led by conversations: what landed is in the project branch, and so is what an earlier run of the same prototype built', () => {
+  const result = { engine: 'conduct', done: ['SHOP-2'], ungatedRepos: ['shop'] }
+  const issues = [ISSUE('SHOP-1', { state: 'open' }), ISSUE('SHOP-2', { state: 'open' })]
+  assert.deepEqual(keys(project({ result, issues }).check()), ['issue-shop-1'])
+  const both = { ...result, before: [{ id: 'SHOP-1', repo: 'shop' }] }
+  const r = project({ result: both, issues }).check()
+  assert.equal(r.code, 0, r.err || r.out)
+  assert.match(r.out, /built, waiting for the merge: SHOP-1, SHOP-2/)
+  assert.match(project({ result: both, issues: [ISSUE('SHOP-2')] }).check().err, /leaves out SHOP-1/)
+})

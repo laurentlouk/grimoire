@@ -348,7 +348,9 @@ test('pair: with no hub, each built side says how to read the capture; with no r
   const failedOnly = hubWith([story('screens-home--default', 'ios', null, 'failed', { class: 'timeout', reason: 'it never settled' })])
   const failed = JSON.parse(cli(['pair', folder, '--hub', failedOnly.hub]).out)
   assert.equal(failed.boards[0].built.missing, 'its capture is failed: it never settled')
-  assert.equal(failed.boards[0].built.failed, true)
+  assert.equal(failed.boards[0].built.failed, undefined, 'one that ran out of time may work the next time')
+  const crashed = hubWith([story('screens-home--default', 'ios', null, 'failed', { class: 'crash', reason: 'it threw' })])
+  assert.equal(JSON.parse(cli(['pair', folder, '--hub', crashed.hub]).out).boards[0].built.failed, true, 'one that crashed is work')
   assert.equal(existsSync(join(folder, 'render.json')), false, 'pair writes nothing')
 })
 

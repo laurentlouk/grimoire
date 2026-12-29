@@ -293,7 +293,7 @@ function addFinals(tasks, targets) {
     const mine = Object.values(tasks).filter((x) => x.repo === repo && !isFinal(x) && x.state !== 'dropped' && hasPr(x))
     const same = old && mine.length === old.blockedBy.length && mine.every((x) => old.blockedBy.includes(x.id))
     if (old && old.state !== 'waiting') {
-      if (!same) refuse(`${id} has ${old.state === 'dropped' ? 'been dropped' : 'started'}: the project branch of ${repo} is closing, so open a new run for more work in it`)
+      if (!same) refuse(`${id} has ${old.state === 'dropped' ? 'been dropped' : 'started'}: the project branch of ${repo} is closing. End this run, then start another for more work in it, with the same --key`)
       continue
     }
     if (!t.branched || !mine.length) { delete tasks[id]; continue }
@@ -351,6 +351,8 @@ export function next(state, models = DEFAULT_MODELS) {
   const start = [], ask = [], waiting = []
   const gates = new Map()
   const passed = isPassed(state)
+  // every final pull request has started, and no work can join them: what was found since is another run's
+  const closing = !passed && all.some(isFinal) && all.every((t) => (isFinal(t) ? t.state !== 'waiting' : over(t)))
   const idle = Object.values(state.workers).filter((w) => w.via === 'session' && !w.task && !w.retired && w.done.length < MAX_TASKS_PER_WORKER)
   for (const t of all.filter((x) => x.state === 'waiting').sort((a, b) => a.slice - b.slice || b.tries - a.tries)) {
     const on = t.blockedBy.filter((b) => state.tasks[b].state !== 'landed')
@@ -383,9 +385,9 @@ export function next(state, models = DEFAULT_MODELS) {
     else land.push({ task: t.id, pr: t.report.pr, head: t.report.head, into: landsIn(state, t), by: merger(state, t), after: mergesAfter(state, t) })
   }
   const running = all.filter((t) => t.state === 'running').map((t) => ({ task: t.id, worker: t.worker, session: state.workers[t.worker]?.id ?? null }))
-  const finished = passed && all.every((t) => over(t) || awaitsPerson(state, t))
+  const finished = (passed || closing) && all.every((t) => over(t) || awaitsPerson(state, t))
   const now = land.some((x) => x.by === 'owner' || !x.after.length)
-  const check = !passed && busy.every(isFinal) && !start.length && !replan.length && !gates.size ? state.checked?.why ?? 'nothing has checked that everything is built' : null
+  const check = !passed && !closing && !busy.length && !start.length && !replan.length && !gates.size ? state.checked?.why ?? 'nothing has checked that everything is built' : null
   return { start, land, replan, ask, running, waiting, check, finished, stuck: !finished && !check && !start.length && !now && !replan.length && !ask.length && !running.length }
 }
 
@@ -1036,7 +1038,7 @@ export const commands = {
   batch: (p, _, o) => change(p, o.run, (s, emit, { dir }) => {
     if (s.status === 'halted') isOpen(s) // one that ended is checked as it is: its spec may have changed since
     if (!s.whole) refuse(`${s.runId} is built from no picked prototype: it is done when its tasks are`)
-    const why = next(s, p.models).check
+    const why = s.status === 'running' ? next(s, p.models).check : isPassed(s) ? null : s.checked.why
     if (!why) refuse(isPassed(s) ? 'what landed is checked already: go on with `next`' : 'work is still under way: check once it has landed')
     // written only when it says something new: a file saved again is no other batch
     const file = path.join(dir, 'result.json'), now = `${JSON.stringify(resultOf(s), null, 2)}\n`
@@ -1057,7 +1059,7 @@ export const commands = {
     s.status = halted ? 'halted' : 'drained'
     writeResult(dir, s)
     emit({ type: 'run.end', status: s.status, done: count(s, 'landed', 'reported'), failed: count(s, 'stopped'), blocked: count(s, 'waiting', 'asked'), stillRunning: count(s, 'running'), prs: openPrs(s).length, tokens: null })
-    return `${s.runId} is ${s.status}${s.whole && !halted ? '. The factory is not over: make video out now' : ''}`
+    return `${s.runId} is ${s.status}${!s.whole || halted ? '' : isPassed(s) ? '. The factory is not over: make video out now' : `. Not all of the prototype is built: ${s.checked.why}. Check it again, and build what is open in another run on the same spec, with --key ${s.key}`}`
   }),
 
   reopen: (p, _, o) => change(p, o.run ?? badCall('reopen needs --run'), (s, emit) => {

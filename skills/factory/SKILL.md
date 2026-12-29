@@ -263,7 +263,7 @@ Tickets that landed say only that those tickets are built. This step asks the re
    | 0 | Done: every issue, every line of the spec, every designed screen, every leftover. | `conduct.mjs next` now gives the final pull requests. See "Once it is done". |
    | 1 | Not yet. Each open point is listed with its key, under what it needs next. | What is open, below. Ask nothing. |
    | 2 | It cannot say: a file is missing, older than the batch, or leaves something out. It names the step to run. | Run that step, then check again. |
-   | 3 | Only the owner can settle what is left: points that survived two batches, a halt three launches stopped on, an issue someone else has started, or a pull request someone closed. | Ask the owner, below. |
+   | 3 | Only the owner can settle what is left: a piece that failed for good, points that survived two batches, a halt three launches stopped on, an issue someone else has started, or a pull request someone closed. | Ask the owner, below. |
 
 The script decides, never you. Do not write `judged.json` or `done.json` yourself.
 
@@ -307,11 +307,11 @@ From the fourth batch on, a new minor note, concern or edge case holds nothing: 
 
 ### When only the owner can settle it
 
-Two batches tried, and each point is still there. Another one would buy the same failure. Ask the owner once, with AskUserQuestion, one question per point (at most four at a time): what it is, what was tried, and your recommendation. The answers are:
+A piece failed for good, or two batches tried and the point is still there. Another one would buy the same failure. Ask the owner once, with AskUserQuestion, one question per point (at most four at a time): what it is, what was tried, and your recommendation. The answers are:
 
 - **Build it another way:** write what the owner says in its issue. When its task is stopped: `conduct.mjs retry <task> --note "<what the owner said>"`. When it has no task: `add`.
 - **Leave it out:** write it in the spec's "Non-goals", with the date and the owner's words. Cancel its issue, naming that line. When it has a task, take it out too: `conduct.mjs drop <task> --reason "<the owner's words>"`, after those that wait for it. For a screen, correct the artboard.
-- **I will do it:** it is a step of the `grimoire:human-test` issue. Record it there (`filed`, with that issue), and cancel its own issue, naming that one. The check takes it only for a point the last check gave to the owner, so record it after the answer, never before.
+- **I will do it:** it is a step of the `grimoire:human-test` issue. Record it there (`filed`, with that issue), and cancel its own issue, naming that one. When it has a task, `drop` it, as for "Leave it out". The check takes it only for a point the last check gave to the owner, so record it after the answer, never before.
 
 After "Leave it out", send the judge again for the spec's line and its leftover: it finds the Non-goal, and answers `dropped`. Then check again. Those two answers are the only reasons to cancel an issue.
 
@@ -321,7 +321,7 @@ After "Leave it out", send the judge again for the spec's line and its leftover:
 ### Once it is done
 
 1. `conduct.mjs next` gives out the final pull requests, one per repository: the base merged in, the full gate, the last review. Go on as `conduct` says until it says `finished`.
-2. Something found there is fixed there. New work cannot join a run whose final pull request has started. File its issue, and once this run has ended, start another on the same spec, with the same `--key`: it goes on in the same branch, and knows what this one built.
+2. Something found there is fixed there. New work cannot join a run whose final pull request has started. File its issue, let the final pull requests finish, and end this run. Then start another on the same spec, with the same `--key`: it goes on in the same branch, and knows what this one built.
 3. End the run, as `conduct`'s "End" says: `conduct.mjs end`, the recap, the learning step. It refuses to end before the check has said yes.
 4. Go to step 7 in the same turn. The run has ended, and the factory has not.
 

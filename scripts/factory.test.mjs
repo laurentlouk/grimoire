@@ -116,6 +116,28 @@ console.log('work that comes after the yes')
   eq([p.next().finished, !!p.next().check], [false, true], 'a run with no pull request at all is checked before it is finished')
 }
 
+{
+  const p = factory([TASK(1)])
+  p.reel(`${ID}-in`); p.start(); p.build('SHOP-1', 1); p.check([['SHOP-1']]); p.begin('api:final', 'f')
+  put(join(p.root, AT, 'a-design.md'), `${SPEC}- A card expires.\n`)
+  const late = { 'edge-2': { verdict: 'open', evidence: [], why: 'no expiry' } }
+  eq([p.next().check, p.next().finished, p.next().running.length], [null, false, 1], 'a line added once the final pull request has started: that one goes on')
+  has(p.run('batch').err, 'still under way', 'and is no gap')
+  put(join(p.root, 'more.json'), [TASK(2)])
+  has(p.run('add', '--tasks', join(p.root, 'more.json'), '--unchecked').err, 'End this run, then start another', 'it takes no more work')
+  p.report('api:final', 9)
+  const e = p.run('end')
+  eq(e.code, 0, 'so the run ends')
+  has(e.out, 'Not all of the prototype is built', 'and says that the prototype is not whole')
+  eq(p.where(), [1, 'check'], 'nor is the factory over')
+  const c = p.check([['SHOP-1']], late)
+  eq([c.code, c.out.includes('no expiry'), c.out.includes('api:final')], [1, true, false], 'the line is found, and the final pull request is no gap')
+  eq(videoVerdict(p.dir, p.root).ok, false, 'no video')
+  put(join(p.root, 'tasks.json'), [TASK(2)])
+  eq(p.run('init', '--project', 'SHOP export', '--key', 'shop', '--tasks', join(p.root, 'tasks.json'), '--run', 'r2', '--unchecked', '--mode', 'factory', '--spec', `${AT}/a-design.md`).code, 0, 'another run builds it, in the same branch')
+  eq(p.where(), [1, 'build'], 'and the factory follows that one')
+}
+
 console.log('a piece that failed for good')
 {
   const p = factory([TASK(1), TASK(2), TASK(3, { blockedBy: ['SHOP-2'] })])

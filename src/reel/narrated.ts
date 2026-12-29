@@ -162,15 +162,17 @@ export function plainStoryboard(skeleton: unknown): unknown {
       if (scene.label === '') scene.label = firstWords(title, WORD_LIMITS.label!.most) || 'Chapter'
       if (scene.say !== '') continue
       // whole texts only, as long as they fit: a sentence cut in two says nothing
-      const look = Array.isArray(scene.rows) && scene.rows.some(warns) ? ' Look at the marked rows too.' : ''
+      const look = Array.isArray(scene.rows) && scene.rows.some(warns) ? ' Look at the marked rows.' : ''
       let say = `${firstWords(title, 12).replace(/[.!?]+$/, '')}.`
+      let read = false
       for (const text of shownIn(scene)) {
         if (!text || text.endsWith('…')) continue // cut for the screen: half a sentence says nothing
         const more = `${say} ${text.replace(/[.!?]+$/, '')}.`
-        if (wordCount(more + look) > WORD_LIMITS.say!.most) break
+        if (wordCount(`${more}${look} too`) > WORD_LIMITS.say!.most) break
         say = more
+        read = true
       }
-      scene.say = say + look
+      scene.say = say + (read ? look.replace('rows.', 'rows too.') : look)
     }
   }
   return reel

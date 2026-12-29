@@ -474,7 +474,7 @@ export function judge({ result, landed, issues, prs, judged, items, ledger, at, 
   // the run itself
   if (result.halt) add('halt', 'run', 'halt', `the run halted: ${line(isObj(result.halt) ? result.halt.reason : result.halt)}`)
   for (const repo of ungated) add(`ungated-${repo}`, 'run', 'build', `${repo}: its work never passed the final review and gate (${line(isObj(result.ungatedReasons) ? result.ungatedReasons[repo] : '', 160) || 'the run ended before'})`)
-  for (const x of list(result.needsAttention)) if (!byId.has(idOf(x.id)) && !ungated.has(String(x.id).replace(/:.*$/, ''))) add(`task-${idOf(x.id)}`, 'run', 'build', `${x.id} did not land (${line(x.status, 60) || 'failed'})`)
+  for (const x of list(result.needsAttention)) if (!byId.has(idOf(x.id)) && !ungated.has(String(x.id).replace(/:.*$/, '')) && !(conducted(result) && /:final$/.test(x.id))) add(`task-${idOf(x.id)}`, 'run', 'build', `${x.id} did not land (${line(x.status, 60) || 'failed'})`)
 
   // The launches before this one; a halt is counted over each of them, the rest over those that built.
   const past = ledger.batches.slice(0, at)

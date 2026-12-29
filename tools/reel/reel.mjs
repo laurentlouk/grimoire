@@ -8484,15 +8484,17 @@ function plainStoryboard(skeleton) {
       if (scene.label === '') scene.label = firstWords(title, WORD_LIMITS.label.most) || 'Chapter'
       if (scene.say !== '') continue
       // whole texts only, as long as they fit: a sentence cut in two says nothing
-      const look = Array.isArray(scene.rows) && scene.rows.some(warns) ? ' Look at the marked rows too.' : ''
+      const look = Array.isArray(scene.rows) && scene.rows.some(warns) ? ' Look at the marked rows.' : ''
       let say = `${firstWords(title, 12).replace(/[.!?]+$/, '')}.`
+      let read = false
       for (const text of shownIn(scene)) {
         if (!text || text.endsWith('…')) continue // cut for the screen: half a sentence says nothing
         const more = `${say} ${text.replace(/[.!?]+$/, '')}.`
-        if (wordCount(more + look) > WORD_LIMITS.say.most) break
+        if (wordCount(`${more}${look} too`) > WORD_LIMITS.say.most) break
         say = more
+        read = true
       }
-      scene.say = say + look
+      scene.say = say + (read ? look.replace('rows.', 'rows too.') : look)
     }
   }
   return reel
@@ -10060,4 +10062,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e1095377728d98f750734566e17b04b7af6db5dde14b3bf6c858a6703634fb12 · body 2ac78569e3f6c8c5ed0dba96f6aee498a071b664859be73f5f0c6e9f4ae257b4 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 6c967a832629009d8d0a5470bd28b109da593e14c2f8c03f65b5758fbf5934b7 · body 83a410dc39caf83c524a397942093a04e263097c463b26867f64f85da62a53e8 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
