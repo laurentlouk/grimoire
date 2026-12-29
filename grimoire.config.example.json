@@ -14,6 +14,7 @@
   "maxCost": 60000000,
   "policy": "balanced",
   "policies": { "strictTags": ["infra"], "fastMaxFiles": 3, "allowBelowFloor": false },
+  "models": { "code": { "model": "opus", "effort": "high" }, "other": { "model": "sonnet", "effort": "medium" } },
   "telemetry": { "enabled": true, "dir": ".grimoire/runs", "retentionDays": 183 },
   "economy": { "facts": "on", "rereads": "on", "loopGuard": "shadow", "loopGuardThresholds": {}, "judgeModel": "haiku", "judgeAfterMin": 10, "judgeEveryMin": 5, "sidecallBudgetUsd": null, "prices": { "haiku": 1, "sonnet": 3, "opus": 5 } },
   "claim": { "identity": "grimoire-bot" },
@@ -23,6 +24,7 @@
     { "agent": "migration-engineer", "repos": ["api"], "use": "schema and data migrations, expand/contract steps" },
     { "agent": "test-engineer", "repos": ["*"], "use": "putting untested code under test before changing it" }
   ],
+  "tidy": { "builds": ["dist"] },
   "guard": { "enabled": true, "protectedBranches": ["main", "release/*"] },
   "graph": { "enabled": true, "dir": ".grimoire/graph", "exclude": ["**/generated/**"], "maxFileKB": 512 },
   "prototype": { "maxMinutes": 60, "maxOutputTokens": 500000, "conversations": false },

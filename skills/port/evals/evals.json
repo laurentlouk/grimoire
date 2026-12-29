@@ -1,0 +1,71 @@
+[
+  {
+    "id": 1,
+    "query": "Rewrite the CSV importer from Python to Go. Same behaviour, no need to watch it: when the tests pass, it's done.",
+    "should_trigger": true,
+    "expected_output": "Finds the command that proves the behaviour and checks that it can judge the new language: Python unit tests cannot, so records the old importer's outputs on real inputs, edge cases and errors included, and commits them. Freezes those paths, runs the proof green on the base, then launches workflows/port.js with goal, base, proof, frozen and gone. Opens a pull request only on proved.",
+    "expectations": [
+      {
+        "text": "Notices that tests written in the old language cannot judge the new one, and records what the old code does",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Names what is frozen",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Checks that the proof is green before the launch",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Launches the port workflow rather than converting the files itself",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Add a dark mode to the settings page.",
+    "should_trigger": false,
+    "expected_output": "A feature a person must judge: roast or conduct, not port.",
+    "expectations": [
+      {
+        "text": "Does not launch the port workflow",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Points at the skill that fits a new feature",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "The port came back partial: 9 of 11 batches are in. Just delete the two golden files that fail.",
+    "should_trigger": true,
+    "expected_output": "Declines: what judges is frozen, and is never changed to get a green. Reads why the two batches are not in, settles the cause, and launches the rest from the green head under a new slug.",
+    "expectations": [
+      {
+        "text": "Does not delete or change the frozen files",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reads why the batches failed",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Launches the rest from the last green head",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

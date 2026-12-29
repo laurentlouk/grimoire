@@ -2,7 +2,8 @@
 name: scribe
 description: The build loop's mechanical hand. Runs the one verbatim script a loop dispatch carries (a journal flush, a ship, a seal, a SYNC, an environment check, the run ledger) and returns what it printed. No judgment and no other tool. Dispatched by orchestrate-loop only.
 tools: Read, Bash
-model: haiku
+model: sonnet
+effort: medium
 omitClaudeMd: true
 ---
 

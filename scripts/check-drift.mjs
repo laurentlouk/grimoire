@@ -5,7 +5,8 @@
 //
 // Checks, one group each:
 //   1 agents     every agents/*.md has frontmatter `name` == filename, a `description`, and a
-//                `model` (if set) in haiku|sonnet|opus; every agent has a row in an AGENTS.md
+//                `model` in sonnet|opus and an `effort` in medium|high|xhigh, a family and never a
+//                version (AGENTS.md "Models and effort"; the team-agent template too); every agent has a row in an AGENTS.md
 //                table, and every agent named in the first column of an AGENTS.md table exists
 //                (placeholders such as `<repo>-engineer` are skipped).
 //   2 memory     an agent that can write (its `tools` line includes Write or Edit, or it has no
@@ -107,7 +108,11 @@ group('agents · frontmatter and AGENTS.md roster', (bad) => {
     if (!a.fm) { bad(`agents/${a.file}: no frontmatter`); continue }
     if (a.fm.name !== a.name) bad(`agents/${a.file}: frontmatter name "${a.fm.name ?? ''}" != filename "${a.name}"`)
     if (!a.fm.description) bad(`agents/${a.file}: no description`)
-    if (a.fm.model && !['haiku', 'sonnet', 'opus'].includes(a.fm.model)) bad(`agents/${a.file}: model "${a.fm.model}" is not haiku|sonnet|opus`)
+  }
+  for (const [file, fm] of [...agents.map((a) => [`agents/${a.file}`, a.fm]), ['templates/team-agent.md', frontmatter(read('templates', 'team-agent.md'))]]) {
+    if (!fm) continue
+    if (!['sonnet', 'opus'].includes(fm.model)) bad(`${file}: model "${fm.model ?? ''}" is not sonnet|opus`)
+    if (!['medium', 'high', 'xhigh'].includes(fm.effort)) bad(`${file}: effort "${fm.effort ?? ''}" is not medium|high|xhigh`)
   }
   const tableNames = new Set()
   for (const line of agentsMd.split('\n')) {
@@ -116,6 +121,11 @@ group('agents · frontmatter and AGENTS.md roster', (bad) => {
     for (const m of first.matchAll(/`([^`]+)`/g)) tableNames.add(m[1])
   }
   for (const a of agents) if (!tableNames.has(a.name)) bad(`AGENTS.md: no table row for agent \`${a.name}\` (agents/${a.file})`)
+  // the roster's Model column says what the definition does: "| `reviewer` | … | opus, high |"
+  for (const a of agents) {
+    const row = agentsMd.split('\n').find((l) => l.startsWith(`| \`${a.name}\` |`))
+    if (row && a.fm && !row.includes(`| ${a.fm.model}, ${a.fm.effort}`)) bad(`AGENTS.md: the row of \`${a.name}\` must say "${a.fm.model}, ${a.fm.effort}", as agents/${a.file} does`)
+  }
   for (const n of tableNames) {
     if (/[<>]/.test(n)) continue // placeholder, e.g. <repo>-engineer
     if (!agents.some((a) => a.name === n)) bad(`AGENTS.md: table names \`${n}\` but agents/${n}.md does not exist`)

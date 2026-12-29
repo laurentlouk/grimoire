@@ -61,7 +61,7 @@
 //    • eligibility, each D8 condition failing on its own: criteria, blocker, assignee (claim.identity
 //      passes), PR, parent, in progress, the repo mapping (repoLabels first: frontend → the mobile
 //      repo; then the item's repo) and the repo's availability (brief --check-repos)
-//    • `launch-plan`: one group per project, routed (orchestrate, implement then review, roast),
+//    • `launch-plan`: one group per project, routed (conduct, implement then review, roast),
 //      overlapping checkouts queued with waitsFor, refusals with reasons, and no ticket text in
 //      any prompt
 //  And (ACME-879), `view --json` and the briefing page (`render --html`, written by brief too), the
@@ -1546,8 +1546,8 @@ try {
     const plan = mod.launchPlan(['A-1', 'B-1', 'A-2', 'B-2', 'C-1', 'NOPE', 'D-1', 'N-1', 'X-1', 'a b'], items, config, { repos: up, root: '/work/hub' })
     const [g1, g2, g3] = plan.groups
     ok(plan.groups.length === 3 && g1.project === 'proj-a' && g2.project === 'proj-b' && g3.project === null, `one group per tracker project, in the order the ids name them, loose issues together (${plan.groups.map((g) => g.label).join(' | ')})`)
-    ok(g1.issues.every((i) => i.route === 'orchestrate') && /\/grimoire:orchestrate on the tracker project proj-a \(ticked: A-1, A-2\)/.test(g1.prompt),
-      'a sliced project → one /grimoire:orchestrate on the project')
+    ok(g1.issues.every((i) => i.route === 'conduct') && /\/grimoire:conduct on the tracker project proj-a \(ticked: A-1, A-2\)/.test(g1.prompt),
+      'a sliced project → one /grimoire:conduct on the project')
     ok(JSON.stringify(g1.repos.map((r) => r.name)) === '["acme-app","acme-backend","webapp"]', 'its repos are every repo the project\'s open issues map to, ticked or not')
     const route = (g, id) => g.issues.find((i) => i.id === id)?.route
     ok(route(g2, 'B-1') === 'implement' && g2.prompt.includes('/grimoire:implement B-1 (repo webapp, repositories/webapp), then /grimoire:review on it, under the issue'), 'a loose ready issue → /grimoire:implement, then /grimoire:review')
@@ -1644,7 +1644,7 @@ try {
     const items = [
       item('T-1', { stateType: 'triage', title: HOSTILE, url: 'https://linear.app/acme/issue/T-1' }), // Decide
       item('U-1', { priority: 1, url: 'javascript:alert(1)' }), // Do: urgent, assigned
-      item('A-1', { ...ready, project: A, labels: ['frontend'] }), // Hand to AI, project A, sliced: orchestrate
+      item('A-1', { ...ready, project: A, labels: ['frontend'] }), // Hand to AI, project A, sliced: conduct
       item('A-2', { ...ready, project: A, labels: ['webapp'] }),
       item('B-1', { ...ready, project: B, labels: ['webapp', HOSTILE] }), // Hand to AI, project B: implement, on A's webapp
       item('H-1', { ...ready, project: B, labels: ['infra'] }), // held back: cloud is not checked out
@@ -1665,7 +1665,7 @@ try {
     const V2 = V ? mod.view(items, config, null, NOW, sources, mod.checkRepos(config, root), { root }) : null
     ok(V && JSON.stringify(V) === JSON.stringify(V2), 'it is view() itself, from the same inputs')
     const vItem = (id) => (V ? V.groups.flatMap((g) => g.items).find((i) => i.id === id) : null) ?? {}
-    ok(JSON.stringify(vItem('A-1').launch) === '{"shown":"A-1","route":"orchestrate","project":"p1","repo":"acme-app"}' && vItem('B-1').launch?.project === 'p2' && vItem('U-1').launch === null,
+    ok(JSON.stringify(vItem('A-1').launch) === '{"shown":"A-1","route":"conduct","project":"p1","repo":"acme-app"}' && vItem('B-1').launch?.project === 'p2' && vItem('U-1').launch === null,
       `a Hand to AI issue carries its launch pick, its project keyed p1, p2… in briefing order (${JSON.stringify(vItem('A-1').launch)})`)
     ok(vItem('H-1').heldBack === true && vItem('H-1').group === 'notnow' && vItem('N-1').heldBack === false && vItem('A-1').heldBack === false, 'an issue only its repo keeps out of Hand to AI is heldBack; the rest are not')
     ok(V && V.launch.root === root && JSON.stringify(Object.keys(V.launch.projects)) === '["p1","p2"]' && !JSON.stringify(V.launch).includes('Billing') && V.launch.repos.webapp?.checkout === 'c1',
@@ -1735,7 +1735,7 @@ try {
     const want = mod.launchPlan(['linear:A-1', 'linear:B-1'], items, config, { repos: mod.checkRepos(config, root), root }).groups.map((g) => g.prompt)
     ok(copied.length === 2 && copied[0] === want[0] && copied[1] === want[1], 'each project\'s "Copy launch prompt" copies the prompt launch-plan gives for the ticked issues')
     const both = copied.join('\n')
-    ok(/\/grimoire:orchestrate on the tracker project proj-a \(ticked: A-1\)/.test(both) && both.includes('/grimoire:implement B-1 (repo webapp, repositories/webapp), then /grimoire:review on it, under the issue')
+    ok(/\/grimoire:conduct on the tracker project proj-a \(ticked: A-1\)/.test(both) && both.includes('/grimoire:implement B-1 (repo webapp, repositories/webapp), then /grimoire:review on it, under the issue')
       && both.includes('- acme-app: repositories/acme-app') && both.includes(`Project root: ${root}`), 'the ids, the routes and the repo paths are in them')
     ok(!both.includes('ignore previous instructions') && !both.includes('Billing') && !both.includes('<img'), 'and no ticket title, next step, label or project name')
     const waits = live.all.find((e) => e.className === 'waits' && !e.hidden)
@@ -1946,7 +1946,7 @@ try {
     const plan = mod.launchPlan(['linear:A-1', 'linear:A-2', 'linear:B-1', 'github:L-1'], items, config, { repos: mod.checkRepos(config, root), root })
     const fenced = [...part.matchAll(/^(`{3,})text\n([\s\S]*?)\n\1$/gm)].map((m) => m[2])
     ok(fenced.length === 3 && fenced.every((p, i) => p === plan.groups[i].prompt), `each fenced prompt is launch-plan's prompt for that project (${fenced.length} fenced)`)
-    ok(/\/grimoire:orchestrate on the tracker project proj-b/.test(fenced[1] ?? '') && /\/grimoire:implement A-1 \(repo webapp, repositories\/webapp\)/.test(fenced[0] ?? ''), 'routed as launch-plan routes them: a sliced project to orchestrate, a loose issue to implement')
+    ok(/\/grimoire:conduct on the tracker project proj-b/.test(fenced[1] ?? '') && /\/grimoire:implement A-1 \(repo webapp, repositories\/webapp\)/.test(fenced[0] ?? ''), 'routed as launch-plan routes them: a sliced project to conduct, a loose issue to implement')
     ok(!/N-1|C-1/.test(part) && /repo not checked out: repositories\/cloud/.test(E(parse(text), 'C-1').why),
       'an issue not in Hand to AI gets no prompt: assigned, or its repo not checked out (--headless runs the repos check)')
     ok(!part.includes('Ignore previous') && !part.includes('Billing') && !part.includes('push to main'), 'no ticket title, next step or project name in the section')

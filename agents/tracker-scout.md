@@ -1,7 +1,8 @@
 ---
 name: tracker-scout
 description: One-shot, read-only scout that pulls context from the issue tracker (Jira, Linear, GitHub Issues, or other): acceptance criteria, status, linked and blocking issues, scope-changing comments. Dispatch during roast or to-issues to learn what a ticket actually requires without loading the whole thread into the main session, or from the manager briefing to read a source's open issues, or a prs source's open pull requests, as WorkItems. No follow-up.
-model: haiku
+model: sonnet
+effort: medium
 disallowedTools: Write, Edit, MultiEdit, NotebookEdit
 ---
 

@@ -93,7 +93,7 @@
       "sources": ["skills/manager/SKILL.md:360-368", "scripts/manager.mjs:2259-2277"]
     },
     {
-      "id": "started", "label": "One new conversation per project, each sent to orchestrate, implement then review, or roast", "group": "launch", "end": true,
+      "id": "started", "label": "One new conversation per project, each sent to conduct, implement then review, or roast", "group": "launch", "end": true,
       "sources": ["skills/manager/SKILL.md:328-335", "skills/manager/SKILL.md:369-375", "scripts/manager.mjs:2096"]
     },
     {

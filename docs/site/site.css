@@ -184,6 +184,7 @@ html.no-scroll { overflow: hidden; }
 .step:empty { display: none; }
 .path-tag { position: absolute; top: -13px; left: -10px; height: 20px; padding: 0 9px; border-radius: 10px; background: var(--c); color: #0d1117; font: 700 10.5px/20px var(--code); white-space: nowrap; }
 .path-tag:empty { display: none; }
+body.on-led .node[data-kind="step"] .badge.model { display: none; }
 body.on-path .node.in-path { box-shadow: 0 0 0 2px var(--c); }
 body.on-path .node:not(.in-path), body.on-path .edge { opacity: .26; }
 body.searching .is-miss { opacity: .22; }
@@ -224,6 +225,14 @@ ol.order p { max-width: 80ch; margin: 0 0 10px; color: var(--dim); }
 .store dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 12px 0 0; font-size: 13px; }
 .store dt { color: var(--faint); }
 .store dd { margin: 0; }
+
+/* the two drawings of conduct: written in page.html, scrolled sideways on a narrow screen */
+.scheme { overflow-x: auto; }
+.scheme svg { display: block; width: 100%; min-width: 860px; height: auto; }
+.scheme text { text-anchor: middle; font-family: var(--tech); }
+.scheme .t { fill: #e6edf3; font-size: 16px; font-weight: 600; }
+.scheme .s { fill: #9198a1; font-size: 12.5px; }
+.scheme .l { fill: #c9d1d9; font-size: 12.5px; }
 
 .belts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
 .belt { padding: 12px 14px; background: var(--vellum); border: 1px solid var(--line-soft); border-radius: 8px; transition: opacity .2s; }

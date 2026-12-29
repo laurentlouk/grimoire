@@ -145,7 +145,7 @@ One per repository, from `templates/team-agent.md`. Each has:
 - a stack line;
 - the skills it owns (existing project skills, plus any grimoire skill that fits);
 - the gate it must never run;
-- its default model;
+- its default model and effort, the template's;
 - the template's `tools:` line.
 
 The `tools:` line is an allowlist: the file and shell tools, the code graph and the `LSP` tool beside it, and, by name or as `mcp__<server>__*`, the project's own MCP servers this repo's work needs (a database, a design tool). Nothing else.
@@ -157,11 +157,12 @@ A team agent the project already has:
 
 - With no `tools:` line (or only a `disallowedTools` one): propose the allowlist.
 - With a `tools:` line that holds the graph but not `LSP`: propose adding `LSP`, and the template's paragraph on when to use it.
-- It keeps its definition. But if it lacks the template's *Explore before asking; don't guess* section, propose appending it. The rule ships in the plugin's agents, briefs and skills, and the project's own agents must carry it too.
+- With a `model:` other than `opus`, or no `effort:`, or one under `high`: propose the template's `model` and `effort`. It writes code, so it runs on the newest Opus (`AGENTS.md`, "Models and effort").
+- It keeps the rest of its definition. But if it lacks the template's *Explore before asking; don't guess* section, propose appending it. The rule ships in the plugin's agents, briefs and skills, and the project's own agents must carry it too.
 
 ### `grimoire.config.json`
 
-At the project root, for `/orchestrate`. Follow `grimoire.config.example.json` in the plugin. It holds:
+At the project root, for `/grimoire:conduct` and `/orchestrate`. Follow `grimoire.config.example.json` in the plugin. It holds:
 
 - `repos` (`{ name, path, agent, tags, gate: { run, stamp?, when? } | null, timeoutMin?, laneSetup? }`);
 - `requireHook` (rtk, when installed, with `raw: "rtk proxy"`);
@@ -218,7 +219,7 @@ Also propose:
 - **rtk**:
   - if installed but not registered for the project, the `PreToolUse(Bash)` hook entry (`rtk hook claude`) to add to `.claude/settings.json`;
   - if not installed, the one-line install;
-  - either way, the `requireHook` block for `/orchestrate`, so an execute run refuses to dispatch without compression.
+  - either way, the `requireHook` block, so neither `/grimoire:conduct` nor an `/orchestrate` execute run starts without compression.
 - **Scouts**: which grimoire scouts apply, and any project-specific scout worth adding. Tracker-scout needs a tracker, design-scout a design tool, contract-checker a shared contract; security-scout and perf-scout apply everywhere.
 - **Code graph**: a `graph` block in `grimoire.config.json` (`enabled`, `repos` when only some should be indexed, `exclude` for generated or vendored trees).
   - Also the first index, once the files are written (`graph_index`, or `node <plugin>/tools/graph/graph.mjs index`). It installs the parser runtime (~50 MB, once per machine) into the user cache.
@@ -321,7 +322,7 @@ Verify that:
 
 Finish:
 
-- List what was created, and the two commands that come next: `/roast <idea>` to start the design pipeline, and `/orchestrate` once a project has been sliced.
+- List what was created, and the two commands that come next: `/roast <idea>` to start the design pipeline, and `/grimoire:conduct` once a project has been sliced.
 - When a `manager` block was written, add `/grimoire:manager` for the first briefing.
 - When the project plugin was written or changed, print its install or update commands, for the user to run.
 - When a crontab line was proposed, print it last, for the user to install.

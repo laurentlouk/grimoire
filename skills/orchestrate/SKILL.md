@@ -1,9 +1,11 @@
 ---
 name: orchestrate
-description: Entry point for the unattended build loop. Use when the user wants a whole tracker project built without supervision ("orchestrate this project", "run the loop on it", "build all of it unattended"), wants to preview what the loop would do and how long it would take, or wants a halted or killed run picked up again. Checks the three design artifacts, finds the project's earlier run and resumes it from its saved state, explains preview versus execute, checks the machine, launches the orchestrate-loop workflow with the right configuration, and reads its result back, including what the harness learned.
+description: The closed build loop, launched only by name. Use when the user names it ("/grimoire:orchestrate", "orchestrate this project", "run the loop on it", "the orchestrate run"), or wants a run it started previewed, resumed, or read back. Checks the three design artifacts, finds the project's earlier run and resumes it from its saved state, explains preview versus execute, checks the machine, launches the orchestrate-loop workflow with the right configuration, and reads its result back, including what the harness learned. Not for a request to build a project that does not name the loop, unattended or not: that is conduct.
 ---
 
 # Orchestrate: launch the build loop
+
+The loop is one closed run: nobody steers it, and it resumes from its saved state. It is launched by name only. `conduct` is the default way to build a project, and in `factory` mode it runs unattended too. For a change the tests can judge alone, use `port`.
 
 This skill is the front door to the build loop. The loop itself lives in the plugin:
 
@@ -108,6 +110,7 @@ Before launching anything (preview or execute) on a spec, plan and project, look
 Look at every `<telemetry.dir>/*/run.json` whose `project` names this project: the same text, or the same key (see below), since a relaunch may word it differently.
 
 - Keep the most recently updated one (`updatedAt`). `attempt` and `lastSeq` count within one run and do not compare across runs.
+- Leave out a run whose `run.json` says `engine: "conduct"`: conversations build it, and the `conduct` skill picks it up. When it is open, say so and stop.
 - Its `runId` is the run's.
 - Its `checkpoint` is the `resumeState` to pass, read fresh right before each launch.
 

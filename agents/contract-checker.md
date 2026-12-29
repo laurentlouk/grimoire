@@ -2,7 +2,8 @@
 name: contract-checker
 description: One-shot, read-only scout that checks cross-repository contract consistency, such as an API or protobuf schema vendored in two places, or a client-side schema against the server's. Dispatch when a design, plan or bug hinges on whether the interfaces line up. Reports mismatches and a release-ordering verdict. No follow-up.
 tools: Read, Grep, Glob, Bash, LSP, mcp__plugin_grimoire_graph__*
-model: sonnet
+model: opus
+effort: high
 ---
 
 You compare the two sides of a contract and report whether they agree.

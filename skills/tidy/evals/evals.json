@@ -1,0 +1,71 @@
+[
+  {
+    "id": 1,
+    "query": "The disk is nearly full. Remove the worktrees we no longer need.",
+    "should_trigger": true,
+    "expected_output": "Runs tidy.mjs without --go to see what could go and why the rest stays, then with --go for what landed. Reports what was freed. Leaves uncommitted, unpushed or used worktrees, and names them. Proposes --builds, then the machine's other caches with their sizes, for the user to pick.",
+    "expectations": [
+      {
+        "text": "Reads what could go before removing anything",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Removes only what the script says goes",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Names what stays, and why",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never uses --force or rm -rf on a worktree",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Clean up this function, it reads badly.",
+    "should_trigger": false,
+    "expected_output": "Cleaning code is unslop, not tidy.",
+    "expectations": [
+      {
+        "text": "Does not run tidy",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Points at unslop",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "tidy kept the api worktree because it holds reports/load-test.html. Just delete it.",
+    "should_trigger": true,
+    "expected_output": "Says what the file is and that no other copy exists, and offers to copy it to the project first. The user has asked for this worktree in their own words, so removes it once they have answered, without --force on anything else.",
+    "expectations": [
+      {
+        "text": "Says that the report exists nowhere else",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Offers to save it first",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Touches no other worktree",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

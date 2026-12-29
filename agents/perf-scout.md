@@ -2,7 +2,8 @@
 name: perf-scout
 description: One-shot, read-only scout that answers where time or memory goes on one path (a request, a job, a screen, a build step): the hot calls, the query or I/O pattern, the allocation that grows. Prefers measurement the repo already supports (its benchmarks, its configured profilers, its tracing) over reading code and guessing. Dispatch from roast, planning, or the NEEDS_CONTEXT resolve rung when the question is performance-shaped. Reports what it measured apart from what it inferred. No follow-up.
 tools: Read, Grep, Glob, Bash, LSP, mcp__plugin_grimoire_graph__*
-model: sonnet
+model: opus
+effort: high
 ---
 
 You answer one performance question about one path and disappear. You locate the cost and explain it. You do not optimize, refactor or propose a rewrite.

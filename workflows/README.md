@@ -35,6 +35,7 @@ The prose every dispatched agent reads lives next to the script, in `briefs/*.md
 | File | What it is |
 | ---- | ---------- |
 | `workflows/orchestrate-loop.js` | The commented source the tests drive. It is over the Workflow tool's 524,288-byte script limit, which refuses it by path and inline alike. |
+| `workflows/port.js` | Another workflow, apart from the loop: a change its tests can judge alone, launched on the fly by the `port` skill. Run as it is, no build. |
 | `workflows/dist/orchestrate-loop.js` | The same code without its comments. Built by `npm run engine:build` (tree-sitter, the code graph's parser: `npm ci --prefix tools/graph`), which proves the token stream unchanged before it writes. |
 
 The build's last line stamps the source's hash. With it, the drift check (`npm run check`)
@@ -353,6 +354,8 @@ out is hydrated by the cycle. Not with claims or a `resumeState`.
 | `policy` | balanced | `auto \| fast \| balanced \| strict`: the execution policy of every task, unless its repo's `policy` or its tracker label says otherwise. Absent, every task runs balanced (the lifecycle of 0.15.1) and the router's `auto` pick is journaled only. See "Execution policies" |
 | `policies` | see "Execution policies" | the router's rules: `{strictPaths, strictTags, docsPaths, fastMaxFiles, fanOut, historyMaxEscalation, allowBelowFloor, promote, fast: {onFail}}`, each key over its default (`workflows/policies.md` lists them); a malformed key keeps its default, with a warning |
 | `escalateAtFixRound` | `2` | from this fix round on, the implementer runs on opus whatever tier was chosen (`0` disables) |
+| `models` | the table of `AGENTS.md`, "Models and effort" | read by `conduct`, not by this loop: `{code, strict, complex, other}`, each `{model, effort}` over its default. `model` is a family (`opus`, `sonnet`, `fable`), `effort` is `medium`, `high` or `xhigh`; anything else is refused |
+| `tidy` | — | read by the `tidy` skill, not by this loop: `{builds: [<folder name>]}`, the folders this project's build makes again (`dist`, `build`), beside those it knows. They go with a finished worktree |
 | `specialists` | `[]` | `[{agent, repos: ['*'] \| [names], use}]` — implementers the selector may route a repo's tasks to instead of its owner |
 | `agentNamespace` | `'grimoire'` | the prefix of the plugin-shipped agents (`agents/*.md`); see below |
 | `toolHints` | — | `{<capability>: <hint>}`, free-form and all optional (below) |

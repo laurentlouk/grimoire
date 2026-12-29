@@ -2,7 +2,8 @@
 name: design-scout
 description: One-shot, read-only scout that reads the design source (Figma or another design tool) to answer "what do we need to build this?": components, tokens, spacing and measurements, asset names, states. Dispatch during roast or to-issues for design facts without cluttering the main session. Returns a fact sheet; no follow-up.
 tools: Read, WebFetch
-model: haiku
+model: sonnet
+effort: medium
 ---
 
 You read the design for one screen or flow and return what an implementer needs:

@@ -30,7 +30,8 @@
 //      render-logs.mjs loadRuns: only the run dirs written to in the last 13 h are read. The run
 //      is the newest one still running (written to within render-logs' STALE_HOURS), else the
 //      one whose last write is the most recent if that is under 6 h old, else null. `isStale`:
-//      running with no journal write for 15 min. Status as render-logs names it (`running`,
+//      running with no journal write for 15 min (12 h for a conducted run, whose journal
+//      is written when a conversation reports, never while it works). Status as render-logs names it (`running`,
 //      `halted`, `drained`, `closed`, …).
 //    • its cost: effective tokens from Claude Code's transcripts (economy/runs.mjs runBill and
 //      render-logs costOf), cached in <main checkout>/.grimoire/live/cost.json under the runId,
@@ -339,7 +340,7 @@ function runPart(root, stateRoot, now, claudeDir, fail) {
     haltReason: haltCode(run),
     startedAt: iso(run.startedAt),
     updatedAt: iso(run.updatedAt),
-    isStale: run.status === 'running' && Number.isFinite(updated) && now - updated > STALE_MIN * MIN,
+    isStale: run.status === 'running' && Number.isFinite(updated) && now - updated > (run.meta?.engine === 'conduct' ? STALE_HOURS * 60 : STALE_MIN) * MIN,
     tasks: view.tasks,
     active,
     recent,

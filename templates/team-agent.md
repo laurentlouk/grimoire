@@ -1,7 +1,8 @@
 ---
 name: <repo>-engineer
 description: Team agent owning <repo> (<stack in one line>). Dispatch for any implementation task from the plan that touches this repository.
-model: sonnet
+model: opus
+effort: high
 tools: Read, Write, Edit, Bash, Grep, Glob, LSP, mcp__plugin_grimoire_graph__*
 ---
 

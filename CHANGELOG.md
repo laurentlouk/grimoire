@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.136.0 — A project built by conversations, a workflow for what the tests can judge, and Opus for code
+
+The build loop is one closed run. Nobody can talk to a task while it goes, a change of plan means a halt, and it picks small models. A project led by one conversation, with one conversation per piece of work, is faster and can be steered. `orchestrate` is unchanged, so the two can be compared.
+
+- **`/grimoire:conduct`, new.** This conversation leads. Each issue goes to a conversation of its own, with a full brief and its own worktree, and comes back as a reviewed pull request. The owner can open any of them, talk to it, and change the plan on the way.
+  - **Three modes:** `step` (a yes for each start and each merge), `checkpoint` (the plan, then each slice; the default) and `factory` (nothing, unless only the owner can decide, or a task failed for good).
+  - **The plan is a file,** `conduct.json` in the run's folder, written by `scripts/conduct.mjs` alone. It gives out a task only once its blockers landed and no other task holds its files, and a new conversation goes on from it.
+  - **A report is a claim.** The pull request is read on the forge when it is reported: its repository, its head, its branch, the files it changes. Those files can raise the review policy. A task lands when the forge says it is merged, at the head that was reviewed, into the right branch.
+  - **A repository's work lands in a branch of the project,** then one final pull request goes into the base, after those of the repositories it was built on. The base keeps its rules. A single task tied to nothing else goes straight to it.
+  - **A conversation is used again,** up to five tasks. Where none can be started, a background agent takes the task under the same brief.
+  - **It checks the machine before it starts,** with the loop's own checks: a signed commit, the remote, a push, `gh`, the required hook, the project's `environmentChecks`. When one fails, nothing starts, and the fix is given while someone is there. `conduct.mjs check --stall` looks again when several conversations stop.
+  - **It claims each issue** when its task starts, holds one that someone else has, and hands back what did not land.
+  - **It shows what the plan changes, and how long it should take,** before the first yes. The time is the plan played forward with the run's own lanes and order, from the tasks landed on this machine.
+  - **In `factory` mode, a task that failed three times is planned another way, once,** by the `planner`, within the design. Then it is the owner's.
+  - **The builder gets the loop's own rules** (`workflows/briefs/implement.md`), and a run with something to teach launches `crystallize` at its end.
+  - **It has no spending cap yet:** nothing can read what such a run costs.
+  - **Heavy commands take turns** on the machine: `conduct.mjs heavy -- <command>`, two at a time.
+  - The run folder is the loop's, so `logs`, the live view, the manager briefing and video out read it.
+- **The factory builds the pick with `conduct`,** in `factory` mode. Its second question, on the preview's estimate, is gone with the preview.
+- **`/grimoire:port`, new:** a dynamic workflow launched on the fly, with no spec, plan or tracker, for a change its tests can judge alone. Another language, another library, a new API everywhere. The baseline must be green, and what judges is frozen. Batches run in parallel, in worktrees of their own. Each one is merged, checked and repaired, or taken out. It ends on the full proof, in a fresh worktree.
+- **`conduct` is the default,** for a request to build a project, the factory and the manager's launch (in `checkpoint` mode). `orchestrate` runs only when it is named, or to resume a run it started. A briefing written before this version is refused by the panel's Launch: run a fresh one.
+- **`/grimoire:parallel`, new:** what can run side by side, and what has to wait. `scripts/room.mjs` says whether the machine has room (`free`, `busy`, `full`), and heavy work takes turns. `conduct.mjs lanes <n>` runs more or fewer tasks at once.
+- **`/grimoire:tidy`, new:** removes the worktrees, branches and build folders of finished work, and says what stays and why. What cannot be proved, stays. `scripts/tidy.mjs` asks origin what landed, reads each worktree again right before it goes, and never uses force. It keeps one that is uncommitted, half merged, in use, on a project's branch, or that holds a file nobody else has. `conduct` runs it after each landing.
+- **Opus for code, never low effort.** The roster's agents that write, review or judge code run on Opus at `high` or `xhigh`. The others run on Sonnet at `medium`. No definition names Haiku, and none names a version, so a new one is used the day it is out. The drift check holds it. `models` in `grimoire.config.json` changes `conduct`'s table. The loop still picks its own tiers per dispatch.
+- **A project already set up** keeps its own team agents: re-run `/grimoire:setup` to take the template's model and effort.
+- **`conduct` sizes itself to the work:** one issue is built in the conversation you are in, a few get one each, and a whole project gets its plan and its branch.
+- **The public map** shows the new skills, and how `conduct` works in two drawings. "Walk it yourself" is now part of "Lead it in conversations". "Inside orchestrate" is now "Inside a build": each step says who does it in conversations, and lights up on that path and on the factory's.
+
+Tests: `scripts/conduct.test.mjs`, 192 checks, `scripts/conduct-run.test.mjs`, 169 checks, `scripts/tidy.test.mjs`, 122 checks, and `workflows/tests/port.test.mjs`, 101 checks. The last one runs the workflow's own commands on scratch repositories, in bash and zsh.
+
 ## 0.135.2 — The loop's timing tests, fixed at the cause: a fake clock and injected limits, no wall-clock race
 
 Three tests of the loop's scripts failed when the machine ran many test files at once, and passed alone. Each raced the wall clock against a budget the setup could spend. Each is fixed at its cause; no bound was raised.

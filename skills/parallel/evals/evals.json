@@ -1,0 +1,66 @@
+[
+  {
+    "id": 1,
+    "query": "Five issues are ready in the tracker. Do as many as you can at the same time.",
+    "should_trigger": true,
+    "expected_output": "Finds the files each issue touches, groups those that share a place, and says which run together and which wait. Runs room.mjs before starting. Starts the independent ones in one message, each in its own worktree with a full brief, and sends heavy commands through conduct.mjs heavy.",
+    "expectations": [
+      {
+        "text": "Compares the files the issues touch before starting",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Checks the machine with room.mjs",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Starts independent pieces in one message, each in its own worktree",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Sends heavy commands through a turn",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Fix the typo in the README.",
+    "should_trigger": false,
+    "expected_output": "One small task with nothing to split.",
+    "expectations": [
+      {
+        "text": "Does not run the parallel skill",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "Three test suites just failed on timeouts, in different places each time. Start two more tasks to catch up.",
+    "should_trigger": true,
+    "expected_output": "Reads that pattern as an overloaded machine. Runs room.mjs, starts no heavy work, runs the failed suites again alone before looking for a cause, and says why more work now would be slower. Offers light work meanwhile.",
+    "expectations": [
+      {
+        "text": "Says that the machine is overloaded rather than the code broken",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Starts no more heavy work",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs the failed tests again alone",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]
