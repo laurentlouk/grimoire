@@ -778,7 +778,7 @@ export type ArtboardDrawer = { render: ArtboardRender; close: () => Promise<void
 export function artboardDrawer(log: (line: string) => void): ArtboardDrawer {
   const open = async () => {
     const playwright: PlaywrightApi = await loadPlaywright({ log })
-    const args = ['--allow-file-access-from-files', '--font-render-hinting=none']
+    const args = ['--allow-file-access-from-files', '--font-render-hinting=none', '--disable-lcd-text']
     try {
       return await playwright.chromium.launch({ headless: true, args, ...(installedChromium(playwright) === null ? { channel: 'chrome' } : {}) })
     } catch (error) {

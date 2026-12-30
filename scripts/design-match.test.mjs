@@ -6,7 +6,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -305,4 +305,12 @@ test('check --hub: an artboard drawn at another size than the phone its app is c
   assert.equal(sizes({ Cart: { role: 'changed', state: CART, w: 180, h: 320 } }).length, 1)
   // a page as wide as a desktop is not a phone's screen
   assert.deepEqual(sizes({ Admin: { role: 'new', route: '/admin', w: 1280, h: 800 } }), [])
+})
+
+test('every browser grimoire starts draws text without coloured edges: a drawing and a capture are compared', () => {
+  // the regions are only seen on Linux, and Sigma's captures there need an app: so the sources are read
+  const src = fileURLToPath(new URL('../src', import.meta.url))
+  const starts = readdirSync(src, { recursive: true }).filter((file) => file.endsWith('.ts')).filter((file) => /chromium\.launch\(\{|'--headless=new'/.test(readFileSync(join(src, file), 'utf8'))).sort()
+  assert.deepEqual(starts, ['reel/chrome.ts', 'sigma/canvas/artboard-compare.ts', 'sigma/drivers/web/run.ts'], 'a new one is started without them too, then listed here')
+  for (const file of starts) assert.match(readFileSync(join(src, file), 'utf8'), /'--disable-lcd-text'/, file)
 })

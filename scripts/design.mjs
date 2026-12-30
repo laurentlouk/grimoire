@@ -1285,7 +1285,7 @@ class Browser {
       '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps', '--no-pings',
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows', '--font-render-hinting=none',
-      '--disable-lcd-text', // on Linux, Chrome smooths text with coloured edges, which no phone and no video has
+      '--disable-lcd-text', // on Linux, Chrome smooths text with coloured edges, which a phone's screen does not have
       ...(options.offline ? OFFLINE_FLAGS : []),
       ...(options.fileAccess ? ['--allow-file-access-from-files'] : []),
       ...(process.platform === 'darwin' ? ['--use-gl=angle', '--use-angle=metal', '--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : []),
@@ -3327,4 +3327,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exitCode = 2
     })
 }
-// grimoire build · sha256 4bcabb01caaeb1d797b921c1a03c4b315ed694eb371d35fdac374b009bf1260b · body 41a3e4bdda56cfc20a3ec772323f777e14c5ebea2c68bce8dece6c9211dc5f48 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/sigma/png.ts src/sigma/canvas/insets.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/match.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 936ce6219a5044602a7779f29ca0305968b36faeeeaf2d0a7de96c161123c814 · body 8ffd36896c44ac28b63f5013c8ef5bc61a56e02ee20835b3a50cfa479b87ea45 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/sigma/png.ts src/sigma/canvas/insets.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/match.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
