@@ -125,7 +125,7 @@ So the limit sits between the two engines' own difference (23) and the smallest 
 
 Where both pictures are one plain colour, the two engines differ by 0 of 255, on all 480,000 such points. So 4 is already another colour there, and the wider limit (16) is kept for text and edges.
 
-A phone rounds an edge to its own pixels, and Chrome to a whole point. So an edge counts only when nothing the phone drew in that point has the drawn colour. A thin line is no edge: a phone draws it thinner, or part of a point away. Tried with a button and with lines of five kinds, at 144 and 24 positions, on screens of 1.5 to 4 pixels per point: none differed. Nor did outlines, shadows, gradients, rounded corners, photos and text that Chrome drew at 2, 2.625, 2.75 and 3.
+A phone rounds an edge to its own pixels, and Chrome to a whole point. So an edge counts only when nothing the phone drew in that point has the drawn colour. A thin line is no edge: a phone draws it thinner, or part of a point away. Tried with a button and with lines of five kinds, at 144 and 24 positions, on screens of 1.5 to 4 pixels per point: none differed. Nor did outlines, shadows, gradients, rounded corners, photos and text that Chrome drew at 2, 2.625, 2.75 and 3. `scripts/design-match-render.test.mjs` draws those again on each run, beside pages built wrong on purpose.
 
 ## Self-answered questions
 

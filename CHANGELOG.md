@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.138.1 — The screen comparison is tested against false alarms
+
+The factory compares each built screen with its drawing. When that comparison calls a correct screen different, the factory "fixes" what is right. Pages with one detail each were tried by hand, and that check was in no test.
+
+- **`scripts/design-match-render.test.mjs`, new.** Chrome draws 19 pages at one pixel per point, then at 2, 2.625, 2.75 and 3. They hold thin lines, outlines, shadows, gradients, rounded corners, photos, text, and a button at a fraction of a point. Every pair must match.
+- **Ten pages built wrong on purpose must be reported:** a button one point lower, a missing line, another word, another photo. So a comparison that lets everything through fails too.
+- The test draws its pages and its photo itself. It needs Chrome, and is skipped without it. The pictures a real phone took stay in `scripts/design-match.test.mjs`.
+
+No behaviour changes.
+
 ## 0.138.0 — The conductor runs the machine: as many conversations at once as it can take
 
 Many conversations share one machine, and `conduct` knew little of it. It ran two heavy commands at a time, whatever they were, and trusted the load average. With three simulators asleep, the load read 300 on a machine that was 65 % idle, and work waited for nothing.
