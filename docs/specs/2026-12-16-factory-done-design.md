@@ -125,7 +125,9 @@ So the limit sits between the two engines' own difference (23) and the smallest 
 
 Where both pictures are one plain colour, the two engines differ by 0 of 255, on all 480,000 such points. So 4 is already another colour there, and the wider limit (16) is kept for text and edges.
 
-A phone rounds an edge to its own pixels, and Chrome to a whole point. So an edge counts only when nothing the phone drew in that point has the drawn colour. A thin line is no edge: a phone draws it thinner, or part of a point away. Tried with a button and with lines of five kinds, at 144 and 24 positions, on screens of 1.5 to 4 pixels per point: none differed. Nor did outlines, shadows, gradients, rounded corners, photos and text that Chrome drew at 2, 2.625, 2.75 and 3.
+A phone rounds an edge to its own pixels, and Chrome to a whole point. So an edge counts only when nothing the phone drew in that point has the drawn colour. A thin line is no edge: a phone draws it thinner, or part of a point away. Tried with a button and with lines of five kinds, at 144 and 24 positions, on screens of 1.5 to 4 pixels per point: none differed. Nor, on a Mac, did outlines, shadows, gradients, rounded corners, photos and text that Chrome drew at 2, 2.625, 2.75 and 3. Wherever there is a Chrome, `scripts/design-match-render.test.mjs` draws the outlines, shadows, gradients, corners, photos and text again, with a few of the lines and buttons, beside pages built wrong on purpose.
+
+On Linux, Chrome smooths text with coloured edges, which no phone has. Text drawn right then differed by up to 52 pixels in one region, past the limit of 32. Without them (`--disable-lcd-text`) it is 18 at most there, and 12 on a Mac. Sigma's captures of web apps are taken without them too.
 
 ## Self-answered questions
 

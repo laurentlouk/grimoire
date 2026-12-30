@@ -188,7 +188,8 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
     // The fonts and images the pages draw from the dev server, kept while it runs: once each for the run.
     const keeper = createWebKeeper({ origin: started.origin, fetch: (url, init) => fetch(url, init), write: (folder, name, bytes) => writeKeptFile(outDir, folder, name, bytes) })
 
-    browser = await playwright.chromium.launch({ headless: true })
+    // On Linux, Chromium smooths text with coloured edges. A design is drawn without them (src/reel/chrome.ts), so a capture is too.
+    browser = await playwright.chromium.launch({ headless: true, args: ['--disable-lcd-text'] })
     const device = `Chromium ${browser.version()}`
     const toStory = (entry: { id: string; title: string; name: string }): CaptureStory => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
     const quarantine: QuarantineEntry[] = skipped.map((page) => ({ id: page.id, reason: page.reason, date: new Date().toISOString().slice(0, 10), owner: SKIP_OWNER }))

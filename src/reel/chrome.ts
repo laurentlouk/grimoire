@@ -145,6 +145,7 @@ export class Browser {
       '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps', '--no-pings',
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows', '--font-render-hinting=none',
+      '--disable-lcd-text', // on Linux, Chrome smooths text with coloured edges, which a phone's screen does not have
       ...(options.offline ? OFFLINE_FLAGS : []),
       ...(options.fileAccess ? ['--allow-file-access-from-files'] : []),
       ...(process.platform === 'darwin' ? ['--use-gl=angle', '--use-angle=metal', '--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : []),

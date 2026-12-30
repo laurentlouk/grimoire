@@ -209,6 +209,7 @@ class Browser {
       '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps', '--no-pings',
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows', '--font-render-hinting=none',
+      '--disable-lcd-text', // on Linux, Chrome smooths text with coloured edges, which a phone's screen does not have
       ...(options.offline ? OFFLINE_FLAGS : []),
       ...(options.fileAccess ? ['--allow-file-access-from-files'] : []),
       ...(process.platform === 'darwin' ? ['--use-gl=angle', '--use-angle=metal', '--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : []),
@@ -10062,4 +10063,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 6c967a832629009d8d0a5470bd28b109da593e14c2f8c03f65b5758fbf5934b7 · body 83a410dc39caf83c524a397942093a04e263097c463b26867f64f85da62a53e8 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 9fa615c1589ae7ef00d7996af36eb2aa94d5f1dca9f8ef5dba39039a11f4017f · body 55a13c8394f976491f51829d30188e9fb7396d269b05ffa45a17e5832c0efd72 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/designed.ts src/reel/flows.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
