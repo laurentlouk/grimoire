@@ -6,11 +6,12 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
+import { PAGE, put, sizeOf, writeDesign } from './design-support.mjs'
 
 const CLI = fileURLToPath(new URL('./design.mjs', import.meta.url))
 const DRAWN = fileURLToPath(new URL('./fixtures/design/match', import.meta.url))
@@ -19,7 +20,6 @@ const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-design-match-test-
 after(() => rmSync(TMP, { recursive: true, force: true }))
 let n = 0
 const dir = (name) => { const d = join(TMP, `${name}${n++}`); mkdirSync(d, { recursive: true }); return d }
-const put = (file, value) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)) }
 const cli = (...args) => {
   const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: 60000 })
   return { code: r.status, out: r.stdout, err: r.stderr }
@@ -54,24 +54,8 @@ function png(w, h, boxes, scale = 1, hair = []) {
 const BLUE = [40, 90, 220]
 const GREY = [120, 120, 120]
 const SCREEN = [[0, 0, 200, 40, BLUE], [20, 60, 48, 48, GREY], [20, 140, 160, 30, BLUE]]
-const PAGE = '<!doctype html><html><head><script src="./support.js"></script></head><body><x-dc></x-dc></body></html>\n'
-
-/** A design folder of `boards` ({ Name: { role, state, route, ignore?, w?, h? } }), with the pictures an earlier render drew. */
-function design(boards, pictures = {}) {
-  const root = dir('design')
-  const folder = join(root, 'topic.design')
-  const render = join(root, 'render')
-  const names = Object.keys(boards)
-  put(join(folder, 'canvas.json'), { v: 3, boards: Object.fromEntries(names.map((name, i) => [`${name}.dc.html`, { x: i * 300, y: 0, w: boards[name].w ?? 200, h: boards[name].h ?? 300, title: name }])), order: names.map((name) => `${name}.dc.html`), pages: [], notes: {} })
-  put(join(folder, 'design.json'), { schema: 1, spec: null, canvas: null, assets: {}, boards: Object.fromEntries(names.map((name) => { const { w, h, ...meta } = boards[name]; return [`${name}.dc.html`, { state: null, route: null, ...meta }] })) })
-  for (const name of names) put(join(folder, `${name}.dc.html`), PAGE)
-  put(join(render, 'render.json'), { schema: 1, folder, chrome: null, artboards: names.map((name) => {
-    const picture = pictures[name] === undefined ? png(boards[name].w ?? 200, boards[name].h ?? 300, SCREEN) : pictures[name]
-    if (picture !== null) put(join(render, `${name}.png`), picture)
-    return { file: `${name}.dc.html`, title: name, w: boards[name].w ?? 200, h: boards[name].h ?? 300, page: false, png: picture === null ? null : `${name}.png`, size: null, cause: picture === null ? { kind: 'script-error', text: 'Total is not defined' } : null, fallbacks: [] }
-  }) })
-  return { folder, render }
-}
+/** A design folder of `boards`, with the pictures an earlier render drew: SCREEN where `pictures` names none. */
+const design = (boards, pictures = {}) => writeDesign(dir('design'), boards, Object.fromEntries(Object.entries(boards).map(([name, { w = 200, h = 300 }]) => [name, pictures[name] === undefined ? png(w, h, SCREEN) : pictures[name]])))
 /** A hub whose app `shop` was captured: { <state>: { picture, window?, insets?, held? } }. `held`: where its safe area view's one child sits. */
 function hub(states, platform = 'ios') {
   const root = dir('hub')
@@ -124,8 +108,7 @@ for (const [what, boxes, where] of [
     assert.equal(board.verdict, 'differs')
     assert.ok(board.regions.some((g) => Math.abs(g.x - where.x) <= 4 && Math.abs(g.y - where.y) <= 4), JSON.stringify(board.regions))
     assert.ok(existsSync(board.picture))
-    const size = readFileSync(board.picture)
-    assert.deepEqual([size.readUInt32BE(16), size.readUInt32BE(20)], [200 * 3 + 24, 300], 'designed, built and what differs, side by side')
+    assert.deepEqual(sizeOf(readFileSync(board.picture)), [200 * 3 + 24, 300], 'designed, built and what differs, side by side')
   })
 }
 

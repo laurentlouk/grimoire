@@ -1,18 +1,20 @@
 // grimoire · tests for `design.mjs match` (built from src/design/match.ts) on pictures Chrome draws: does
-// it stay quiet where a phone and a browser only round differently? Each page holds one such detail. Chrome
-// draws it at one pixel per point, as a design is, then at the densities phones have. Every pair matches.
+// it stay quiet where a phone's pixels only round what the design says? Each page holds one such detail.
+// Chrome draws it at one pixel per point, as a design is, then zoomed to each density phones have, where it
+// rounds to that density's pixels. Every pair matches.
 // Pages built wrong on purpose are reported, so a comparison that says "match" to everything fails here.
-// The densities are Chrome's own: scripts/design-match.test.mjs holds the pictures a phone took.
+// One engine draws both sides: scripts/design-match.test.mjs compares with the pictures a phone took.
 // It drives Chrome: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL). Without
 // a Chrome (or REEL_CHROME), it is skipped.
 //   Run:  node scripts/design-match-render.test.mjs
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { put, sizeOf, writeDesign } from './design-support.mjs'
 
 const CLI = fileURLToPath(new URL('./design.mjs', import.meta.url))
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-design-match-render-test-')))
@@ -59,7 +61,7 @@ const photo = (seed, style) => `<img style="position:absolute;left:16px;top:40px
   document.images[0].src = c.toDataURL()
 </script>`
 
-/** What two engines round differently. None is a difference. */
+/** What Chrome rounds differently at a phone's density. None is a difference. */
 const SAME = {
   'button-rounded': button(40, 'border-radius:12px'),
   'button-at-a-third': button(40.33),
@@ -95,55 +97,55 @@ const WRONG = {
   'text-another-word': [text('declined'), text('accepted')],
 }
 
-const put = (file, value) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)) }
 const boards = [...Object.entries(SAME).map(([name, page]) => [name, page, page]), ...Object.entries(WRONG).map(([name, [drawn, built]]) => [name, drawn, built])]
+const builtAt = (density, name) => join(TMP, `built-${density}`, `${name}.png`)
 
-/** Draws every page at 1 pixel per point, and what was built from it at each density. */
-async function draw() {
+/**
+ * Draws every page at 1 pixel per point, and what was built from it at each density. The page is zoomed,
+ * in a window as large as the phone's pixels: a device scale factor would only enlarge what Chrome had
+ * already rounded to whole points.
+ */
+async function draw(signal) {
   const browser = await Browser.launch(chrome.path, { offline: true })
+  const pictures = {}
   try {
     const page = await browser.newPage(SIDE, SIDE)
     const file = join(TMP, 'page.html')
-    /** Loads a page once, and takes its picture at each density. */
-    const shoot = async (body, pictures) => {
-      put(file, `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#fff;overflow:hidden">${body}</body>`)
+    const shoot = async (body, density) => {
+      signal.throwIfAborted() // past the time limit, the folder is gone: nothing writes it again
+      const side = SIDE * density
+      put(file, `<!doctype html><html style="zoom:${density}"><meta charset="utf-8"><body style="margin:0;background:#fff;width:${SIDE}px;height:${SIDE}px;position:relative;overflow:hidden">${body}</body></html>`)
+      await page.send('Emulation.setDeviceMetricsOverride', { width: side, height: side, deviceScaleFactor: 1, mobile: false })
       await page.goto(pathToFileURL(file).href)
       await page.eval('Promise.all([...document.images].map((image) => image.decode())).then(() => true)')
-      for (const [density, to] of pictures) {
-        await page.send('Emulation.setDeviceMetricsOverride', { width: SIDE, height: SIDE, deviceScaleFactor: density, mobile: false })
-        put(to, await page.png({ width: SIDE, height: SIDE }))
-      }
+      const picture = await page.png({ width: side, height: side })
+      signal.throwIfAborted()
+      assert.deepEqual(sizeOf(picture), [side, side], `a picture at ${density} pixels per point`)
+      return picture
     }
     for (const [name, drawn, built] of boards) {
-      const design = [[1, join(TMP, 'render', `${name}.png`)]]
-      const phones = DENSITIES.map((density) => [density, join(TMP, `built-${density}`, `${name}.png`)])
-      if (drawn === built) await shoot(drawn, [...design, ...phones])
-      else {
-        await shoot(drawn, design)
-        await shoot(built, phones)
-      }
+      pictures[name] = await shoot(drawn, 1)
+      for (const density of DENSITIES) put(builtAt(density, name), await shoot(built, density))
     }
   } finally {
     await browser.close()
   }
-  const folder = join(TMP, 'topic.design')
-  const files = boards.map(([name]) => `${name}.dc.html`)
-  put(join(folder, 'canvas.json'), { v: 3, boards: Object.fromEntries(files.map((file, i) => [file, { x: i * 500, y: 0, w: SIDE, h: SIDE, title: file }])), order: files, pages: [], notes: {} })
-  put(join(folder, 'design.json'), { schema: 1, spec: null, canvas: null, assets: {}, boards: Object.fromEntries(files.map((file) => [file, { role: 'new', state: null, route: `/${file}` }])) })
-  for (const file of files) put(join(folder, file), '<!doctype html><html><head><script src="./support.js"></script></head><body><x-dc></x-dc></body></html>\n')
-  put(join(TMP, 'render', 'render.json'), { schema: 1, folder, chrome: null, artboards: boards.map(([name], i) => ({ file: files[i], title: files[i], w: SIDE, h: SIDE, page: false, png: `${name}.png`, size: { width: SIDE, height: SIDE }, cause: null, fallbacks: [] })) })
-  return folder
+  return writeDesign(TMP, Object.fromEntries(boards.map(([name]) => [name, { role: 'new', route: `/${name}`, w: SIDE, h: SIDE }])), pictures)
 }
 
-test('Chrome’s own rounding at a phone’s densities is no difference, and the same details built wrong are', { skip, timeout: 240000 }, async (t) => {
-  const folder = await draw()
+test('what a phone’s density rounds is no difference, and the same details built wrong are', { skip, timeout: 240000 }, async (t) => {
+  const { folder, render } = await draw(t.signal)
   for (const density of DENSITIES) {
     await t.test(`${density} pixels per point`, () => {
+      const built = (name) => readFileSync(builtAt(density, name))
+      assert.ok(!built('line-of-a-third').equals(built('line-of-one')), 'a thin line is thinner than one of a point')
+      assert.ok(!built('button-at-a-third').equals(built('button-square')), 'a button a third of a point lower is lower')
       const out = join(TMP, `out-${density}`)
-      const r = spawnSync(process.execPath, [CLI, 'match', folder, out, '--shots', join(TMP, `built-${density}`), '--render', join(TMP, 'render')], { encoding: 'utf8', timeout: 60000 })
-      assert.equal(r.status, 1, r.stderr)
-      const said = JSON.parse(readFileSync(join(out, 'match.json'), 'utf8')).boards.map((b) => [b.file.replace('.dc.html', ''), b.verdict])
-      assert.deepEqual(Object.fromEntries(said), Object.fromEntries(boards.map(([name]) => [name, name in SAME ? 'match' : 'differs'])))
+      const r = spawnSync(process.execPath, [CLI, 'match', folder, out, '--shots', join(TMP, `built-${density}`), '--render', render], { encoding: 'utf8', timeout: 60000 })
+      assert.equal(r.status, 1, `${r.error ?? r.signal ?? ''} ${r.stderr}`)
+      const said = JSON.parse(readFileSync(join(out, 'match.json'), 'utf8')).boards.map((b) => ({ name: b.file.replace('.dc.html', ''), verdict: b.verdict, why: b.why, regions: b.regions }))
+      assert.deepEqual(said.map((b) => b.name).sort(), boards.map(([name]) => name).sort())
+      assert.deepEqual(said.filter((b) => b.verdict !== (b.name in SAME ? 'match' : 'differs')), [], 'each page has the verdict it should')
     })
   }
 })
