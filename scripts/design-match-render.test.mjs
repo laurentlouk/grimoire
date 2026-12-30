@@ -1,7 +1,7 @@
 // grimoire · tests for `design.mjs match` (built from src/design/match.ts) on pictures Chrome draws: does
 // it stay quiet where a phone's pixels only round what the design says? Each page holds one such detail.
-// Chrome draws it at one pixel per point, as a design is, then zoomed to each density phones have, where it
-// rounds to that density's pixels. Every pair matches.
+// Chrome draws it at one pixel per point, as a design is, then zoomed to four densities phones have, where
+// it rounds to that density's pixels. Every pair matches.
 // Pages built wrong on purpose are reported, so a comparison that says "match" to everything fails here.
 // One engine draws both sides: scripts/design-match.test.mjs compares with the pictures a phone took.
 // It drives Chrome: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL). Without
@@ -61,7 +61,7 @@ const photo = (seed, style) => `<img style="position:absolute;left:16px;top:40px
   document.images[0].src = c.toDataURL()
 </script>`
 
-/** What Chrome rounds differently at a phone's density. None is a difference. */
+/** What Chrome may draw differently at a phone's density. None is a difference. */
 const SAME = {
   'button-rounded': button(40, 'border-radius:12px'),
   'button-at-a-third': button(40.33),
@@ -130,6 +130,7 @@ async function draw(signal) {
   } finally {
     await browser.close()
   }
+  signal.throwIfAborted()
   return writeDesign(TMP, Object.fromEntries(boards.map(([name]) => [name, { role: 'new', route: `/${name}`, w: SIDE, h: SIDE }])), pictures)
 }
 

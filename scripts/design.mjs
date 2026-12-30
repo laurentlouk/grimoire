@@ -1285,6 +1285,7 @@ class Browser {
       '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps', '--no-pings',
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows', '--font-render-hinting=none',
+      '--disable-lcd-text', // on Linux, Chrome smooths text with coloured edges, which no phone and no video has
       ...(options.offline ? OFFLINE_FLAGS : []),
       ...(options.fileAccess ? ['--allow-file-access-from-files'] : []),
       ...(process.platform === 'darwin' ? ['--use-gl=angle', '--use-angle=metal', '--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : []),
@@ -3326,4 +3327,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exitCode = 2
     })
 }
-// grimoire build · sha256 6eb24aebffd19867f15748ed14fd1cda98fe5eeeed0fbf790670d251b6c9b8c9 · body 84d5954c0828e1705f87359af19c3ea12473ad967e1f59fb92a26c9761d903c9 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/sigma/png.ts src/sigma/canvas/insets.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/match.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 4bcabb01caaeb1d797b921c1a03c4b315ed694eb371d35fdac374b009bf1260b · body 41a3e4bdda56cfc20a3ec772323f777e14c5ebea2c68bce8dece6c9211dc5f48 · from src/design/changes-dir.ts src/design/canvas.ts src/design/hub.ts src/sigma/canvas/tree-hash.ts src/design/check.ts src/sigma/png.ts src/sigma/canvas/insets.ts src/design/pack.ts src/reel/held.ts src/reel/chrome.ts src/design/runtime.ts src/design/render.ts src/design/pair.ts src/design/match.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build

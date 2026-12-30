@@ -127,6 +127,8 @@ Where both pictures are one plain colour, the two engines differ by 0 of 255, on
 
 A phone rounds an edge to its own pixels, and Chrome to a whole point. So an edge counts only when nothing the phone drew in that point has the drawn colour. A thin line is no edge: a phone draws it thinner, or part of a point away. Tried with a button and with lines of five kinds, at 144 and 24 positions, on screens of 1.5 to 4 pixels per point: none differed. Nor did outlines, shadows, gradients, rounded corners, photos and text that Chrome drew at 2, 2.625, 2.75 and 3. Wherever there is a Chrome, `scripts/design-match-render.test.mjs` draws the outlines, shadows, gradients, corners, photos and text again, with a few of the lines and buttons, beside pages built wrong on purpose.
 
+On Linux, Chrome smooths text with coloured edges, which no phone has. Text drawn right then differed by up to 52 in one region. Without them (`--disable-lcd-text`) it is 18 at most there, and 12 on a Mac.
+
 ## Self-answered questions
 
 - *Can an implementer look at the drawing?* Yes: `design.mjs render` needs Chrome only, and the artboard's HTML holds every size, colour and word.

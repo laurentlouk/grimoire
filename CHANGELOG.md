@@ -1,14 +1,13 @@
 # Changelog
 
-## 0.138.1 — The screen comparison is tested against false alarms
+## 0.138.1 — Correct text is no longer called different on Linux
 
-The factory compares each built screen with its drawing. When that comparison calls a correct screen different, the factory "fixes" what is right. Pages with one detail each were tried by hand, and that check was in no test.
+The factory compares each built screen with its drawing. When that comparison calls a correct screen different, the factory "fixes" what is right. Pages with one detail each were tried by hand, on a Mac, and that check was in no test. Now it is one, and on Linux it found a false alarm.
 
+- **On Linux, Chrome drew text with coloured edges,** which no phone has. Text drawn right differed by up to 52 pixels in one place, past the limit of 32. Chrome is now started without them (`--disable-lcd-text`), and the same text differs by 18 at most. A wrong letter differs by more than 300. The videos drawn on Linux lose those edges too. The false alarm did not happen on a Mac.
 - **`scripts/design-match-render.test.mjs`, new.** Chrome draws 19 pages at one pixel per point, then rounded to the pixels of a phone at 2, 2.625, 2.75 and 3. They hold thin lines, outlines, shadows, gradients, rounded corners, photos, text, and a button at a fraction of a point. Every pair must match.
 - **Ten pages built wrong on purpose must be reported:** a button one point lower, a missing line, another word, another photo. So a comparison that lets everything through fails too.
 - The test draws its pages and its photo itself. It needs Chrome, and is skipped without it. The pictures a real phone took are compared in `scripts/design-match.test.mjs`.
-
-No behaviour changes.
 
 ## 0.138.0 — The conductor runs the machine: as many conversations at once as it can take
 
